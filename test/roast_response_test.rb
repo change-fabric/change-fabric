@@ -72,8 +72,8 @@ class RoastResponseTest < Minitest::Test
   end
 
   def test_needs_exactly_one_mode_and_a_round_file
-    assert_equal 2, respond
     assert_equal 2, respond("--accept-all", "--verdicts", "x.json")
+    assert_equal 2, Roast::Cli.run([ "respond", "--out-dir", @dir, "--accept-all" ], out: @out)
     assert_equal 1, Roast::Cli.run([ "respond", "--out-dir", @dir, "--round", "9", "--accept-all" ], out: @out)
   end
 
@@ -94,5 +94,20 @@ class RoastResponseTest < Minitest::Test
   def test_legacy_screen_key_is_accepted
     ok = { "responses" => CRITIC["issues"].map { |i| { "screen" => "x", "problem" => i["problem"], "verdict" => "accept", "change" => "c" } } }
     assert_empty RoastResponse.problems(ok, CRITIC)
+  end
+
+  def test_respond_video_is_dispatched_before_the_video_review_handler
+    File.write(File.join(@dir, "round-1.video.json"), JSON.generate("score" => 5, "summary" => "s", "issues" => [ { "priority" => "P1", "where" => "intro", "problem" => "p", "fix" => "f" } ]))
+    assert_equal 0, Roast::Cli.run([ "respond", "--out-dir", @dir, "--video" ], out: @out)
+    assert File.file?(File.join(@dir, "round-1.video.response.json"))
+  end
+
+  def test_a_filled_scaffold_passes_the_response_validator
+    critic = { "issues" => [ { "priority" => "P1", "where" => "intro", "problem" => "Caption hides nav", "fix" => "Move it" },
+                             { "priority" => "P2", "where" => "map", "problem" => "Tab missing", "fix" => "Retime" } ] }
+    rows = Roast.response_scaffold(critic, 1)
+    rows["responses"][0].merge!("verdict" => "accept", "change" => "Moved the caption")
+    rows["responses"][1].merge!("verdict" => "rebut", "reason" => "Product UI")
+    assert_empty RoastResponse.problems(rows, critic)
   end
 end
