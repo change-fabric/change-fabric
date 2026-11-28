@@ -33,6 +33,7 @@ import archivedV0_29_0 from "./archive/0.29.0.md?raw";
 import archivedV0_30_0 from "./archive/0.30.0.md?raw";
 import archivedV0_32_0 from "./archive/0.32.0.md?raw";
 import archivedV0_33_0 from "./archive/0.33.0.md?raw";
+import archivedV0_37_0 from "./archive/0.37.0.md?raw";
 import archivedV0_36_0 from "./archive/0.36.0.md?raw";
 import archivedV0_35_0 from "./archive/0.35.0.md?raw";
 import archivedV0_34_0 from "./archive/0.34.0.md?raw";
@@ -75,6 +76,7 @@ export interface SpecVersion {
 
 export const VERSIONS: SpecVersion[] = [
   { version: CURRENT_VERSION, date: "2026-11-28", status: "current", markdown: specMarkdown },
+  { version: "0.37.0", date: "2026-11-28", status: "superseded", markdown: archivedV0_37_0 },
   { version: "0.36.0", date: "2026-11-25", status: "superseded", markdown: archivedV0_36_0 },
   { version: "0.35.0", date: "2026-11-25", status: "superseded", markdown: archivedV0_35_0 },
   { version: "0.34.0", date: "2026-11-25", status: "superseded", markdown: archivedV0_34_0 },

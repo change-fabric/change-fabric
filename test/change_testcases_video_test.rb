@@ -167,7 +167,7 @@ class ChangeTestcasesVideoTest < Minitest::Test
       assert_operator grown, :<, 64 * MB, "Ruby never holds frames"
       assert_equal 10, exports(root)["video"].count { |_key, entry| entry["status"] == "ok" }
       assert_equal 10, Dir.glob(File.join(root, "cases", "long", "*", "video.mp4")).size
-      assert(findings.reject { |finding| finding.check.end_with?("acceptance", "grading") }.all? { |finding| finding.status == "pass" })
+      assert(findings.reject { |finding| finding.check.end_with?("acceptance", "grading", "deprecated") }.all? { |finding| finding.status == "pass" })
     end
   end
 

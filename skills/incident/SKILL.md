@@ -91,7 +91,9 @@ work tree or under the repo checkout or any path in `CF_KNOWN_REPO_ROOTS`
    command is `ruby ~/.claude/cf/bin/incident_report.rb <command> --repo
    <slug> --id <id> --at <iso>`. Capture read-only screenshots first:
    `capture --url <https prod URL> --routes /a,/b --suite <cf:qa suite>
-   [--version V]`. Only routes from the suite's read-only cases are allowed,
+   [--version V]`. In Playwright mode pass the spec file instead (`--suite
+   e2e/cf/x.spec.ts`): the `goto` routes of tests tagged `@readonly` are the
+   allowlist. Only routes from the suite's read-only cases are allowed,
    every non-GET and off-host request is aborted, an off-host redirect fails
    the capture, and a privileged session needs `--session NAME
    --session-approved-by <who>`. Then `ocr`, then `draft --title T

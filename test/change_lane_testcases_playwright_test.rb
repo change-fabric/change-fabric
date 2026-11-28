@@ -251,6 +251,17 @@ class ChangeLaneTestcasesPlaywrightTest < Minitest::Test
     end
   end
 
+  # `change_run.rb testcases --grep` (cf:testcases --verify-fix) narrows one run
+  # and wins over the config's own grep.
+  def test_the_invocation_grep_overrides_the_configured_one
+    subject = lane({ "playwright" => { "grep" => "@gate" } })
+    ctx = subject.instance_variable_get(:@context)
+    ctx.define_singleton_method(:grep_select) { "@readonly" }
+    subject.run
+
+    @calls.each { |call| assert_equal "@readonly", call[:argv][call[:argv].index("--grep") + 1] }
+  end
+
   def test_a_custom_config_path_is_used
     FileUtils.mkdir_p(File.join(@root, "e2e"))
     File.write(File.join(@root, "e2e", "pw.config.ts"), "export default {}\n")

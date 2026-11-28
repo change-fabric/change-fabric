@@ -9,7 +9,8 @@ description: Runs just the deterministic regression lane of the change-fabric pl
 The standalone regression lane of the change-fabric platform. Runs only the
 committed test cases; for the full five-lane release sweep use `cf:change`.
 
-Trigger: `/cf:testcases [<target>] [--signoff]`.
+Trigger: `/cf:testcases [<target>] [--signoff]`, `/cf:testcases migrate`, or
+`/cf:testcases --verify-fix <PR> --grep <expr>`.
 
 A literal `full auto` or `auto` as the first or last word of the args is
 stripped before parsing, with a one-line note that full auto is
@@ -51,7 +52,58 @@ and finds out what to test, this replays what was already decided.
 Node, in cf's pinned browser over CDP, and grades them as this lane (zero tests,
 all skipped and infrastructure failures fail it; a dated `quarantine` annotation
 shields a flaky test). The config, the fixture override and the verdict table are
-in `reference/playwright-mode.md`. YAML suites below remain the default mode.
+in `reference/playwright-mode.md`. YAML suites below remain the default mode,
+but they are deprecated: doctor and the lane warn on every `*.cf-testcases.yml`
+naming the removal version (`ChangeSuite::REMOVAL_VERSION`). Convert with
+`migrate` below. `change_run.rb testcases --grep '@tag'` selects Playwright tests
+by tag for one run.
+
+## Migrate YAML suites to Playwright (`/cf:testcases migrate`)
+
+Converts each `*.cf-testcases.yml` to `e2e/cf/<suite>.spec.ts` and proves
+parity before anything is removed. The agent reads each suite and writes the
+specs; `scripts/change_testcases_migrate.rb` runs the deterministic half. Full
+procedure: `reference/migrate.md`. In short:
+
+1. `manifest` emits one entry per case. Write the specs from it: `acceptance`
+   becomes the test title, `tags` become `@tag` title tokens, `quarantine_until`
+   becomes the quarantine annotation, a read-only case gets `@readonly`, and
+   personas become `storageState` setup projects. Every test carries a
+   `cf-case` annotation naming its case id.
+2. `check-specs` requires a one-to-one case-to-test map and at least as many
+   `expect(` calls as the case has `expect` steps.
+3. The parity harness overlays the specs into base and head worktrees without
+   touching app code, runs the YAML runner and the Playwright runner against
+   the same app revision with data reset before each, and `parity` writes
+   `migration-parity.md`. A skipped, fixme or incomplete case is unproven, and a
+   selector mutation must fail both runners for every case. The repo is migrated
+   only when no case is unproven.
+4. Migration never deletes YAML: the human removes it in the consumer PR, which
+   also sets `mode: playwright` and records the PR in
+   `config/testcases_migration.yml`.
+
+## Verify a fix (`--verify-fix <PR>`)
+
+`/cf:testcases --verify-fix <PR> --grep '<tag or title>'` checks that a fix
+PR's Playwright spec fails without the fix and passes with it (Playwright mode
+only). Create a detached worktree at the PR's `baseRefOid` and one at its
+`headRefOid`, then copy every spec and support file the PR changed
+(`gh pr diff <PR> --name-only`) from the head worktree to the same path in the
+base one; application code stays at its own ref. Run base, then head, each from
+inside its own worktree (`change_run.rb` boots the app itself; never start it by
+hand):
+
+```
+(cd "$b" && ruby ~/.claude/cf/bin/change_run.rb testcases --repo "$b" --config "$b/CHANGE.md" --grep '<expr>' --out "$b/.verify-base")
+(cd "$h" && ruby ~/.claude/cf/bin/change_run.rb testcases --repo "$h" --config "$h/CHANGE.md" --grep '<expr>' --out "$h/.verify-head")
+```
+
+Copy both `.verify-*` dirs out and remove both worktrees, also on failure. Read
+each test's status from `case-results.jsonl`. Per test: failed on base on an
+assertion (an `expect(` failure, not boot, login or a navigation timeout) and
+passed on head is verified; failed on base for any other reason is
+inconclusive, report which; passed on base is non-discriminating, flag it in
+the PR comment; failed on head is not verified.
 
 ## Write a case
 

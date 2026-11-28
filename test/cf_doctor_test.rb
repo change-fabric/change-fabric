@@ -45,6 +45,48 @@ class CfDoctorTest < Minitest::Test
     end
   end
 
+  def suite_yaml(name)
+    "suite: #{name}\ncases:\n  - id: c1\n    acceptance: it loads\n    steps:\n      - goto: /\n"
+  end
+
+  def test_doctor_warns_on_every_yaml_suite_naming_the_removal_version
+    Dir.mktmpdir do |project|
+      FileUtils.mkdir_p(File.join(project, "qa"))
+      File.write(File.join(project, "qa", "a.cf-testcases.yml"), suite_yaml("a"))
+      File.write(File.join(project, "qa", "b.cf-testcases.yml"), suite_yaml("b"))
+      File.write(File.join(project, "CHANGE.md"), "---\nchange_config:\n  project: demo\n  lanes:\n    testcases:\n      suites: [ 'qa/*.cf-testcases.yml' ]\n---\nbody\n")
+      report = CfDoctor.new(home: @home).report(host: "codex", version: "0.166.0", probe: false, project: project)
+      warnings = report.dig("change_md", "lines").grep(/YAML suites are deprecated/)
+
+      assert_equal 2, warnings.size
+      assert(warnings.all? { |line| line.start_with?("warning:") })
+      assert(warnings.all? { |line| line.include?("removed in #{ChangeSuite::REMOVAL_VERSION}") && line.include?("cf:testcases migrate") })
+      assert_match(/a\.cf-testcases\.yml/, warnings.join)
+      assert_match(/b\.cf-testcases\.yml/, warnings.join)
+    end
+  end
+
+  def test_doctor_is_silent_about_yaml_suites_when_there_are_none
+    Dir.mktmpdir do |project|
+      File.write(File.join(project, "CHANGE.md"), "---\nchange_config:\n  project: demo\n  lanes:\n    k6: { enabled: true }\n---\nbody\n")
+      report = CfDoctor.new(home: @home).report(host: "codex", version: "0.166.0", probe: false, project: project)
+
+      assert_empty report.dig("change_md", "lines").grep(/YAML suites are deprecated/)
+    end
+  end
+
+  def test_doctor_warns_on_leftover_yaml_suites_in_a_playwright_mode_repo
+    Dir.mktmpdir do |project|
+      system("git", "-C", project, "init", "-q")
+      File.write(File.join(project, "old.cf-testcases.yml"), suite_yaml("old"))
+      system("git", "-C", project, "add", "old.cf-testcases.yml")
+      File.write(File.join(project, "CHANGE.md"), "---\nchange_config:\n  project: demo\n  lanes:\n    testcases:\n      mode: playwright\n      trust_paths: [ 'e2e/', 'playwright.config.ts' ]\n---\nbody\n")
+      report = CfDoctor.new(home: @home).report(host: "codex", version: "0.166.0", probe: false, project: project)
+
+      assert_equal 1, report.dig("change_md", "lines").grep(/YAML suites are deprecated/).size
+    end
+  end
+
   def test_doctor_omits_change_md_when_the_project_has_none
     Dir.mktmpdir do |project|
       report = CfDoctor.new(home: @home).report(host: "codex", version: "0.166.0", probe: false, project: project)

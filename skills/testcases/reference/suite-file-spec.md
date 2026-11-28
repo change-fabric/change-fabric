@@ -2,6 +2,14 @@
 
 Suite version: 8
 
+> **Deprecated.** YAML suite files are deprecated and will be removed in skills
+> release 0.62.0 (`ChangeSuite::REMOVAL_VERSION`). Doctor and the lane warn on
+> every `*.cf-testcases.yml`. Run `cf:testcases migrate` to convert a repo to
+> Playwright specs (`skills/testcases/reference/playwright-mode.md`). This is
+> the first deliberate break of the promise that an older suite file always
+> loads: from the removal release, a suite file fails the lane with the migrate
+> hint, and this document is deleted. No new suite fields will be added.
+
 The schema for a change-fabric test-case suite file: the sidecar YAML the
 `testcases` lane loads and replays.
 

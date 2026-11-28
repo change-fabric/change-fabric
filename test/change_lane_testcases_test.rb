@@ -136,16 +136,21 @@ class ChangeLaneTestcasesTest < Minitest::Test
     end
   end
 
-  def lane(dir, raw = {}, session: nil, select: [], grader: FakeGrader.new, today: nil, signoff: false, sleeper: nil)
+  # The deprecation warn is on by default in production; every test but the
+  # deprecation ones silences it (`deprecation: true`) so its assertions keep
+  # naming the findings they were written about.
+  def lane(dir, raw = {}, session: nil, select: [], grader: FakeGrader.new, today: nil, signoff: false, sleeper: nil, deprecation: false)
     config = ChangeConfig::LaneConfig.new("testcases", { "suites" => [ "*.cf-testcases.yml" ] }.merge(raw), dir)
-    ChangeLaneTestcases.new(config, Ctx.new("net", "https://app.example.org", session, select, signoff),
-                            grader: grader, today: today, sleeper: sleeper || ->(_seconds) { })
+    built = ChangeLaneTestcases.new(config, Ctx.new("net", "https://app.example.org", session, select, signoff),
+                                    grader: grader, today: today, sleeper: sleeper || ->(_seconds) { })
+    built.define_singleton_method(:deprecation_findings) { [] } unless deprecation
+    built
   end
 
   # Only findings about the cases' steps, not the acceptance gradings that now
   # accompany them, so the assertions each test already made keep meaning what
   # they meant.
-  def step_findings(findings) = findings.reject { |finding| finding.check.end_with?("acceptance") }
+  def step_findings(findings) = findings.reject { |finding| finding.check.end_with?("acceptance") || finding.check == "YAML suite deprecated" }
 
   def acceptance_findings(findings) = findings.select { |finding| finding.check.end_with?("acceptance") }
 
@@ -175,6 +180,29 @@ class ChangeLaneTestcasesTest < Minitest::Test
   # scope list nothing reads is worse than no scope list.
   def test_the_lane_is_not_a_target_lane
     refute_includes ChangeConfig::TARGET_LANES, "testcases"
+  end
+
+  # --- deprecation --------------------------------------------------------------
+
+  def test_every_suite_file_gets_one_deprecation_warn_naming_the_removal_version
+    with_suite do |dir|
+      findings = lane(dir, {}, session: FakeSession.new(ok_result(2)), deprecation: true).run
+      warns = findings.select { |finding| finding.check == "YAML suite deprecated" }
+
+      assert_equal 1, warns.size
+      assert_equal "warn", warns.first.status
+      assert_includes warns.first.detail, ChangeSuite::REMOVAL_VERSION
+      assert_includes warns.first.detail, "cf:testcases migrate"
+      assert_includes warns.first.detail, "cf-testcases.yml"
+    end
+  end
+
+  def test_the_deprecation_warn_alone_never_fails_the_gate
+    with_suite do |dir|
+      findings = lane(dir, {}, session: FakeSession.new(ok_result(2)), deprecation: true).run
+
+      refute findings.any?(&:fail?), "a deprecation warn must not fail a passing suite"
+    end
   end
 
   # --- verdicts -----------------------------------------------------------------

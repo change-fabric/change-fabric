@@ -1,6 +1,6 @@
 # CHANGE.md frontmatter specification
 
-Schema version: 0.37.0
+Schema version: 0.38.0
 
 Status: stable. This is the golden reference for authoring a repo's
 `CHANGE.md` frontmatter. A maintainer or an AI agent creating a new repo's
@@ -453,6 +453,16 @@ change_config:
 ```
 
 ### change_config.lanes.testcases (0.10.0): committed regression cases
+
+> **Deprecated (0.38.0): YAML suite files.** The `*.cf-testcases.yml` suite
+> format, and the `suites`, `gate_tags`, `tags` and `personas` fields that drive
+> it, are deprecated and will be removed in skills release 0.62.0
+> (`ChangeSuite::REMOVAL_VERSION`). Doctor and the lane warn on every suite
+> file. Move to `mode: playwright` with `cf:testcases migrate`, which converts
+> each suite to Playwright specs and proves parity with base-versus-head runs.
+> This is the first deliberate break of the promise that an older suite file
+> always loads: from the removal release a suite file fails the lane with the
+> migrate hint instead of loading.
 
 The fifth lane runs test cases that live in the repo. A case is a suite id, a
 tag list, a human-prose `acceptance` sentence, and an ordered list of

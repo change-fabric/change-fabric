@@ -18,6 +18,19 @@ Every version below has a frozen, permanently addressable rendering at
 field set: major for a removed, renamed or newly required field, minor for a new
 optional field, patch for a documentation-only clarification.
 
+## [0.38.0] - 2026-11-28
+
+YAML test-case suites are deprecated. No field is added or removed.
+
+### Deprecated
+
+- The `*.cf-testcases.yml` suite format and the `suites`, `gate_tags`, `tags`
+  and `personas` fields of `change_config.lanes.testcases`. They are removed in
+  skills release 0.62.0. Doctor and the lane warn on every suite file, and
+  `cf:testcases migrate` converts a repo to Playwright specs with a base-versus-head
+  parity proof. This is the first deliberate break of the promise that an older
+  suite file always loads.
+
 ## [0.37.0] - 2026-11-28
 
 Playwright mode for the testcases lane. Additive: every new field is optional.

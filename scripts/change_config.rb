@@ -6,6 +6,7 @@ require 'yaml'
 require 'json'
 require 'digest'
 require 'date'
+require 'open3'
 require_relative 'change_frontmatter'
 require_relative 'change_schema'
 require_relative 'change_suite'
@@ -227,11 +228,12 @@ class ChangeConfig
     lane = config.lane('testcases')
     if lane['mode'] == 'playwright'
       require_relative 'change_lane_testcases_playwright'
-      return ChangeLaneTestcasesPlaywright.doctor_lines(lane)
+      return ChangeLaneTestcasesPlaywright.doctor_lines(lane) + deprecation_lines(leftover_suite_files(lane.dir))
     end
 
     set = ChangeSuiteSet.load(lane['suites'], lane.dir)
     lines = set.errors.map { |message| "error: #{message}" }
+    lines.concat(deprecation_lines(set.suites.map(&:path)))
     lines.concat(set.unmatched_gate_tags(Array(lane['gate_tags'])).map do |tag|
       "error: lanes.testcases.gate_tags names '#{tag}', which no loaded case carries"
     end)
@@ -242,6 +244,21 @@ class ChangeConfig
     return lines unless set.errors.empty?
 
     lines << "testcases: #{set.cases.size} case(s) in #{set.suites.size} suite(s)"
+  end
+
+  # One warning per YAML suite file: the format is deprecated (D1) and the
+  # message names the removal version and the migration step.
+  def self.deprecation_lines(paths)
+    paths.sort.map { |path| "warning: #{ChangeSuite.deprecation_message(path)}" }
+  end
+
+  # YAML suites still lying in a repo that already runs `mode: playwright`:
+  # unused, but the removal release will refuse them.
+  def self.leftover_suite_files(dir)
+    out, status = Open3.capture2('git', '-C', dir.to_s, 'ls-files', '--', '*.cf-testcases.yml', err: File::NULL)
+    status.success? ? out.lines.map { |line| File.join(dir.to_s, line.chomp) } : []
+  rescue SystemCallError
+    []
   end
 
   # Two cases that look verified and measure nothing, raised as warnings: a

@@ -28,6 +28,24 @@ export interface ReleaseNote {
 }
 
 export const RELEASE_NOTES: Record<string, ReleaseNote> = {
+  "0.38.0": {
+    version: "0.38.0",
+    date: "2026-11-28",
+    headline: "YAML test-case suites are deprecated.",
+    highlights: [
+      {
+        title: "Doctor and the lane warn on every suite file",
+        body:
+          "Every *.cf-testcases.yml now raises a warning naming the release that removes the format, 0.62.0. This is the first deliberate break of the promise that an older suite file always loads.",
+      },
+      {
+        title: "cf:testcases migrate",
+        body:
+          "An agent-assisted step converts each suite to a Playwright spec and proves parity with base-versus-head runs, a one-to-one case map, an assertion floor and a selector mutation check per case.",
+      },
+    ],
+    upgrade: "No CHANGE.md edit needed today. Run cf:testcases migrate, set lanes.testcases.mode to playwright, then delete the YAML suites before 0.62.0.",
+  },
   "0.37.0": {
     version: "0.37.0",
     date: "2026-11-28",
