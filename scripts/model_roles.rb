@@ -11,7 +11,7 @@ require_relative 'cf_state'
 #
 # Overrides have one lifetime, install time. `install.rb` resolves the map once
 # (env > user file > repo), validates it, compiles skills from it, and writes the
-# resolved snapshot last. The advisory hook and the grader read only the
+# resolved snapshot last. The advisory hook reads only the
 # snapshot, never live env or user files.
 module ModelRoles
   ROLES = %w[orchestrator worker author critic classifier].freeze
@@ -61,7 +61,7 @@ module ModelRoles
   end
 
   # The snapshot's role table for a host. Callers that must not break on a
-  # fresh checkout fall back to the repo map; the hook and grader do not.
+  # fresh checkout fall back to the repo map; the hook does not.
   def snapshot_roles(host, path: default_snapshot_path)
     data = snapshot(path: path)
     data && data['host'] == host ? data['roles'] : nil

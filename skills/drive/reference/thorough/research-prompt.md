@@ -106,7 +106,7 @@ Write these files, using the tilde form for every path you write as text.
    it, and --no-publish). Lists, never totals.
 
 4. The six run files, copied from {{skill_dir}}/reference/thorough/templates/ with
-   every `{{...}}` in them filled: review-findings.md, qa-report.md,
+   every `{{...}}` in them filled: review-findings.md, qa-results.md,
    gate-log.md, followups.md (seed "From the plan" with the plan's follow-ups),
    owner-handoff.md, run-log.md (seed "Tips" with the range ends).
 

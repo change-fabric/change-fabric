@@ -368,7 +368,7 @@ module OvernightPlan
   # The flag smoke names a read-only selection: a YAML suite in suite mode, the
   # `@readonly` tag in Playwright mode (E7).
   def smoke_command(playwright)
-    playwright ? '/cf:testcases --grep @readonly ' : '/cf:qa --suite overnight-smoke '
+    playwright ? '/cf:testcases --grep @readonly ' : '/cf:testcases --suite overnight-smoke '
   end
 
   # Whether the repo's base testcases lane runs the project's own Playwright suite.

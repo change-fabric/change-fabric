@@ -195,10 +195,10 @@ Enforcer: test/install_test.rb, test/agent_contract_test.rb
 
 A 200 on a media URL does not prove playback, and a mocked unit test does not
 prove a UI fix. A click-to-load media element starts `play()` inside the user's
-gesture, and a UI fix ships with a suite case whose measured read fails on the
-base and passes on the head.
+gesture, and a UI fix ships with a Playwright spec that fails on the base and
+passes on the head.
 
-Enforcer: site/test/media-slot.test.ts, test/change_measured_shapes_docker_test.rb
+Enforcer: site/test/media-slot.test.ts, test/change_lane_testcases_playwright_docker_test.rb
 
 ## Autopilot relaxes gates, never the core; force-push to trunk is denied in every mode
 

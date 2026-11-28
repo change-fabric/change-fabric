@@ -9,7 +9,6 @@ require_relative "../scripts/change_run"
 require_relative "../scripts/change_flow_compiler"
 require_relative "../scripts/change_suite"
 require_relative "../scripts/change_lane_testcases"
-require_relative "../scripts/change_acceptance_grader"
 require_relative "../scripts/change_findings"
 require_relative "../scripts/change_report"
 
@@ -224,15 +223,6 @@ class ChangeStepTimingTest < Minitest::Test
     end
   end
 
-  class Grader
-    def unavailable_reason = nil
-    def reported_model = nil
-
-    def grade(observations)
-      observations.map { |o| ChangeAcceptanceGrader::Verdict.new(id: o[:id], verdict: "pass", rationale: "ok") }
-    end
-  end
-
   def timing_findings(timing, ok: true)
     step = { "index" => 1, "verb" => "waitForText", "label" => "wait_for_text", "ok" => ok, "durationMs" => timing["stepMs"],
              "startedAtMs" => 0, "timing" => timing }
@@ -240,7 +230,7 @@ class ChangeStepTimingTest < Minitest::Test
       File.write(File.join(dir, "speed.cf-testcases.yml"), suite_yaml)
       config = ChangeConfig::LaneConfig.new("testcases", { "suites" => [ "*.cf-testcases.yml" ] }, dir)
       findings = ChangeLaneTestcases.new(config, Ctx.new("net", "https://app.example.org", Session.new([ step ]), [], false),
-                                         grader: Grader.new, sleeper: ->(_seconds) { }).run
+                                         sleeper: ->(_seconds) { }).run
       findings.select { |finding| finding.check.end_with?("timing") }
     end
   end
@@ -267,7 +257,7 @@ class ChangeStepTimingTest < Minitest::Test
       File.write(File.join(dir, "speed.cf-testcases.yml"), body)
       config = ChangeConfig::LaneConfig.new("testcases", { "suites" => [ "*.cf-testcases.yml" ] }, dir)
       ChangeLaneTestcases.new(config, Ctx.new("net", "https://app.example.org", session, [], false),
-                              grader: Grader.new, sleeper: ->(_seconds) { }).run
+                              sleeper: ->(_seconds) { }).run
     end
     assert_equal [ 180_000 + ChangeFlowCompiler::DEFAULT_TIMEOUT_MS ], session.timeouts
   end

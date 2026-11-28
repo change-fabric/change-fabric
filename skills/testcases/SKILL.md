@@ -30,8 +30,7 @@ ruby ~/.claude/cf/bin/change_run.rb testcases --signoff          # pass this ski
 ```
 
 Pass `--signoff` to `change_run.rb` exactly when the skill invocation carried
-it, so the grader gate (see Graded acceptance below) reads the run as
-interactive.
+it.
 
 This boots the app per `boot`, waits for its health signal, stands up one
 ephemeral browserless Chromium container (digest-pinned, `--rm`, per cf:docker;
@@ -217,8 +216,8 @@ off. Details are under Sessions in the suite-file spec.
 
 One finding per case. A passing case reports its `acceptance` sentence; a
 failing one names the step that failed and why. The Markdown report also
-carries a table pairing each case's acceptance criterion with the verdict its
-steps produced.
+carries a table pairing each case's acceptance criterion with the result its
+steps produced. Nothing grades the criterion itself.
 
 A failing case fails the lane, and therefore the gate, exactly like every other
 lane. If a case is failing for a reason that is not a regression, fix the case
@@ -247,34 +246,13 @@ cases run:
 A retry keeps every attempt's dir, so a fail-then-pass case shows both.
 
 The run dir also gets `report.html` (each case's status, persona, duration,
-acceptance verdict, its last 10 runs, and its screenshots linked relatively, so
+its last 10 runs, and its screenshots linked relatively, so
 the dir can be copied anywhere) and `junit.xml` (one `testsuite` per suite) for
 CI. Every case result is appended to a history ledger outside the repo,
 `~/.claude/cf/testcases/<project>/<repo>/[<app>/]history.jsonl`. The report flags a case as
 newly failing when the last run that executed it passed, and as flaky when it
 passed only after a failed attempt. A skipped case, and a case in the history
 this run did not select, are listed on their own and never count as failing.
-
-### Exports
-
-`--export pdf,video` (on `change_run.rb testcases` or `all`) adds, in the run
-dir, with no paid call:
-
-- `pdf`: `report.pdf`, printed from `report.html` in the pinned browserless
-  image with the run dir mounted, so every screenshot resolves. It waits for
-  the page's ready marker and every image; an image that did not load fails
-  the PDF rather than printing a gap.
-- `video`: `cases/<suite>/<id>/video.mp4` per case, a title card then the case's
-  last attempt, with each step's label as a caption track. Frames stream to
-  the attempt dir as JPEG (at most 1280x800, 5 fps), encoded two at a time
-  whatever `parallel` is. Recording is budgeted: 64 MB plus 8 MB per case is
-  reserved for evidence, and recording gets the free space above that, capped
-  by `--video-budget-mb` (default 2048), split across the cases.
-
-An export that fails (no disk left above the reserve, an encode error) is
-listed in `exports.json` and in `report.html` under "Exports that failed", and
-changes no case's result. Narration is not part of `--export`: it is a
-separate opt-in that prints a cost estimate and needs explicit approval.
 
 ## Quarantine a flaky case
 
@@ -288,7 +266,7 @@ deleted or left red every run:
     quarantine_until: 2026-09-15
 ```
 
-It still runs, still reports, and still shows its verdict; only its power to
+It still runs, still reports, and still shows its result; only its power to
 fail the gate is suspended, and only until that date. Both companion keys are
 required, and a reason or a date without `quarantined: true` is rejected, since
 it reads as a live quarantine and is not one.
@@ -331,52 +309,6 @@ repository, so it never lands in a suites tree. To promote a case, read it,
 write a real `acceptance`, and copy it into a suite file; nothing is run or
 gated until then.
 
-## Graded acceptance
-
-Each case gets a second finding: its `acceptance` prose graded against what the
-run observed (the final url, the page title, the visible text, and the step
-record). A page can satisfy every selector assertion and still do the wrong
-thing, which is the failure a selector cannot see.
-
-That verdict can fail the gate. It is deliberately not capped at warn: a
-criterion whose failure cannot fail anything is a comment. `gate_tags` softens
-it exactly as it softens a step failure. An `unclear` verdict (the grader
-declined to decide) fails the gate under full auto, the default, since an
-unattended run cannot read a warn and nobody else will; under `--signoff` it
-stays a warn, for the human reading the report to judge.
-
-If a verdict is wrong, the escape hatch is the sha-scoped override this repo
-already has, not a new one:
-
-```
-ruby ~/.claude/cf/bin/change_override.rb <head sha> --reason '<why>'
-```
-
-By default, print that command with the head SHA filled in at the end of the
-report, for the user to run from their own terminal; no question. Under
-`--signoff`, offer it as an `AskUserQuestion` at the moment of failure instead.
-In CI it fails closed and stays failed: `change_override.rb` refuses without a
-real terminal by design, so no agent can record it for a human.
-
-Under away mode the default applies: the command is reported, never run,
-because `change_override.rb` refuses without a real terminal.
-
-Grading is the one part of this lane that is not deterministic, and it is kept
-in one named place for that reason. It uses the `claude` CLI by default (with `--model` set to the critic
-role's model; a `CF_ACCEPTANCE_GRADER` command gets none),
-`CF_ACCEPTANCE_GRADER` to point at something else, and `CF_SKIP_ACCEPTANCE_GRADING=1`
-to turn it off. With no grader reachable, the lane reports one finding naming
-what did not run, never a pass: unjudged prose is never laundered into a
-checked criterion. Under full auto, the default, that finding fails the gate,
-the same as an `unclear` verdict; pass `--signoff` to run this interactively
-and have it warn instead.
-
-## Unattended gates
-
-| ID | Action | Requires | When unmet |
-|---|---|---|---|
-| TC-1 | Pass the testcases lane gate | A grader is reachable and every `acceptance` verdict is decided (not `unclear`) | Fails the gate under full auto, the default; stays a `warn` under `--signoff` |
-
 ## Failure modes
 
 - Docker unavailable, or an image cannot be pulled: exits 2 and names the cause;
@@ -388,5 +320,3 @@ and have it warn instead.
   green for the same reason one that checks everything does.
 - browserless never becomes ready: the lane records a failing finding rather
   than crashing the run.
-- Grader missing, or a verdict comes back `unclear`: fails the gate under full
-  auto, the default; stays a `warn` under `--signoff` [TC-1].

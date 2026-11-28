@@ -281,12 +281,12 @@ would-be-approved local state, and since nothing landed, also skips step
 - The approval API call fails: report that the PR was not approved [DR-3];
   never report success on the strength of having attempted the call.
 - `open` CLI missing: handled inline in step 12 above, never fails the run.
-- Classifier relevance call in the Workflow selects zero of the three gated skills
-  (`cf:qa`, `cf:refactor`, `cf:change`): expected and fine for small/docs-only
+- Classifier relevance call in the Workflow selects zero of the two gated skills
+  (`cf:refactor`, `cf:change`): expected and fine for small/docs-only
   changes, and `cf:change` also self-skips in a repo with no `CHANGE.md`.
   `cf:code-review` and `cf:ai-slop` are floors and the two thread-sweep calls
   are floors; all four still run regardless of the relevance call's outcome.
-  Only `cf:qa`, `cf:refactor`, and `cf:change` are ever skipped.
+  Only `cf:refactor` and `cf:change` are ever skipped.
 - User answers "no" at either checkpoint under `--signoff`: do
   not abort destructively, do not auto-revert. Leave all local
   commits/fixes on disk as-is and stop the run, reporting the current
@@ -397,7 +397,7 @@ user only, a fenced handoff prompt for a fresh session.
 
    ```bash
    ruby ~/.claude/cf/bin/plan_check.rb <plan_dir>
-   for f in review-findings qa-report gate-log followups owner-handoff run-log; do
+   for f in review-findings qa-results gate-log followups owner-handoff run-log; do
      test -s "<plan_dir>/$f.md" || echo "MISSING $f.md"
    done
    diff <(sed -n '/^\/\/ ===== ENGINE/,$p' ~/.claude/skills/cf:drive/reference/thorough/workflow-template.js) \

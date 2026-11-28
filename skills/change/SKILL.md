@@ -87,8 +87,8 @@ glob list with `ChangeSuiteSet.load(globs, dir)`.
 2. **Confirm the config.** Ensure a `CHANGE.md` with a `change_config:`
    frontmatter block exists at the target repo root. If it does not, this repo is
    not change-fabric-integrated yet; say so and stop rather than guessing an
-   audit surface. Scoping a target from a description follows cf:qa's phase 1-5
-   shape only where the config leaves a choice open; the config is the source of
+   audit surface. Scoping a target from a description follows cf:qa's scoping step
+   only where the config leaves a choice open; the config is the source of
    truth for what to audit. `CHANGE.md` must be self-contained: reject or flag a
    config that cites another tool's own internal conventions (a coding harness's
    config vocabulary, an unrelated CLAUDE.md table) instead of stating the

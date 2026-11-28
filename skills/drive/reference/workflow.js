@@ -56,7 +56,7 @@ function relevanceLane() {
   }
 }
 
-const RELEVANCE_LANES = [ "qa", "refactor", "change" ]
+const RELEVANCE_LANES = [ "refactor", "change" ]
 const RELEVANCE_SCHEMA = {
   type: "object",
   properties: Object.fromEntries(RELEVANCE_LANES.map((lane) => [ lane, relevanceLane() ])),
@@ -129,13 +129,9 @@ function worktreeSetup() {
 
 phase("Relevance")
 const relevanceResult = await agent(
-  "Three cf quality lanes, cf:qa, cf:refactor, and cf:change, are gated on relevance to " +
+  "Two cf quality lanes, cf:refactor and cf:change, are gated on relevance to " +
   "this change; decide each independently. cf:code-review and cf:ai-slop are not part of " +
   "this decision, they run unconditionally regardless of what you say here.\n\n" +
-  "qa.relevant should be true when the change touches a user-facing or browser-drivable " +
-  "surface, or when the route summary below lists a UI rubric (cf:react, cf:nextjs, " +
-  "cf:client-state, cf:vite). A change with no reachable UI or flow to smoke-test should " +
-  "get qa.relevant: false.\n\n" +
   "refactor.relevant should be true when the route summary lists any matched skill other than " +
   "cf:ai-slop alone. A pure-docs change whose only route hit is cf:ai-slop should get " +
   "refactor.relevant: false; there is no code shape to refactor.\n\n" +
@@ -166,7 +162,6 @@ function laneSelected(lane) {
 // change of any size should get, not something a relevance guess should be
 // allowed to skip.
 const selectedSkills = [ "cf:code-review", "cf:ai-slop" ]
-if (laneSelected("qa")) selectedSkills.push("cf:qa")
 if (laneSelected("refactor")) selectedSkills.push("cf:refactor")
 if (laneSelected("change")) selectedSkills.push("cf:change")
 log("Selected lanes: " + selectedSkills.join(", "))
@@ -223,35 +218,6 @@ function aiSlopPrompt() {
   )
 }
 
-// This lane delegates to the skill file instead of restating it. A paraphrase
-// here drifts from cf:qa the moment the skill gains a phase, which is exactly
-// what happened before: the old wording described only scope-and-execute, so a
-// later phase of the skill could never reach cf:drive.
-//
-// The relevance gate above already carries the UI-surface signal cf:qa's own
-// screenshot phase needs: qa.relevant is true precisely when the change touches
-// a user-facing or browser-drivable surface, and when it is false this lane
-// never runs at all. Do not add a second, screenshot-specific gate here. The
-// skill's own phase does its own ui_surface check, and duplicating that wiring
-// in workflow.js is the drift this delegation exists to prevent.
-function qaPrompt() {
-  return buildPrompt(
-    "Read ~/.claude/skills/cf:qa/SKILL.md in full and follow it end to end for this " +
-    "change, every phase, not a summary of it. This prompt deliberately does not restate " +
-    "the skill: a paraphrase here drifts from the skill file the moment the skill gains a " +
-    "phase. The target is the change described by the files below, in " + repoPath + ". " +
-    "Fix anything code-fixable that the run surfaces directly in " + repoPath + "; report " +
-    "anything else as a deferred finding." +
-    (isPR
-      ? " This target is a real pull request: the branch at " + headSha + " in " + repoPath +
-        " has an open PR. Resolve its number and base branch by running " +
-        "`gh pr view --json number,baseRefName` from " + repoPath + ", and use that when " +
-        "the skill's phase 1 fills its PR context, rather than re-deriving from scratch " +
-        "whether this is a PR."
-      : " This target is not a pull request; there is no PR number to resolve.")
-  )
-}
-
 function refactorPrompt() {
   return buildPrompt(
     "Route these files through the applicable cf skill rubrics via the route output below. " +
@@ -297,7 +263,6 @@ const DEFAULT_LANE_MODEL = { model: {{model-js:worker}} }
 const lanePrompts = {
   "cf:code-review": codeReviewPrompt,
   "cf:ai-slop": aiSlopPrompt,
-  "cf:qa": qaPrompt,
   "cf:refactor": refactorPrompt,
   "cf:change": changePrompt
 }

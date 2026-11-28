@@ -109,7 +109,7 @@ class ModelRolesTest < Minitest::Test
 
     user_file(worker: "opus")
     assert_equal({ "worker" => %w[sonnet opus] }, ModelRoles.drift(host: "claude", env: {}, user_file: @user, path: @snapshot))
-    # The snapshot, which the hook and grader read, still says sonnet.
+    # The snapshot, which the hook reads, still says sonnet.
     assert_equal "sonnet", ModelRoles.snapshot_roles("claude", path: @snapshot).fetch("worker")
     assert_includes ModelRoles.drift_message(env_drift), "worker sonnet -> opus"
     assert_includes ModelRoles.drift_message(env_drift), "install.rb"

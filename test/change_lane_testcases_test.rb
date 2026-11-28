@@ -10,7 +10,6 @@ require "date"
 require_relative "../scripts/change_config"
 require_relative "../scripts/change_run"
 require_relative "../scripts/change_lane_testcases"
-require_relative "../scripts/change_acceptance_grader"
 
 # The testcases lane: suite loading and its refusals, tag filtering, what
 # gate_tags does and does not soften, and the compiled payload. The browser JS
@@ -25,35 +24,6 @@ class ChangeLaneTestcasesTest < Minitest::Test
   Ctx = Struct.new(:network, :target_url, :browserless, :suite_select, :signoff) do
     def log(_message) = nil
     def signoff? = signoff == true
-  end
-
-  # A grader whose verdicts the test dictates. Every lane in this file gets one,
-  # so no test can reach for a real LLM: a suite whose result depends on a model
-  # being installed is exactly the non-reproducibility this lane exists to end.
-  class FakeGrader
-    attr_reader :observations
-
-    def initialize(verdicts: {}, reason: nil)
-      @verdicts = verdicts
-      @reason = reason
-    end
-
-    def unavailable_reason = @reason
-
-    def reported_model = @model
-
-    def with_model(model)
-      @model = model
-      self
-    end
-
-    def grade(observations)
-      @observations = observations
-      observations.map do |observation|
-        verdict, rationale = @verdicts.fetch(observation[:id], [ "pass", "looks right" ])
-        ChangeAcceptanceGrader::Verdict.new(id: observation[:id], verdict: verdict, rationale: rationale)
-      end
-    end
   end
 
   # A stand-in browserless session. Each call carries one case's module; the
@@ -139,26 +109,20 @@ class ChangeLaneTestcasesTest < Minitest::Test
   # The deprecation warn is on by default in production; every test but the
   # deprecation ones silences it (`deprecation: true`) so its assertions keep
   # naming the findings they were written about.
-  def lane(dir, raw = {}, session: nil, select: [], grader: FakeGrader.new, today: nil, signoff: false, sleeper: nil, deprecation: false)
+  def lane(dir, raw = {}, session: nil, select: [], today: nil, signoff: false, sleeper: nil, deprecation: false)
     config = ChangeConfig::LaneConfig.new("testcases", { "suites" => [ "*.cf-testcases.yml" ] }.merge(raw), dir)
     built = ChangeLaneTestcases.new(config, Ctx.new("net", "https://app.example.org", session, select, signoff),
-                                    grader: grader, today: today, sleeper: sleeper || ->(_seconds) { })
+                                    today: today, sleeper: sleeper || ->(_seconds) { })
     built.define_singleton_method(:deprecation_findings) { [] } unless deprecation
     built
   end
 
-  # Only findings about the cases' steps, not the acceptance gradings that now
-  # accompany them, so the assertions each test already made keep meaning what
-  # they meant.
-  def step_findings(findings) = findings.reject { |finding| finding.check.end_with?("acceptance") || finding.check == "YAML suite deprecated" }
-
-  def acceptance_findings(findings) = findings.select { |finding| finding.check.end_with?("acceptance") }
+  # Only findings about the cases' steps, not the deprecation warn.
+  def step_findings(findings) = findings.reject { |finding| finding.check == "YAML suite deprecated" }
 
   def ok_result(count)
     (0...count).map do |i|
-      { "index" => i, "attempts" => 1, "ok" => true, "steps" => [],
-        "observation" => { "url" => "https://app.example.org/confirmation", "title" => "Order confirmed",
-                           "text" => "Thanks for your order" } }
+      { "index" => i, "attempts" => 1, "ok" => true, "steps" => [] }
     end
   end
 
@@ -391,15 +355,15 @@ class ChangeLaneTestcasesTest < Minitest::Test
 
   # --- the report section --------------------------------------------------------
 
-  def test_the_acceptance_section_pairs_each_criterion_with_its_verdict
+  def test_the_acceptance_section_pairs_each_criterion_with_its_steps_result
     with_suite do |dir|
       instance = lane(dir, {}, session: FakeSession.new(ok_result(2)))
       instance.run
 
       assert_includes instance.acceptance_section,
-                      "| checkout/happy-path | checkout smoke | PASS | PASS | 1 | " \
+                      "| checkout/happy-path | checkout smoke | PASS | 1 | " \
                       "#{instance.case_results.first[:duration_ms].then { |ms| format('%.1f s', ms / 1000.0) }} | " \
-                      "A guest can reach the confirmation page. | looks right |"
+                      "A guest can reach the confirmation page. | - |"
     end
   end
 
@@ -456,212 +420,9 @@ class ChangeLaneTestcasesTest < Minitest::Test
       context = Ctx.new("net", "https://app.example.org", session, [], false)
       context.define_singleton_method(:case_select) { [ "empty-cart" ] }
       config = ChangeConfig::LaneConfig.new("testcases", { "suites" => [ "*.cf-testcases.yml" ] }, dir)
-      lane = ChangeLaneTestcases.new(config, context, grader: FakeGrader.new, sleeper: ->(_seconds) { })
+      lane = ChangeLaneTestcases.new(config, context, sleeper: ->(_seconds) { })
 
       assert_equal [ "checkout/empty-cart" ], step_findings(lane.run).map(&:check)
-    end
-  end
-
-  # --- graded acceptance -----------------------------------------------------------
-
-  def test_a_failed_acceptance_verdict_fails_the_gate_rather_than_capping_at_warn
-    with_suite do |dir|
-      grader = FakeGrader.new(verdicts: { "checkout/happy-path" => [ "fail", "it charged the card twice" ] })
-      findings = acceptance_findings(lane(dir, {}, session: FakeSession.new(ok_result(2)), grader: grader).run)
-
-      failed = findings.find { |finding| finding.check == "checkout/happy-path acceptance" }
-      assert failed.fail?
-      assert_includes failed.detail, "charged the card twice"
-      assert_includes failed.detail, "A guest can reach the confirmation page."
-    end
-  end
-
-  def test_a_passing_acceptance_verdict_is_a_passing_finding
-    with_suite do |dir|
-      findings = acceptance_findings(lane(dir, {}, session: FakeSession.new(ok_result(2))).run)
-
-      assert_equal 2, findings.size
-      assert findings.all?(&:pass?)
-    end
-  end
-
-  # Decision 8: a grader that declined to decide has not found a defect, but an
-  # unattended run cannot treat that as a free pass either, so full auto
-  # (the default) fails the gate on it.
-  def test_an_unclear_verdict_fails_under_full_auto
-    with_suite do |dir|
-      grader = FakeGrader.new(verdicts: { "checkout/happy-path" => [ "unclear", "no confirmation text visible" ] })
-      findings = acceptance_findings(lane(dir, {}, session: FakeSession.new(ok_result(2)), grader: grader).run)
-
-      assert_equal "fail", findings.first.status
-    end
-  end
-
-  # Under --signoff a human is present to read the report and judge for
-  # themselves, so an unclear verdict only warns.
-  def test_an_unclear_verdict_warns_under_signoff
-    with_suite do |dir|
-      grader = FakeGrader.new(verdicts: { "checkout/happy-path" => [ "unclear", "no confirmation text visible" ] })
-      findings = acceptance_findings(
-        lane(dir, {}, session: FakeSession.new(ok_result(2)), grader: grader, signoff: true).run
-      )
-
-      assert_equal "warn", findings.first.status
-    end
-  end
-
-  # gate_tags staged adoption softens an unclear verdict to warn even under
-  # full auto, exactly as it softens a real `fail`.
-  def test_an_unclear_verdict_is_softened_by_gate_tags_under_full_auto
-    with_suite do |dir|
-      grader = FakeGrader.new(verdicts: { "checkout/empty-cart" => [ "unclear", "no confirmation text visible" ] })
-      findings = acceptance_findings(
-        lane(dir, { "gate_tags" => [ "smoke" ] }, session: FakeSession.new(ok_result(2)), grader: grader).run
-      )
-
-      softened = findings.find { |finding| finding.check == "checkout/empty-cart acceptance" }
-      assert_equal "warn", softened.status
-    end
-  end
-
-  # gate_tags softens a graded verdict exactly as it softens a step failure, so
-  # staged adoption works the same way for both halves of a case.
-  def test_gate_tags_softens_a_failed_acceptance_verdict_too
-    with_suite do |dir|
-      grader = FakeGrader.new(verdicts: { "checkout/empty-cart" => [ "fail", "the cart still shows an item" ] })
-      findings = acceptance_findings(
-        lane(dir, { "gate_tags" => [ "smoke" ] }, session: FakeSession.new(ok_result(2)), grader: grader).run
-      )
-
-      softened = findings.find { |finding| finding.check == "checkout/empty-cart acceptance" }
-      assert_equal "warn", softened.status
-      assert_includes softened.detail, "not gated"
-    end
-  end
-
-  def test_the_report_names_the_model_that_graded
-    with_suite do |dir|
-      lane_under_test = lane(dir, {}, session: FakeSession.new(ok_result(2)), grader: FakeGrader.new.with_model("opus-x"))
-      lane_under_test.run
-
-      assert_includes lane_under_test.acceptance_section, "Acceptance criteria graded by model: opus-x."
-    end
-  end
-
-  def test_the_report_omits_the_model_line_when_no_model_is_known
-    with_suite do |dir|
-      lane_under_test = lane(dir, {}, session: FakeSession.new(ok_result(2)))
-      lane_under_test.run
-
-      refute_includes lane_under_test.acceptance_section, "graded by model"
-    end
-  end
-
-  # A case whose steps already failed has a named, deterministic failure; a
-  # second opinion on a settled question is noise, not evidence.
-  def test_only_cases_whose_steps_passed_are_graded
-    with_suite do |dir|
-      result = ok_result(2)
-      result[0] = failed_result(0, [ { "index" => 0, "label" => "goto /products/widget", "ok" => false,
-                                       "error" => "Error: navigation failed" } ])
-      grader = FakeGrader.new
-      lane(dir, {}, session: FakeSession.new(result), grader: grader).run
-
-      assert_equal [ "checkout/empty-cart" ], grader.observations.map { |item| item[:id] }
-    end
-  end
-
-  def test_captured_values_with_their_read_time_reach_the_grader
-    with_suite do |dir|
-      result = ok_result(2)
-      result[0] = result[0].merge(
-        "vars" => { "header_total" => "69" },
-        "steps" => [ { "index" => 1, "verb" => "capture", "ok" => true, "captured" => "header_total", "found" => "69",
-                       "kind" => "number", "readAt" => "2026-11-20T10:00:00.000Z" } ]
-      )
-      grader = FakeGrader.new
-      lane(dir, {}, session: FakeSession.new(result), grader: grader).run
-      first = grader.observations.find { |item| item[:id] == "checkout/happy-path" }
-
-      assert_equal [ { var: "header_total", value: "69", kind: "number", read_at: "2026-11-20T10:00:00.000Z" } ],
-                   first[:captured]
-    end
-  end
-
-  def test_a_variable_captured_twice_reaches_the_grader_as_two_readings
-    with_suite do |dir|
-      result = ok_result(2)
-      reads = [ [ "10", "2026-11-20T10:00:00.000Z" ], [ "20", "2026-11-20T10:00:05.000Z" ] ]
-      result[0] = result[0].merge(
-        "vars" => { "total" => "20" },
-        "steps" => reads.each_with_index.map do |(value, at), index|
-          { "index" => index, "verb" => "capture", "ok" => true, "captured" => "total", "found" => value,
-            "kind" => "number", "readAt" => at }
-        end
-      )
-      grader = FakeGrader.new
-      lane(dir, {}, session: FakeSession.new(result), grader: grader).run
-      first = grader.observations.find { |item| item[:id] == "checkout/happy-path" }
-
-      assert_equal %w[10 20], first[:captured].map { |entry| entry[:value] }
-    end
-  end
-
-  def test_a_live_quarantine_is_recorded_on_the_case_result
-    with_suite(quarantined_suite("2026-09-30")) do |dir|
-      runner = lane(dir, {}, session: FakeSession.new(ok_result(2)), today: TODAY)
-      runner.run
-      records = runner.case_records.to_h { |record| [ record.id, record ] }
-
-      assert records["happy-path"].quarantined?
-      assert_equal "the sandbox gateway drops a redirect", records["happy-path"].quarantine_reason
-      refute records["empty-cart"].quarantined?
-    end
-  end
-
-  def test_the_observation_reaches_the_grader
-    with_suite do |dir|
-      grader = FakeGrader.new
-      lane(dir, {}, session: FakeSession.new(ok_result(2)), grader: grader).run
-
-      assert_equal "https://app.example.org/confirmation", grader.observations.first[:url]
-      assert_equal "Thanks for your order", grader.observations.first[:text]
-    end
-  end
-
-  # Grading that could not run is never a pass: a pass would launder unjudged
-  # prose into a checked criterion. Decision 8: full auto (the default) fails
-  # the gate on it instead, since nobody is watching to read the warn.
-  def test_an_unreachable_grader_fails_under_full_auto
-    with_suite do |dir|
-      grader = FakeGrader.new(reason: "acceptance grading did not run: no grader is reachable")
-      findings = lane(dir, {}, session: FakeSession.new(ok_result(2)), grader: grader).run
-      grading = findings.find { |finding| finding.check == "acceptance grading" }
-
-      assert_equal "fail", grading.status
-      assert_includes grading.detail, "no grader is reachable"
-      assert_nil grader.observations
-    end
-  end
-
-  # Under --signoff a human reads the report, so a missing grader only warns.
-  def test_an_unreachable_grader_warns_under_signoff
-    with_suite do |dir|
-      grader = FakeGrader.new(reason: "acceptance grading did not run: no grader is reachable")
-      findings = lane(dir, {}, session: FakeSession.new(ok_result(2)), grader: grader, signoff: true).run
-      grading = findings.find { |finding| finding.check == "acceptance grading" }
-
-      assert_equal "warn", grading.status
-    end
-  end
-
-  def test_the_module_captures_an_observation_for_the_grader
-    with_suite do |dir|
-      session = FakeSession.new(ok_result(2))
-      lane(dir, {}, session: session).run
-
-      assert_includes session.code, "async function observe(casePage)"
-      assert_includes session.code, "observation: ok ? await observe(session.page) : null"
     end
   end
 
@@ -766,21 +527,6 @@ class ChangeLaneTestcasesTest < Minitest::Test
     end
   end
 
-  # A graded acceptance verdict is softened by a quarantine exactly as a step
-  # failure is: quarantine shields the case, not one half of it.
-  def test_a_quarantine_softens_a_failed_acceptance_verdict_too
-    with_suite(quarantined_suite("2026-09-30")) do |dir|
-      grader = FakeGrader.new(verdicts: { "checkout/happy-path" => [ "fail", "it charged the card twice" ] })
-      findings = acceptance_findings(
-        lane(dir, {}, session: FakeSession.new(ok_result(2)), grader: grader, today: TODAY).run
-      )
-      softened = findings.find { |finding| finding.check == "checkout/happy-path acceptance" }
-
-      assert_equal "warn", softened.status
-      assert_includes softened.detail, "quarantined until 2026-09-30"
-    end
-  end
-
   # --- quarantine refusals -------------------------------------------------------------
 
   def test_a_quarantine_with_no_reason_is_refused
@@ -817,20 +563,6 @@ class ChangeLaneTestcasesTest < Minitest::Test
       findings = lane(dir, {}, session: FakeSession.new([])).run
 
       assert findings.any? { |finding| finding.detail.include?("not an ISO-8601 date") }
-    end
-  end
-
-  # The escape hatch for a wrong verdict is the sha-scoped override the repo
-  # already has, in both branches. Nothing here records one, and nothing here
-  # invents a second mechanism.
-  def test_a_failed_verdict_carries_the_existing_override_as_its_escape_hatch
-    with_suite do |dir|
-      grader = FakeGrader.new(verdicts: { "checkout/happy-path" => [ "fail", "wrong page" ] })
-      instance = lane(dir, {}, session: FakeSession.new(ok_result(2)), grader: grader)
-      failed = acceptance_findings(instance.run).find(&:fail?)
-
-      assert_includes failed.help, "change_override.rb"
-      assert_includes instance.acceptance_section, "change_override.rb"
     end
   end
 
@@ -1178,8 +910,7 @@ class ChangeLaneTestcasesTest < Minitest::Test
     with_suite(PERSONA_SUITE) do |dir|
       session = PersonaSession.new(ok_result(4))
       persona_lane(dir, session).run
-      login = ChangeLaneTestcases.new(ChangeConfig::LaneConfig.new("testcases", PERSONAS, dir), Ctx.new("net", "https://app.example.org"),
-                                      grader: FakeGrader.new).send(:login_module, ChangeLaneBrowserless::AuthConfig.new(PERSONAS["auth"]))
+      login = ChangeLaneTestcases.new(ChangeConfig::LaneConfig.new("testcases", PERSONAS, dir), Ctx.new("net", "https://app.example.org")).send(:login_module, ChangeLaneBrowserless::AuthConfig.new(PERSONAS["auth"]))
       [ session.case_codes.first, login ].each do |code|
         Tempfile.create([ "cf-module", ".mjs" ]) do |file|
           file.write(code)
@@ -1211,8 +942,7 @@ class ChangeLaneTestcasesTest < Minitest::Test
     with_suite(PERSONA_SUITE) do |dir|
       session = PersonaSession.new(ok_result(4))
       persona_lane(dir, session).run
-      login = ChangeLaneTestcases.new(ChangeConfig::LaneConfig.new("testcases", PERSONAS, dir), Ctx.new("net", "https://app.example.org"),
-                                      grader: FakeGrader.new).send(:login_module, ChangeLaneBrowserless::AuthConfig.new(PERSONAS["auth"]))
+      login = ChangeLaneTestcases.new(ChangeConfig::LaneConfig.new("testcases", PERSONAS, dir), Ctx.new("net", "https://app.example.org")).send(:login_module, ChangeLaneBrowserless::AuthConfig.new(PERSONAS["auth"]))
       assert_includes login, "landing: landing"
       assert_includes session.case_codes.first, 'first.verb !== "goto"'
     end
@@ -1353,7 +1083,7 @@ class ChangeLaneTestcasesTest < Minitest::Test
   def evidence_lane(dir, root, session, raw = {})
     config = ChangeConfig::LaneConfig.new("testcases", { "suites" => [ "*.cf-testcases.yml" ] }.merge(raw), dir)
     ChangeLaneTestcases.new(config, EvidenceCtx.new("net", "https://app.example.org", session, [], false, root, "run-1"),
-                            grader: FakeGrader.new, sleeper: ->(_seconds) { })
+                            sleeper: ->(_seconds) { })
   end
 
   def attempt_dir(root, id, number) = File.join(root, "cases", "checkout", id, "attempt-#{number}")
@@ -1456,41 +1186,6 @@ class ChangeLaneTestcasesTest < Minitest::Test
         end
       end
     end
-  end
-
-  def test_a_failed_acceptance_verdict_makes_the_case_record_fail
-    with_suite do |dir|
-      Dir.mktmpdir do |out|
-        root = ChangeTestcasesEvidence.prepare(out, "run-1")
-        config = ChangeConfig::LaneConfig.new("testcases", { "suites" => [ "*.cf-testcases.yml" ] }, dir)
-        grader = FakeGrader.new(verdicts: { "checkout/happy-path" => [ "fail", "wrong page" ] })
-        under_test = ChangeLaneTestcases.new(config, EvidenceCtx.new("net", "https://app.example.org",
-                                                                     EvidenceSession.new(ok_result(2), root), [], false, root, "run-1"),
-                                             grader: grader, sleeper: ->(_seconds) { })
-        under_test.run
-        records = File.readlines(File.join(root, "case-results.jsonl")).map { |line| JSON.parse(line) }
-        assert_equal [ %w[fail fail], %w[pass pass] ], records.map { |entry| entry.values_at("status", "acceptance_verdict") }
-      end
-    end
-  end
-
-  def record_statuses(grader)
-    with_suite do |dir|
-      Dir.mktmpdir do |out|
-        root = ChangeTestcasesEvidence.prepare(out, "run-1")
-        config = ChangeConfig::LaneConfig.new("testcases", { "suites" => [ "*.cf-testcases.yml" ] }, dir)
-        ctx = EvidenceCtx.new("net", "https://app.example.org", EvidenceSession.new(ok_result(2), root), [], false, root, "run-1")
-        ChangeLaneTestcases.new(config, ctx, grader: grader, sleeper: ->(_seconds) { }).run
-        return File.readlines(File.join(root, "case-results.jsonl")).map { |line| JSON.parse(line)["status"] }
-      end
-    end
-  end
-
-  # Unattended, a missing grader or an unclear verdict fails the run, so the
-  # record cannot call those cases passed.
-  def test_unjudged_acceptance_is_not_recorded_as_a_pass
-    assert_equal %w[fail fail], record_statuses(FakeGrader.new(reason: "no grader"))
-    assert_equal %w[fail pass], record_statuses(FakeGrader.new(verdicts: { "checkout/happy-path" => [ "unclear", "?" ] }))
   end
 
   def test_a_screenshot_step_is_checkpointed_with_its_image
@@ -1596,7 +1291,7 @@ class ChangeLaneTestcasesTest < Minitest::Test
     PNG = Base64.strict_encode64("\x89PNG\r\n\x1a\n".b + [ 13 ].pack("N") + "IHDR" + [ 8, 6, 8, 6, 0, 0, 0 ].pack("NNCCCCC") + "crc!")
 
     def initialize(diff)
-      super([ { "index" => 0, "attempts" => 1, "ok" => true, "observation" => { "url" => "u", "title" => "t", "text" => "x" },
+      super([ { "index" => 0, "attempts" => 1, "ok" => true,
                 "steps" => [ { "index" => 1, "verb" => "expectVisual", "ok" => true, "name" => "hero", "screenshot" => PNG,
                                "visual" => { "name" => "hero", "width" => 8, "height" => 6 } } ] } ])
       @diff = diff

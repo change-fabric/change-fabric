@@ -55,9 +55,8 @@ module ChangeSuiteSchema
     'cases[].id',
     'cases[].tags',
     # The human-prose criterion: what a person means by "working" for this
-    # case. Required. Graded against what the run observed
-    # (ChangeAcceptanceGrader) and rendered beside that verdict in the report;
-    # the verdict can fail the gate.
+    # case. Required. Rendered beside the case's result in the report; nothing
+    # grades it.
     'cases[].acceptance',
     'cases[].retries',
     # (v2) A whole-case rerun replays every mutation the failed attempt already
