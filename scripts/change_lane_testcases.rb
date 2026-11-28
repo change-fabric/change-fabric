@@ -11,13 +11,11 @@ require_relative 'change_lane_browserless'
 require_relative 'change_findings'
 require_relative 'change_flow_compiler'
 require_relative 'change_suite'
-require_relative 'change_acceptance_grader'
 require_relative 'change_testcases_personas'
 require_relative 'change_testcases_evidence'
 require_relative 'change_case_result'
 require_relative 'change_selector_suggestions'
 require_relative 'change_visual_baseline'
-require_relative 'change_testcases_video'
 require_relative 'change_lane_testcases_playwright'
 
 # The deterministic regression lane. Runs committed test cases (suite files
@@ -37,12 +35,8 @@ require_relative 'change_lane_testcases_playwright'
 # it is an ordering accident.
 #
 # Every case also carries an `acceptance` sentence, the human-prose statement of
-# what "working" means for it. Each case's steps produce a deterministic verdict,
-# and that sentence is then graded against what the run observed
-# (ChangeAcceptanceGrader), because a page can satisfy every selector assertion
-# and still do the wrong thing. Both verdicts can fail the gate, and both are
-# rendered beside the criterion so a reader sees what was meant and what was
-# judged in one place.
+# what "working" means for it. It is rendered beside the case's steps verdict so
+# a reader sees what was meant and what ran in one place; nothing grades it.
 #
 # A genuinely flaky case can be time-boxed out of the gate with `quarantined:`,
 # a required reason, and a required expiry date. It keeps running and keeps
@@ -58,11 +52,6 @@ class ChangeLaneTestcases < ChangeLane
   # on the device pixel ratio of whoever happened to run the sweep is not a
   # fact two runs can agree on.
   DEVICE_SCALE_FACTOR = 1
-  # How much of the observed page text travels back from the container, for the
-  # acceptance grader to judge the criterion against. Bounded in the browser
-  # rather than on the host so a page with a megabyte of text does not make the
-  # returned payload a function of the app's own verbosity.
-  OBSERVED_TEXT_LIMIT = 4_000
   # A case's call budget, when it sets no `timeout_ms`: the sum of its steps'
   # timeouts plus this much per navigation, never below the default
   # browserless call limit, the same floor a walkthrough live capture uses.
@@ -82,19 +71,11 @@ class ChangeLaneTestcases < ChangeLane
     *ChangeFlowCompiler::EVENT_WAITS, *ChangeFlowCompiler::ASSERTIONS
   ).freeze
 
-  # `grader` is the seam a test drives; a real run builds the default one, which
-  # resolves its command from the environment and reports itself unavailable
-  # rather than raising when nothing is reachable. `today` is the second seam,
-  # for the same reason: a quarantine expiry is a date comparison, and a test
-  # that could only assert it by waiting is not a test.
-  # `sleeper` is the backoff seam, so a queue-rejection test does not wait.
-  # `video_runner` and `free_space` are the --export video seams: the FFmpeg
-  # call and the free-bytes probe.
-  def initialize(config, context, grader: nil, today: nil, sleeper: nil, video_runner: nil, free_space: nil)
+  # `today` is a seam: a quarantine expiry is a date comparison, and a test that
+  # could only assert it by waiting is not a test. `sleeper` is the backoff seam,
+  # so a queue-rejection test does not wait.
+  def initialize(config, context, today: nil, sleeper: nil)
     super(config, context)
-    @video_runner = video_runner
-    @free_space = free_space || ->(dir) { ChangeTestcasesVideo.free_bytes(dir) }
-    @grader = grader || ChangeAcceptanceGrader.new
     @today = today
     @sleeper = sleeper || ->(seconds) { sleep(seconds) }
   end
@@ -121,7 +102,7 @@ class ChangeLaneTestcases < ChangeLane
         status: record_status(result), attempts: result[:attempt_log],
         duration_ms: result[:duration_ms], started_at: result[:started_at], commit: commit,
         run_id: run_id, evidence_dir: result[:record]&.dig('evidenceDir'),
-        acceptance_verdict: result[:verdict]&.verdict, step_durations: step_durations(result[:record]),
+        step_durations: step_durations(result[:record]),
         quarantined: item.quarantined?(today), quarantine_reason: item.quarantined?(today) ? item.quarantine.reason : nil,
         case_hash: item.content_hash, selector_suggestions: Array(result[:record]&.dig('selectorSuggestions')),
         visual_results: Array(result[:record]&.dig('visualResults'))
@@ -142,13 +123,10 @@ class ChangeLaneTestcases < ChangeLane
     end
   end
 
-  # A case whose steps passed is a pass only when its acceptance criterion was
-  # graded `pass`. A `fail` or `unclear` verdict, or no grading at all, is not
-  # a pass: the record says what happened, whatever the gate made of it.
+  # An ungated failure (`warn`) is still a failure in the record: the record says
+  # what happened, whatever the gate made of it.
   def record_status(result)
-    return 'fail' if result[:outcome] == 'warn' || (result[:outcome] == 'pass' && !result[:verdict]&.pass?)
-
-    result[:outcome]
+    result[:outcome] == 'warn' ? 'fail' : result[:outcome]
   end
 
   # The call budget for one case, in ms. An explicit `cases[].timeout_ms`
@@ -173,7 +151,7 @@ class ChangeLaneTestcases < ChangeLane
     selected = suite_set.selected(tags, selectors: selectors, case_ids: case_ids)
     return deprecation_findings + errors + [ nothing_to_run ] if selected.empty?
 
-    findings = deprecation_findings + errors + case_findings(selected, session) + acceptance_findings + quarantine_findings(selected)
+    findings = deprecation_findings + errors + case_findings(selected, session) + quarantine_findings(selected)
     evidence&.write_records(case_records)
     findings
   rescue ChangeFlowCompiler::Error => e
@@ -183,21 +161,16 @@ class ChangeLaneTestcases < ChangeLane
     [ finding(check: 'testcases run', status: 'fail', severity: 'high', detail: "run error: #{e.message}") ]
   end
 
-  # A Markdown table of each case's acceptance criterion beside BOTH verdicts:
-  # what its steps did, and how the criterion itself was graded against what the
-  # run observed. The pairing is the point. A steps column alone says a
-  # selector matched; a verdict column alone says a judgment was made about
-  # something the reader cannot see. Side by side they are readable as one fact,
-  # which is what makes a red gate worth opening.
+  # A Markdown table of each case's acceptance criterion beside what its steps
+  # did, so a reader sees what was meant and what ran in one place.
   def acceptance_section
     return playwright.acceptance_section if playwright_mode?
     return nil if @results.nil? || @results.empty?
 
     lines = [ '### Test cases and their acceptance criteria', '',
-              '| Case | Tags | Steps | Acceptance | Attempts | Duration | Criterion | Grader note | Quarantine |',
-              '| --- | --- | --- | --- | --- | --- | --- | --- | --- |' ]
+              '| Case | Tags | Steps | Attempts | Duration | Criterion | Quarantine |',
+              '| --- | --- | --- | --- | --- | --- | --- |' ]
     @results.each { |result| lines << acceptance_row(result) }
-    lines.concat(acceptance_footnotes)
     lines.join("\n")
   end
 
@@ -205,33 +178,9 @@ class ChangeLaneTestcases < ChangeLane
 
   def acceptance_row(result)
     item = result[:case]
-    verdict = result[:verdict]
-    cells = [ item.qualified_id, item.tags.join(' '), result[:status].upcase,
-              verdict ? verdict.verdict.upcase : 'NOT GRADED', result[:attempts],
-              duration_cell(result[:duration_ms]), flatten(item.acceptance), flatten(verdict&.rationale), quarantine_cell(item) ]
+    cells = [ item.qualified_id, item.tags.join(' '), result[:status].upcase, result[:attempts],
+              duration_cell(result[:duration_ms]), flatten(item.acceptance), quarantine_cell(item) ]
     "| #{cells.map { |cell| cell.to_s.gsub('|', '\\|') }.join(' | ')} |"
-  end
-
-  # What the reader has to do about a failed acceptance verdict, stated once
-  # under the table rather than repeated per row. Which branch applies (record
-  # the existing sha-scoped override here, or go and record it from a real
-  # terminal) is the only thing the interactive-vs-CI distinction changes.
-  def acceptance_footnotes
-    return [ '', grading_note ] if grading_note
-
-    lines = grader_model_lines
-    return lines if @results.none? { |result| result[:verdict]&.fail? }
-
-    [ *lines, '', ChangeAcceptanceGrader.override_guidance(interactive: interactive?) ]
-  end
-
-  # One line naming the model that graded, so a verdict that differs between a
-  # local override and CI is visible rather than silent.
-  def grader_model_lines
-    model = @grader.respond_to?(:reported_model) ? @grader.reported_model : nil
-    return [] unless model && @results.any? { |result| result[:verdict] }
-
-    [ '', "Acceptance criteria graded by model: #{model}." ]
   end
 
   # The quarantine, rendered inline beside the case it shields rather than
@@ -244,8 +193,6 @@ class ChangeLaneTestcases < ChangeLane
   def flatten(text) = text.to_s.gsub(/\s+/, ' ').strip
 
   def duration_cell(ms) = ms ? format('%.1f s', ms / 1000.0) : '-'
-
-  def interactive? = ChangeAcceptanceGrader.interactive?
 
   def today = @today || Date.today
 
@@ -301,7 +248,7 @@ class ChangeLaneTestcases < ChangeLane
 
   # The `--suite <suite-or-tag>` selectors, which arrive on the run context
   # rather than in the lane config on purpose: they are an invocation-time
-  # narrowing (this is what `cf:qa --suite` runs), not a property of the repo,
+  # narrowing (this is what `cf:testcases --suite` runs), not a property of the repo,
   # and putting them in CHANGE.md would make a one-off rerun a config edit.
   def selectors
     return [] unless @context.respond_to?(:suite_select)
@@ -431,11 +378,7 @@ class ChangeLaneTestcases < ChangeLane
     @personas = PersonaCache.new { |name| log_in(session, name) }
     @run_started = clock
     warm_personas(selected)
-    start_video(selected.size)
-    runs = run_pool(selected.size) do |index|
-      run_case(session, selected[index], compiled[index]).tap { |run| queue_video(selected[index], run) }
-    end
-    finish_video
+    runs = run_pool(selected.size) { |index| run_case(session, selected[index], compiled[index]) }
     @results = selected.each_with_index.map { |item, index| graded(item, runs[index]) }
     @results.flat_map { |graded| [ case_finding(graded), *timing_findings(graded) ] }
   end
@@ -483,68 +426,6 @@ class ChangeLaneTestcases < ChangeLane
     end
     workers.each(&:join)
     results
-  end
-
-  # --- --export video ------------------------------------------------------------
-
-  def exports = @context.respond_to?(:exports) ? Array(@context.exports).map(&:to_s) : []
-
-  def video? = exports.include?('video') && !evidence.nil?
-
-  def video_budget_mb
-    value = @context.respond_to?(:video_budget_mb) ? @context.video_budget_mb : nil
-    Integer(value || ChangeTestcasesVideo::DEFAULT_BUDGET_MB)
-  end
-
-  # Below this a case's share records too little to be worth a video.
-  MIN_RECORDING_BYTES = 256 * 1024
-
-  def start_video(case_count)
-    return unless video?
-
-    root = evidence.root
-    @video_bytes = ChangeTestcasesVideo.per_case_bytes(free_bytes: @free_space.call(root), case_count: case_count,
-                                                       budget_mb: video_budget_mb)
-    @recording_open = case_count
-    @video_lock = Mutex.new
-    options = { reserve: ChangeTestcasesVideo.reserve_bytes(case_count), free: -> { @free_space.call(root) },
-                outstanding: -> { @recording_open * @video_bytes } }
-    options[:runner] = @video_runner if @video_runner
-    @encoder = ChangeTestcasesVideo::Encoder.new(**options)
-  end
-
-  # What a case module needs to record: its byte share and the title card.
-  # `used` is what an earlier segment of the same attempt already recorded,
-  # so a resumed case shares one allowance rather than getting a second.
-  def video_js(item, used = 0)
-    return nil unless @encoder && @video_bytes - used >= MIN_RECORDING_BYTES
-
-    { maxBytes: @video_bytes - used, fps: ChangeTestcasesVideo::FPS, maxWidth: ChangeTestcasesVideo::MAX_WIDTH,
-      maxHeight: ChangeTestcasesVideo::MAX_HEIGHT, title: item.qualified_id, acceptance: item.acceptance }
-  end
-
-  # Once a case is final: keep only its last attempt's frames and queue its
-  # encode, which runs beside the remaining cases.
-  def queue_video(item, run)
-    return unless @encoder
-
-    @video_lock.synchronize { @recording_open -= 1 }
-    return @encoder.failed(item.qualified_id, 'not enough free disk to record above the evidence reserve') if @video_bytes < MIN_RECORDING_BYTES
-
-    dirs = run[:attempts].filter_map { |entry| entry[:evidence_dir] }
-    return @encoder.failed(item.qualified_id, 'the case made no attempt to record') if dirs.empty?
-
-    dirs[0...-1].each { |dir| ChangeTestcasesVideo.drop_frames(dir) }
-    video = run[:record].is_a?(Hash) ? run[:record]['video'] || {} : {}
-    @encoder.add(key: item.qualified_id, attempt_dir: dirs.last, marks: video['marks'], stopped: video['stopped'],
-                 out: File.join(evidence.root, 'cases', ChangeTestcasesEvidence.slug(item.suite),
-                                ChangeTestcasesEvidence.slug(item.id), 'video.mp4'))
-  end
-
-  def finish_video
-    return unless @encoder
-
-    evidence.write_exports('video' => @encoder.finish)
   end
 
   # One login per persona the selection uses, before any case runs, so the
@@ -595,10 +476,6 @@ class ChangeLaneTestcases < ChangeLane
       attempts << { number: number + 1, outcome: attempt_outcome(record),
                     duration_ms: elapsed_ms(attempt_started), evidence_dir: record['evidenceDir'] }
       break if record['ok']
-
-      # A rerun follows; this attempt's frames will not be encoded, so they
-      # give their disk back before the next attempt records.
-      ChangeTestcasesVideo.drop_frames(record['evidenceDir']) if @encoder && record['evidenceDir'] && number < item.retries
     end
     { record: record, attempts: attempts, started_at_ms: elapsed_ms(@run_started, started),
       started_at: started_at, duration_ms: elapsed_ms(started) }
@@ -623,8 +500,7 @@ class ChangeLaneTestcases < ChangeLane
     persona = login_persona(item)
     state, generation = persona ? @personas.fetch(persona) : [ nil, 0 ]
     dir = evidence&.open_attempt(item, number, start_record(item, number, persona))
-    record = call_function(session, case_module(compiled, number, persona_js(item, state), evidence: dir&.js,
-                                                                                         video: dir && video_js(item)),
+    record = call_function(session, case_module(compiled, number, persona_js(item, state), evidence: dir&.js),
                            case_budget_ms(item))
     if persona && record.is_a?(Hash) && record['authExpired']
       record = resume_after_expiry(session, item, compiled, number, persona, generation, record, dir)
@@ -720,9 +596,7 @@ class ChangeLaneTestcases < ChangeLane
     end
 
     resume = { startAt: restart, vars: record['vars'] || {} }
-    second = call_function(session, case_module(compiled, number, persona_js(item, state), resume: resume,
-                                                                                           evidence: dir&.js,
-                                                                                           video: dir && video_js(item, record.dig('video', 'bytes').to_i)),
+    second = call_function(session, case_module(compiled, number, persona_js(item, state), resume: resume, evidence: dir&.js),
                            case_budget_ms(item))
     merge_resumed(record, second, resume[:startAt])
   end
@@ -753,23 +627,10 @@ class ChangeLaneTestcases < ChangeLane
     end
 
     earlier = Array(first['steps']).select { |step| step['index'].to_i < start_at }
-    merged = second.merge('steps' => earlier + Array(second['steps']), 'resumed' => true,
-                          'video' => merged_video(first['video'], second['video']))
+    merged = second.merge('steps' => earlier + Array(second['steps']), 'resumed' => true)
     return merged unless second['authExpired']
 
     merged.merge('ok' => false, 'authError' => 'the session ended again after a re-login in the same attempt')
-  end
-
-  # Both segments of a resumed recording: frames are already on disk in order
-  # (frame-a* then frame-r*), so only the caption marks need joining, the
-  # second segment's shifted to follow the first.
-  def merged_video(first, second)
-    return second || first unless first.is_a?(Hash) && second.is_a?(Hash)
-
-    offset = (first['frames'].to_i * 1000) / ChangeTestcasesVideo::FPS
-    marks = Array(first['marks']) + Array(second['marks']).map { |mark| mark.merge('ms' => mark['ms'].to_i + offset) }
-    { 'frames' => first['frames'].to_i + second['frames'].to_i, 'marks' => marks,
-      'stopped' => second['stopped'] || first['stopped'] }
   end
 
   # One accepted call. A queue rejection is retried with backoff and is not an
@@ -812,106 +673,11 @@ class ChangeLaneTestcases < ChangeLane
       started_at_ms: run[:started_at_ms], started_at: run[:started_at], duration_ms: run[:duration_ms] }
   end
 
-  # --- graded acceptance --------------------------------------------------------
-
-  # Grades every case whose steps passed, and emits one finding per case beside
-  # the step finding. Only the passing ones: a case whose steps already failed
-  # has a named, deterministic failure, and asking an LLM to also opine on it
-  # would add a second opinion about a settled question. The interesting case is
-  # the one where every assertion matched and the flow still did not do what a
-  # person meant, which is exactly what a selector cannot see.
-  def acceptance_findings
-    return [] if @results.nil? || @results.empty?
-
-    reason = @grader.unavailable_reason
-    return [ grading_unavailable(reason) ] if reason
-
-    gradable = @results.select { |result| result[:status] == 'pass' }
-    return [] if gradable.empty?
-
-    verdicts = @grader.grade(gradable.map { |result| observation(result) })
-    gradable.each_with_index { |result, index| result[:verdict] = verdicts[index] }
-    gradable.map { |result| acceptance_finding(result) }
-  end
-
-  # Grading that did not happen is never reported as a pass: it is either
-  # a warn (an interactive `--signoff` run, where a human is present to decide
-  # what an unjudged criterion means) or a fail (full auto, Decision 8: an
-  # unattended run cannot launder unjudged prose into a passed gate by simply
-  # having no grader installed).
-  def grading_unavailable(reason)
-    @grading_note = reason
-    finding(check: 'acceptance grading', status: signoff? ? 'warn' : 'fail', severity: 'medium', detail: reason)
-  end
-
-  def signoff? = @context.respond_to?(:signoff?) && @context.signoff?
-
-  def grading_note = @grading_note
-
-  def observation(result)
-    record = result[:record] || {}
-    observed = record['observation'] || {}
-    { id: result[:case].qualified_id, acceptance: result[:case].acceptance, ok: true,
-      steps: Array(record['steps']), url: observed['url'], title: observed['title'], text: observed['text'],
-      captured: captured_values(record), secrets: secret_values(result[:case]) }
-  end
-
-  # The figures a case's `capture` steps read, in step order, each with the
-  # value and time of that very read: a variable captured twice reports both
-  # readings, never the later value under the earlier time.
-  def captured_values(record)
-    Array(record['steps']).filter_map do |step|
-      next unless step['captured']
-
-      { var: step['captured'], value: step['found'], kind: step['kind'], read_at: step['readAt'] }
-    end
-  end
-
   # The values the case read from env vars: the lane's redaction rule says
-  # they travel to the container only, so the grader's payload masks them.
+  # they travel to the container only, so anything rendered masks them.
   def secret_values(item)
     ChangeFlowCompiler.new(item.steps, base_url: base_url, timeout_ms: timeout_ms).compile
                       .filter_map { |step| step[:value] if step[:secret] }
-  end
-
-  # The verdict-to-status mapping, and the one place the "can fail the gate"
-  # decision lives. A `fail` verdict is a real fail, not a capped warn: a
-  # criterion whose failure cannot fail anything is a comment. `gate_tags`
-  # softens it exactly as it softens a step failure, so staged adoption works
-  # the same way for both halves of a case. `unclear` is a warn, because a
-  # grader that declined to decide has not found a defect.
-  def acceptance_finding(result)
-    item = result[:case]
-    verdict = result[:verdict]
-    status = acceptance_status(item, verdict)
-    Finding.new(lane: LANE, check: "#{item.qualified_id} acceptance", status: status,
-                severity: status == 'pass' ? 'info' : 'high', target: base_url,
-                location: 'acceptance criterion', detail: acceptance_detail(item, verdict, status),
-                help: status == 'pass' ? '' : ChangeAcceptanceGrader.override_guidance(interactive: interactive?))
-  end
-
-  def acceptance_status(item, verdict)
-    return unclear_status(item) unless verdict&.fail? || verdict&.pass?
-    return 'pass' if verdict.pass?
-
-    gated?(item) ? 'fail' : 'warn'
-  end
-
-  # Decision 8: an `unclear` verdict (the grader could not decide) fails the
-  # gate under full auto and only warns under `--signoff`, the same rule as a
-  # missing grader. `gate_tags` staged adoption
-  # still softens it to warn either way, exactly as it softens a real `fail`.
-  def unclear_status(item)
-    return 'warn' if signoff? || !gated?(item)
-
-    'fail'
-  end
-
-  def acceptance_detail(item, verdict, status)
-    rationale = flatten(verdict&.rationale)
-    rationale = 'the grader returned no rationale' if rationale.empty?
-    note = status == 'warn' && verdict&.fail? ? ungated_note_for(item) : ''
-    "criterion: #{flatten(item.acceptance)} | verdict: #{verdict&.verdict || 'unclear'} | #{rationale}#{note}"
   end
 
   def status_for(item, record)
@@ -1089,83 +855,6 @@ class ChangeLaneTestcases < ChangeLane
       };
     }
 
-    async function cfTitleCard(page, writer, video) {
-      const card = await page.browser().newPage();
-      try {
-        await card.setViewport({ width: video.maxWidth, height: video.maxHeight });
-        await card.setContent("<body style='margin:0;display:flex;flex-direction:column;justify-content:center;" +
-          "align-items:center;height:100vh;font-family:sans-serif;background:#fff;color:#111'><h1></h1><p></p></body>");
-        await card.evaluate((title, text) => {
-          document.querySelector("h1").textContent = title;
-          document.querySelector("p").textContent = text;
-        }, video.title, video.acceptance);
-        await writer.write("title.jpg", await card.screenshot({ type: "jpeg", quality: 80, encoding: "base64" }), true);
-      } finally {
-        await card.close();
-      }
-    }
-
-    // --export video: keeps only the latest screencast frame and writes one
-    // JPEG per tick into the attempt dir, stopping at the case's byte share.
-    // The title card is a screenshot of a page of its own.
-    async function cfRecorder(page, writer, casePage, video) {
-      const idle = { mark: () => {}, stop: async () => null };
-      if (!video) return idle;
-      let started = Date.now();
-      const marks = [];
-      let latest = null;
-      let written = 0;
-      let bytes = 0;
-      let stopped = null;
-      let client = null;
-      try {
-        if (writer.tag === "a") await cfTitleCard(page, writer, video);
-        client = await casePage.target().createCDPSession();
-        client.on("Page.screencastFrame", (frame) => {
-          client.send("Page.screencastFrameAck", { sessionId: frame.sessionId }).catch(() => {});
-          latest = frame.data;
-        });
-        await client.send("Page.startScreencast", { format: "jpeg", quality: 70, maxWidth: video.maxWidth, maxHeight: video.maxHeight, everyNthFrame: 1 });
-      } catch (err) {
-        return { mark: () => {}, stop: async () => ({ frames: 0, marks: [], stopped: "recording could not start: " + String(err) }) };
-      }
-      // Captions are timed from the first recorded tick, not from the title
-      // card and screencast setup, which add no frames.
-      started = Date.now();
-      const timer = setInterval(() => {
-        if (stopped || latest === null) return;
-        const size = Math.floor((latest.length * 3) / 4);
-        if (bytes + size > video.maxBytes) { stopped = "byte budget reached"; return; }
-        bytes += size;
-        written += 1;
-        writer.write(`frame-${writer.tag}${String(written).padStart(6, "0")}.jpg`, latest, true);
-      }, Math.round(1000 / video.fps));
-      return {
-        mark: (label) => marks.push({ ms: Date.now() - started, label: label }),
-        stop: async () => {
-          clearInterval(timer);
-          try { await client.send("Page.stopScreencast"); } catch (err) { void err; }
-          // The end state is always the last frame, even for a case faster
-          // than one tick, unless the byte share is spent.
-          if (!stopped) {
-            // A fresh capture, since the last screencast frame can predate
-            // the final step's change; the frame is the fallback.
-            let last = latest;
-            try {
-              last = await casePage.screenshot({ type: "jpeg", quality: 70, encoding: "base64" });
-            } catch (err) { void err; }
-            const size = last === null ? 0 : Math.floor((last.length * 3) / 4);
-            if (last !== null && bytes + size <= video.maxBytes) {
-              bytes += size;
-              written += 1;
-              await writer.write(`frame-${writer.tag}${String(written).padStart(6, "0")}.jpg`, last, true);
-            }
-          }
-          return { frames: written, bytes: bytes, marks: marks, stopped: stopped };
-        },
-      };
-    }
-
     // Console errors and failed requests, collected per step so each step's
     // trace says what went wrong while it ran.
     function cfStepLog(casePage) {
@@ -1299,7 +988,7 @@ class ChangeLaneTestcases < ChangeLane
   # after the persona logged in again.
   # `evidence` names the attempt's dir in the container; the module
   # checkpoints into it as it goes.
-  def case_module(compiled, attempt, persona = nil, resume: nil, evidence: nil, video: nil)
+  def case_module(compiled, attempt, persona = nil, resume: nil, evidence: nil)
     <<~JS
       export default async function ({ page }) {
         const testCase = #{JSON.generate(compiled)};
@@ -1307,7 +996,6 @@ class ChangeLaneTestcases < ChangeLane
         const persona = #{JSON.generate(persona)};
         const resume = #{JSON.generate(resume)};
         const evidence = #{JSON.generate(evidence)};
-        const video = #{JSON.generate(video)};
         #{session_js}
         #{ChangeFlowCompiler.flow_runtime_js}
         #{EVIDENCE_JS}
@@ -1368,33 +1056,12 @@ class ChangeLaneTestcases < ChangeLane
           }
         }
 
-        // What the page ended up being, for the acceptance grader to judge the
-        // case's prose criterion against. Read before the context closes and
-        // bounded here rather than on the host, and best-effort: a page that
-        // cannot be read still yields a verdict from the steps, so a broken
-        // observation degrades the grading rather than the run.
-        async function observe(casePage) {
-          try {
-            return {
-              url: casePage.url(),
-              title: await casePage.title(),
-              text: await casePage.evaluate(
-                (limit) => (document.body ? document.body.innerText || "" : "").slice(0, limit),
-                #{OBSERVED_TEXT_LIMIT}
-              ),
-            };
-          } catch (err) {
-            return { url: "", title: "", text: "", error: String(err) };
-          }
-        }
-
         async function runOnce(testCase) {
           const writer = await cfEvidenceWriter(page, evidence, resume ? "r" : "a");
           const session = await openSession(page);
           try {
             if (persona) await seedStorage(session.page, persona.seed);
             const log = cfStepLog(session.page);
-            const recorder = await cfRecorder(page, writer, session.page, video);
             // A seeded case starts where its persona's login landed, as it
             // did when every case logged in on its own page, unless its first
             // step navigates anyway.
@@ -1404,30 +1071,20 @@ class ChangeLaneTestcases < ChangeLane
               await session.page.goto(persona.seed.landing, { waitUntil: "domcontentloaded" });
             }
             let expired = null;
-            // Captions mark each step as it starts: the first here, the rest
-            // from the step before it, since cfRunFlow has no pre-step hook.
-            if (first) recorder.mark(first.label);
             const steps = await cfRunFlow(session.page, testCase.steps, {
               startAt: resume ? resume.startAt : 0,
               vars: resume ? resume.vars : {},
               afterStep: async (step, record) => {
                 await writer.step(record, log.take());
                 if (!record.ok) await writer.screenshot(session.page, "failure.png");
-                if (!(await sessionEnded(session.page))) {
-                  // The caption moves on only when the flow does.
-                  const following = testCase.steps.find((other) => other.index > step.index);
-                  if (record.ok && following) recorder.mark(following.label);
-                  return false;
-                }
+                if (!(await sessionEnded(session.page))) return false;
                 expired = { index: step.index, verb: step.verb };
                 return true;
               },
             });
             const ok = !expired && steps.every((step) => step.ok);
-            const recording = await recorder.stop();
             await writer.screenshot(session.page, "final.png");
-            return { ok: ok, steps: steps, vars: steps.vars, authExpired: expired, video: recording,
-                     observation: ok ? await observe(session.page) : null };
+            return { ok: ok, steps: steps, vars: steps.vars, authExpired: expired };
           } finally {
             await closeSession(session);
             await writer.flush();
@@ -1437,8 +1094,7 @@ class ChangeLaneTestcases < ChangeLane
         const result = await runOnce(testCase);
         return {
           data: { index: testCase.index, id: testCase.id, attempt: attempt, ok: result.ok, authError: null,
-                  authExpired: result.authExpired, vars: result.vars, steps: cfExpose(result.steps), video: result.video,
-                  observation: result.observation },
+                  authExpired: result.authExpired, vars: result.vars, steps: cfExpose(result.steps) },
           type: "application/json",
         };
       }

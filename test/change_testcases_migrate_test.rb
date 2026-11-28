@@ -460,7 +460,7 @@ class ChangeTestcasesMigrateTest < Minitest::Test
 
   def test_overnight_smoke_selects_the_readonly_tag_in_playwright_mode
     assert_equal "/cf:testcases --grep @readonly ", OvernightPlan.smoke_command(true)
-    assert_equal "/cf:qa --suite overnight-smoke ", OvernightPlan.smoke_command(false)
+    assert_equal "/cf:testcases --suite overnight-smoke ", OvernightPlan.smoke_command(false)
 
     pw = File.join(@dir, "pw")
     FileUtils.mkdir_p(pw)

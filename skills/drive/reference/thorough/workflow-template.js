@@ -171,7 +171,7 @@ const listOf = (value) => (Array.isArray(value) ? value : [])
 
 const FILES = {
   review: PLAN.planDir + "/review-findings.md",
-  qa: PLAN.planDir + "/qa-report.md",
+  qa: PLAN.planDir + "/qa-results.md",
   gate: PLAN.planDir + "/gate-log.md",
   followups: PLAN.planDir + "/followups.md",
   handoff: PLAN.planDir + "/owner-handoff.md",
@@ -480,7 +480,7 @@ function tipCheck() {
     "the actual sha in stopReasons and stop.\n\n"
 }
 
-// The single writer for review-findings.md, qa-report.md, gate-log.md and
+// The single writer for review-findings.md, qa-results.md, gate-log.md and
 // followups.md. Segment agents only return data; this agent is the only one
 // that edits those files, so a count or a status cannot drift between writers.
 function ledger(title, instruction, payload) {
@@ -846,7 +846,7 @@ if (segment === "qa") {
   }
   if (haltedBy) log("Stopping QA: " + haltedBy)
   const written = await ledger("QA",
-    "Write these lane results into qa-report.md as a new round for this tip, after the earlier " +
+    "Write these lane results into qa-results.md as a new round for this tip, after the earlier " +
     "rounds (oldest first). Findings get ID QA-<lane>-<k>, keep statuses of existing findings, and " +
     "mark an earlier finding fixed only if its lane reran and passed that flow. In the lane summary " +
     "table, a lane in carryForward reads 'carried from <sha>, needs owner approval in run-log.md'; " +

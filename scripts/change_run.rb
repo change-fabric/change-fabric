@@ -29,7 +29,6 @@ require_relative 'change_lane_browserless'
 require_relative 'change_lane_testcases'
 require_relative 'change_testcases_evidence'
 require_relative 'change_testcases_report'
-require_relative 'browserless_pdf'
 require_relative 'change_lane_command'
 require_relative 'change_trust'
 
@@ -86,7 +85,7 @@ require_relative 'change_trust'
 # with the other filters and is refused outside scope testcases.
 #
 # `--suite <suite-or-tag>` narrows the testcases lane to the named suite or tag.
-# It is the deterministic regression entry point `cf:qa --suite` drives: no
+# It is the deterministic regression entry point `cf:testcases --suite` drives: no
 # scoping model, no generated script, just the committed cases that selection
 # names.
 #
@@ -138,31 +137,28 @@ class ChangeRun
   # `suite_select` (the `--suite` flag) is the testcases lane's invocation-time
   # narrowing: a suite id or a tag, naming which committed cases this run is
   # about. It rides the context rather than the config because it is a property
-  # of this invocation and not of the repo; `cf:qa --suite <name>` is exactly
+  # of this invocation and not of the repo; `cf:testcases --suite <name>` is exactly
   # this flag, and asking for one suite must never require editing CHANGE.md.
   # Spelled with the prefix because a Struct is Enumerable: a member named
   # `select` would be shadowed by Enumerable#select, and a lane probing for it
   # would get a filtered member list rather than the flag.
   # `signoff` rides the context the same way `suite_select` does: a property of
-  # this invocation, not of the repo. It softens the testcases lane's grader
-  # gate (row 39, Decision 8: missing grader or an `unclear` verdict fails
-  # under full auto, warns under `--signoff`) without changing anything a lane
-  # grades deterministically.
+  # this invocation, not of the repo.
   # The command lane (0.17.0) also reads `run_id` (CF_CHANGE_RUN_ID and its
   # Desktop directory), `profile` (its per-entry filter), `trust` (the run's
   # ChangeTrust verdict), `step_prefix` (the app in a monorepo) and
   # `env_file_values` (parsed boot.env_file, a source for declared names).
   Context = Struct.new(:network, :target_url, :health_url, :browserless, :media, :suite_select, :signoff,
                        :logger, :run_id, :profile, :trust, :step_prefix, :env_file_values,
-                       :active_scan_allowed, :out_dir, :evidence_dir, :commit, :exports, :video_budget_mb,
+                       :active_scan_allowed, :out_dir, :evidence_dir, :commit,
                        :case_select, :grep_select, keyword_init: true) do
     def log(message) = logger.call(message)
     def signoff? = signoff == true
   end
 
   Args = Struct.new(:scope, :config_path, :profile, :apps, :target_url, :health_url, :publish, :suites,
-                    :for_tag, :ref, :signoff, :schedule, :repo, :dry_run, :zap_mode, :out, :exports,
-                    :video_budget_mb, :cases, :changed, :strict, :grep, keyword_init: true)
+                    :for_tag, :ref, :signoff, :schedule, :repo, :dry_run, :zap_mode, :out,
+                    :cases, :changed, :strict, :grep, keyword_init: true)
 
   def self.main(argv)
     new(argv).run
@@ -528,8 +524,6 @@ class ChangeRun
     dry_run = false
     zap_mode = nil
     out = nil
-    exports = []
-    video_budget_mb = nil
     rest = scope ? argv.drop(1) : argv
     schedule = scope == 'schedule' && rest.first && !rest.first.start_with?('-') ? rest.shift : nil
     OptionParser.new do |o|
@@ -551,8 +545,6 @@ class ChangeRun
       o.on('--dry-run') { dry_run = true }
       o.on('--mode MODE') { |value| zap_mode = value }
       o.on('--out DIR') { |value| out = File.expand_path(value) }
-      o.on('--export LIST') { |value| exports.concat(value.split(',').map(&:strip).reject(&:empty?)) }
-      o.on('--video-budget-mb N', Integer) { |value| video_budget_mb = value }
       o.on('--lane NAME') { |value| lane = value }
     end.parse(rest)
     scope = lane_scope(scope, lane) if lane
@@ -581,23 +573,13 @@ class ChangeRun
     abort_and_exit('schedule needs a schedule name: change_run.rb schedule <name>') if scope == 'schedule' && schedule.nil?
     abort_and_exit('--dry-run applies only to schedule <name>') if dry_run && scope != 'schedule'
     abort_and_exit('--mode applies only to the zap scope') if zap_mode && scope != 'zap'
-    unknown_exports = exports - EXPORTS
-    abort_and_exit("--export takes #{EXPORTS.join(', ')}; got #{unknown_exports.join(', ')}") if unknown_exports.any?
-    abort_and_exit('--export applies to the testcases lane; run scope testcases or all') if
-      !exports.empty? && !%w[testcases all].include?(scope)
-    abort_and_exit('--video-budget-mb must be positive') if video_budget_mb && !video_budget_mb.positive?
     if zap_mode && !ChangeScheduleConfig::ZAP_MODES.include?(zap_mode)
       abort_and_exit("--mode must be one of #{ChangeScheduleConfig::ZAP_MODES.join(', ')}")
     end
     Args.new(scope: scope, config_path: path, profile: profile, apps: apps, target_url: target_url,
              health_url: health_url, publish: publish, suites: suites, cases: cases.uniq, changed: changed, strict: strict, grep: grep, for_tag: for_tag, ref: ref,
-             signoff: signoff, schedule: schedule, repo: repo, dry_run: dry_run, zap_mode: zap_mode, out: out,
-             exports: exports.uniq, video_budget_mb: video_budget_mb)
+             signoff: signoff, schedule: schedule, repo: repo, dry_run: dry_run, zap_mode: zap_mode, out: out)
   end
-
-  # What --export may name: the testcases report as a PDF, and one MP4 per
-  # case. Neither makes a paid call.
-  EXPORTS = %w[pdf video].freeze
 
   # `--lane NAME` is an alias for the lane scope: it narrows `all` (or no
   # scope) to that one lane, and refuses a different scope rather than guess.
@@ -729,24 +711,8 @@ class ChangeRun
                                                                                                app: @evidence_app))
     paths = report.write
     log("[change] testcases report: #{paths[:html]} (junit: #{paths[:junit]})")
-    return unless Array(@args.exports).include?('pdf')
-
-    export_testcases_pdf(dir)
-    report.write_html
   rescue StandardError => e
     log("[change] testcases report failed: #{e.message}")
-  end
-
-  # report.pdf beside report.html. A failure is logged and recorded in
-  # exports.json; it changes no case's result.
-  def export_testcases_pdf(dir)
-    entry = begin
-      { 'status' => 'ok', 'path' => BrowserlessPdf.render(dir) }
-    rescue StandardError => e
-      { 'status' => 'failed', 'reason' => e.message }
-    end
-    ChangeTestcasesEvidence.new(dir).write_exports('pdf' => { 'report' => entry })
-    log("[change] testcases pdf: #{entry['path'] || "failed, #{entry['reason']}"}")
   end
 
   def write_rollup(registry, results)
@@ -826,8 +792,7 @@ class ChangeRun
       signoff: @args.signoff, logger: method(:log), run_id: boot_run_id, profile: config.profile,
       trust: trust, step_prefix: prefix, env_file_values: command_env_file_values(config),
       active_scan_allowed: @active_scan_allowed == true, out_dir: out_dir,
-      evidence_dir: evidence_dir(config), commit: head_sha, exports: @args.exports,
-      video_budget_mb: @args.video_budget_mb
+      evidence_dir: evidence_dir(config), commit: head_sha
     }
     if browser_needed?(config)
       boot = config.boot

@@ -15,9 +15,7 @@ class UnattendedGatesTest < Minitest::Test
     "drive" => "DR",
     "sweep" => "SW",
     "code-review" => "CR",
-    "testcases" => "TC",
-    "screenshot" => "SS",
-    "qa" => "QA"
+    "screenshot" => "SS"
   }.freeze
 
   TABLE_HEADER = "| ID | Action | Requires | When unmet |"

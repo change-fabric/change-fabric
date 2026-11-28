@@ -64,7 +64,7 @@ p3 Document exports (new) depends on: p1
    gate: deploy identity matches <sha>; expect: run succeeded; deadline: discovery 10m, deploy 45m
 7. staging-version: curl -fsS https://app.example.test/version
    gate: ON-10 before any smoke; expect: deployed version equals <sha>
-8. staging-smoke: /cf:qa --suite overnight-smoke (flag on, temporary)
+8. staging-smoke: /cf:testcases --suite overnight-smoke (flag on, temporary)
    gate: flags adapter tested at intake (planned: set then read back in staging); expect: pass; deadline: smoke 15m
 9. production-tag: ruby ~/.claude/cf/bin/change_run.rb all --for-tag <tag> && git push origin <tag>
    gate: ON-4 change_tag_guard.rb; expect: tag v* at <sha>
@@ -72,11 +72,11 @@ p3 Document exports (new) depends on: p1
    gate: deploy identity matches <sha>; expect: run succeeded; deadline: discovery 10m, deploy 45m
 11. production-version: curl -fsS https://app.example.test/version
    gate: ON-10 before any smoke; expect: deployed version equals <sha>
-12. smoke-flag-off: /cf:qa --suite overnight-smoke (flag off)
+12. smoke-flag-off: /cf:testcases --suite overnight-smoke (flag off)
    gate: flags adapter tested at intake (planned: set then read back in staging); expect: pass; deadline: smoke 15m
-13. smoke-flag-on: /cf:qa --suite overnight-smoke (flag on)
+13. smoke-flag-on: /cf:testcases --suite overnight-smoke (flag on)
    gate: flags adapter tested at intake (planned: set then read back in staging); expect: pass; deadline: smoke 15m
-14. smoke-flag-off-again: /cf:qa --suite overnight-smoke (flag off)
+14. smoke-flag-off-again: /cf:testcases --suite overnight-smoke (flag off)
    gate: flags adapter tested at intake (planned: set then read back in staging); expect: pass; deadline: smoke 15m
 15. flag-final: set the agreed-final flag state, then read it back
    gate: flags adapter tested at intake (planned: set then read back in staging); expect: read-back equals the agreed-final state
@@ -98,7 +98,7 @@ p3 Document exports (new) depends on: p1
    gate: deploy identity matches <sha>; expect: run succeeded; deadline: discovery 10m, deploy 45m
 7. staging-version: curl -fsS https://app.example.test/version
    gate: ON-10 before any smoke; expect: deployed version equals <sha>
-8. staging-smoke: /cf:qa --suite overnight-smoke (flag on, temporary)
+8. staging-smoke: /cf:testcases --suite overnight-smoke (flag on, temporary)
    gate: flags adapter tested at intake (planned: set then read back in staging); expect: pass; deadline: smoke 15m
 9. production-tag: ruby ~/.claude/cf/bin/change_run.rb all --for-tag <tag> && git push origin <tag>
    gate: ON-4 change_tag_guard.rb; expect: tag v* at <sha>
@@ -106,11 +106,11 @@ p3 Document exports (new) depends on: p1
    gate: deploy identity matches <sha>; expect: run succeeded; deadline: discovery 10m, deploy 45m
 11. production-version: curl -fsS https://app.example.test/version
    gate: ON-10 before any smoke; expect: deployed version equals <sha>
-12. smoke-flag-off: /cf:qa --suite overnight-smoke (flag off)
+12. smoke-flag-off: /cf:testcases --suite overnight-smoke (flag off)
    gate: flags adapter tested at intake (planned: set then read back in staging); expect: pass; deadline: smoke 15m
-13. smoke-flag-on: /cf:qa --suite overnight-smoke (flag on)
+13. smoke-flag-on: /cf:testcases --suite overnight-smoke (flag on)
    gate: flags adapter tested at intake (planned: set then read back in staging); expect: pass; deadline: smoke 15m
-14. smoke-flag-off-again: /cf:qa --suite overnight-smoke (flag off)
+14. smoke-flag-off-again: /cf:testcases --suite overnight-smoke (flag off)
    gate: flags adapter tested at intake (planned: set then read back in staging); expect: pass; deadline: smoke 15m
 15. flag-final: set the agreed-final flag state, then read it back
    gate: flags adapter tested at intake (planned: set then read back in staging); expect: read-back equals the agreed-final state
@@ -132,7 +132,7 @@ p3 Document exports (new) depends on: p1
    gate: deploy identity matches <sha>; expect: run succeeded; deadline: discovery 10m, deploy 45m
 7. staging-version: curl -fsS https://app.example.test/version
    gate: ON-10 before any smoke; expect: deployed version equals <sha>
-8. staging-smoke: /cf:qa --suite overnight-smoke (flag on, temporary)
+8. staging-smoke: /cf:testcases --suite overnight-smoke (flag on, temporary)
    gate: flags adapter tested at intake (planned: set then read back in staging); expect: pass; deadline: smoke 15m
 9. production-tag: ruby ~/.claude/cf/bin/change_run.rb all --for-tag <tag> && git push origin <tag>
    gate: ON-4 change_tag_guard.rb; expect: tag v* at <sha>
@@ -140,11 +140,11 @@ p3 Document exports (new) depends on: p1
    gate: deploy identity matches <sha>; expect: run succeeded; deadline: discovery 10m, deploy 45m
 11. production-version: curl -fsS https://app.example.test/version
    gate: ON-10 before any smoke; expect: deployed version equals <sha>
-12. smoke-flag-off: /cf:qa --suite overnight-smoke (flag off)
+12. smoke-flag-off: /cf:testcases --suite overnight-smoke (flag off)
    gate: flags adapter tested at intake (planned: set then read back in staging); expect: pass; deadline: smoke 15m
-13. smoke-flag-on: /cf:qa --suite overnight-smoke (flag on)
+13. smoke-flag-on: /cf:testcases --suite overnight-smoke (flag on)
    gate: flags adapter tested at intake (planned: set then read back in staging); expect: pass; deadline: smoke 15m
-14. smoke-flag-off-again: /cf:qa --suite overnight-smoke (flag off)
+14. smoke-flag-off-again: /cf:testcases --suite overnight-smoke (flag off)
    gate: flags adapter tested at intake (planned: set then read back in staging); expect: pass; deadline: smoke 15m
 15. flag-final: set the agreed-final flag state, then read it back
    gate: flags adapter tested at intake (planned: set then read back in staging); expect: read-back equals the agreed-final state

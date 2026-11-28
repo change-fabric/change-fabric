@@ -32,7 +32,7 @@ Ground rules:
 - Files have single writers. You (the main thread) write only
   {{run_log_path}}: tips, main-thread steps, divergences, and my rulings and
   approvals in the line formats it shows. Never edit review-findings.md,
-  qa-report.md, gate-log.md, followups.md or owner-handoff.md by hand; rerun
+  qa-results.md, gate-log.md, followups.md or owner-handoff.md by hand; rerun
   the segment that owns them.
 - A permission or classifier denial is a question for me, never something to
   route around. After I approve, do only the narrow step I approved, yourself.

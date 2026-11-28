@@ -12,7 +12,7 @@ require_relative "../scripts/plan_check"
 class DriveThoroughTemplateTest < Minitest::Test
   SKILL = File.expand_path("../skills/drive", __dir__)
   TEMPLATE = File.join(SKILL, "reference", "thorough", "workflow-template.js")
-  RUN_FILES = %w[review-findings qa-report gate-log followups owner-handoff run-log].freeze
+  RUN_FILES = %w[review-findings qa-results gate-log followups owner-handoff run-log].freeze
   ENGINE_MARKER = "// ===== ENGINE"
 
   # Each guard is text the engine must keep, keyed by the failure it prevents.

@@ -156,15 +156,13 @@ Skills name a role, never a tier. `config/model_roles.yml` maps each role
 then the user file, then the repo map). `install.rb` renders `{{model:<role>}}`
 in skill prose and `model: {{model-js:<role>}}` in Workflow JS through
 `scripts/skill_compiler.rb`, then writes the resolved snapshot last. The
-advisory hook `scripts/model_role_guard.rb` and the acceptance grader read
-that snapshot only, so they agree with the skills as installed; `cf doctor`
+advisory hook `scripts/model_role_guard.rb` reads
+that snapshot only, so it agrees with the skills as installed; `cf doctor`
 and `install.rb` print drift. The hook warns, never blocks, when a spawn
 tagged `[role:<role>]` has a different model or none, and covers only Agent
 spawns written as skill prose. Workflow `agent()` calls are not reachable by
 that hook (the runtime makes them, not an Agent tool call), so
-`test/model_roles_lint_test.rb` lints them statically. The grader adds
-`--model` for the critic to its default `claude -p` command only, never to a
-`CF_ACCEPTANCE_GRADER` override. `scripts/roast.rb` and `scripts/roast_codex.rb`
+`test/model_roles_lint_test.rb` lints them statically. `scripts/roast.rb` and `scripts/roast_codex.rb`
 stay outside the map; they choose an OpenAI model themselves.
 
 ### cf:change

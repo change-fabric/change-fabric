@@ -636,7 +636,7 @@ module Install
 
     private
 
-    # The snapshot host: the host whose resolved table the hook and grader read.
+    # The snapshot host: the host whose resolved table the hook reads.
     SNAPSHOT_HOST = 'claude'
 
     # Resolve the whole map once (env > user file > repo, validated), before

@@ -16,8 +16,6 @@ class ChangeTestcasesEvidenceDockerTest < Minitest::Test
     def signoff? = false
   end
 
-  Grader = Struct.new(:unavailable_reason)
-
   SUITE = <<~YAML
     suite: fixture
     cases:
@@ -39,8 +37,7 @@ class ChangeTestcasesEvidenceDockerTest < Minitest::Test
       root = ChangeTestcasesEvidence.prepare(dir, "run-1")
       config = ChangeConfig::LaneConfig.new("testcases", { "suites" => [ "*.cf-testcases.yml" ], "timeout_ms" => 2000 }, dir)
       ChangeDocker.with_browserless(network: nil, mounts: { root => ChangeTestcasesEvidence::MOUNT }) do |session|
-        ChangeLaneTestcases.new(config, Ctx.new(nil, "https://app.example.org", session, [], false, root, "run-1"),
-                                grader: Grader.new("no grader in this test")).run
+        ChangeLaneTestcases.new(config, Ctx.new(nil, "https://app.example.org", session, [], false, root, "run-1")).run
       end
       attempt = File.join(root, "cases", "fixture", "page", "attempt-1")
       files = Dir.children(attempt).sort

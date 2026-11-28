@@ -71,7 +71,7 @@ This was a dry run. It used no live repo and no real agents.
 | Four writers edited the findings files, and the main thread rewrote the handoff verdict | `ledger()` is the only writer of four files; the handoff agent rewrites its own; the main thread writes run-log.md only |
 | A reclassified row stayed in the Nits table, and header counts went stale | severity is a column; counts are recomputed from rows |
 | gate-log.md missed fix-branch gates, where a new flake first showed | `apply` gate rows go to gate-log.md too |
-| qa-report.md was written newest first | the template fixes the order, oldest first |
+| qa-results.md was written newest first | the template fixes the order, oldest first |
 
 ## Where the engine differs from the as-run script
 
