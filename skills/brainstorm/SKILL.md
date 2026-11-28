@@ -1,24 +1,24 @@
 ---
 name: cf:brainstorm
 group: workflow
-description: Divergent step that runs before cf:plan and feeds it. Frames the problem, launches four background agents to generate options from fixed lenses, clusters them into named concepts, culls a shortlist with one cf:roast round, and lets the user pick with AskUserQuestion. Lands brainstorm.md and a paste-ready cf:plan line; it never writes plan.md or invokes cf:plan itself.
+description: Divergent step that runs before cf:plan and feeds it. Frames the problem, launches four background agents to generate options from fixed lenses, clusters them into named concepts, culls a shortlist with one cf:roast round, and lets the user pick with AskUserQuestion. Lands brainstorm.md, then chains straight into cf:plan in the same session with the seeded goal; --no-plan keeps a paste-ready cf:plan line instead. It never writes plan.md itself.
 ---
 
 # CF Brainstorm
 
 Source: own procedure. The parallel fixed-lens fan-out is borrowed from cf:design steps 3 and 4, the question-first framing from cf:prototype, and the plain hand-placed clarity ethos from cf:diagram (which is not invoked).
 
-Trigger: `/cf:brainstorm <problem>` (optionally `--area <a>`, `--slug <s>`).
+Trigger: `/cf:brainstorm <problem>` (optionally `--area <a>`, `--slug <s>`, `--no-plan`). `--no-plan` stops after landing brainstorm.md and prints the handoff line instead of chaining into cf:plan.
 
 Question: before anyone plans, have several genuinely different directions been put on the table, and has the user, not the agent, picked the one to plan?
 
 ## What it produces
 
-- `<plan_dir>/brainstorm.md`: framing, lenses used, every concept with its source lenses, the roast verdict, the chosen concept, the shortlist and why the rest lost, the seeded goal, and the handoff line.
+- `<plan_dir>/brainstorm.md`: framing, lenses used, every concept with its source lenses, the roast verdict, the chosen concept, the shortlist and why the rest lost, the seeded goal, and the chain or fallback outcome.
 - `<plan_dir>/brainstorm-comparison.md`: the shortlist comparison doc cf:roast reviews.
 - `<plan_dir>/roast/`: the roast round log, when the roast ran.
 
-`<plan_dir>` is `<plans_root>/<area>/<slug>`, the same directory cf:plan will use for that slug. When cf:plan later runs with `--seed` pointing at this brainstorm.md, it extends that directory in place.
+`<plan_dir>` is `<plans_root>/<area>/<slug>`, the same directory cf:plan will use for that slug. When cf:plan runs with `--seed` pointing at this brainstorm.md, which step 9 does by default, it extends that directory in place.
 
 ## Reference files
 
@@ -59,7 +59,20 @@ Question: before anyone plans, have several genuinely different directions been 
 
 7. **Pick.** AskUserQuestion with the shortlisted concepts as options, the roast's leading concept first and marked recommended, each option carrying its one-line tradeoff. Ask a follow-up only for a contested call the roast raised. Under away mode take the recommended concept and report the assumption.
 
-8. **Land.** Write `<plan_dir>/brainstorm.md` from `reference/brainstorm-template.md`. Write the seeded goal as one or two sentences naming the chosen concept. Record a ctx pointer `brainstorm-<slug>` (class active) through cf:ctx pointing at the brainstorm.md tilde path. Print the handoff line, fenced, paste-ready. cf:plan takes its slug from the seed's parent directory, so the plan lands beside brainstorm.md even when the seeded goal or a custom `--slug` would derive a different one:
+8. **Land.** Write `<plan_dir>/brainstorm.md` from `reference/brainstorm-template.md`. Write the seeded goal as one or two sentences naming the chosen concept. Record a ctx pointer `brainstorm-<slug>` (class active) through cf:ctx pointing at the brainstorm.md tilde path.
+
+
+9. **Chain into cf:plan.** Unless `--no-plan` was passed, invoke cf:plan yourself in this same session, with the seeded goal, the same `--area`, and the seed:
+
+   ```
+   /cf:plan <seeded goal> --area <area> --seed <tilde path to brainstorm.md>
+   ```
+
+   cf:plan takes its slug from the seed's parent directory, so the plan lands in the same `plan_dir` beside brainstorm.md even when the seeded goal or a custom `--slug` would derive a different one. From here cf:plan owns everything: it follows the session merge mode exactly as it does when invoked by hand. Under admin-bypass or yolo it continues past its handoff into the Workflow, so the plan auto-executes. Under merge-ready or local-only it stops at its own handoff prompt. This skill adds no second execution path and never calls `Workflow` itself.
+
+   Away mode: the chain still starts cf:plan, and cf:plan applies its own away rule. That rule is that its interview refuses to start while away is on (see cf:plan Boundaries and cf:away), so under away mode the chain cannot proceed. When cf:plan refuses, use the fallback below and name that reason. Nothing else about away mode changes here: brainstorm.md has already landed with the recommended concept, and no question is asked.
+
+   **Fallback.** Print the line below, fenced and paste-ready, with a one-line reason, and stop, only when one of these holds: the user rejected every shortlisted concept (see Failure modes), cf:plan cannot be invoked or refuses to start (including under away mode), or `--no-plan` was passed.
 
    ```
    /cf:plan <seeded goal> --area <area> --seed <tilde path to brainstorm.md>
@@ -67,7 +80,7 @@ Question: before anyone plans, have several genuinely different directions been 
 
 ## Rules
 
-- cf:brainstorm never writes plan.md, goal.md, or workflow.js and never invokes cf:plan.
+- cf:brainstorm never writes plan.md, goal.md, or workflow.js itself; cf:plan writes those. It invokes cf:plan once, at step 9, unless `--no-plan` or a fallback case applies.
 - At most four generator agents, one per lens, in one message.
 - One divergent pass and one cull. No second round.
 - The roast never spends more than 0.5 USD.
@@ -78,4 +91,4 @@ Question: before anyone plans, have several genuinely different directions been 
 - Agents return overlapping options: that is clustering's job; do not re-launch.
 - An agent fails: cluster from the three that returned and say which lens is missing.
 - Roast unavailable: land without a verdict and note it in brainstorm.md.
-- The user rejects every shortlisted concept: ask what was missing, record it in brainstorm.md, and stop without a handoff line.
+- The user rejects every shortlisted concept: ask what was missing, record it in brainstorm.md, and stop without chaining. Print the fallback line from step 9 with that reason.

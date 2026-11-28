@@ -10,7 +10,7 @@ Trigger: `/cf:plan <goal description>` (optionally `--area <name>`,
 `--seed <file>`, `--judge`).
 
 `--seed <file>` names a prior brainstorm, typically the `brainstorm.md` that
-cf:brainstorm landed and whose handoff line already carries this flag. Its
+cf:brainstorm landed. cf:brainstorm invokes this skill itself with the flag after it lands, and its fallback handoff line carries the same flag. Its
 text feeds the research and writing prompts through their `{{seed}}` section.
 
 Question: is there a plan on disk detailed enough that a separate agent, with
