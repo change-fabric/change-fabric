@@ -240,7 +240,7 @@ module WalkthroughHousekeeping
   # runner takes the argv and returns [output, success]. nil when it cannot
   # say (no daemon, a failed run, unparseable output).
   def vm_free_bytes(runner = ->(argv) { Open3.capture2e(*argv).then { |out, st| [ out, st.success? ] } })
-    out, ok = runner.call(ChangeDocker.run_command(network: 'none', image: ChangeDocker::FFMPEG_IMAGE, entrypoint: 'df',
+    out, ok = runner.call(ChangeDocker.run_command(network: 'none', image: ChangeDocker::FFMPEG_IMAGE, entrypoint: 'df', user: :host,
                                                    args: [ '-Pk', '/' ]))
     return nil unless ok
 
