@@ -119,6 +119,19 @@ at a stricter `min_level` (`auto: min_level:`, from `CF_DOCTRINE_LEVEL` or
 `~/.claude/cf/doctrine_level`). After a compaction `skill_detect.rb` re-emits
 the rubrics already surfaced.
 
+### Suite lock
+
+Full `rake test` runs (about 25 minutes) queue on one machine-wide lock,
+`~/.claude/cf/state/suite.lock`, taken by `scripts/suite_lock.rb` with
+`File#flock` (macOS has no flock(1)); the kernel frees it if the holder dies.
+The pre-commit hook, the stage 1 `tests:rake` step, and `rake test:locked` use
+it; targeted single-file runs never do. A waiter prints the holder's PID and
+worktree (sidecar `suite.lock.holder`) every 60s. The suite-pass cache is
+checked first, so a cached pass never waits. The wait is capped at 3000s
+(`CF_SUITE_LOCK_MAX_WAIT`) and then fails clearly (exit 75). Stage 1's 1800s
+suite timeout starts only after the lock is held, so the worst case is 3000s
+wait + 1800s suite + lint, inside the review gate hook's 5400s budget.
+
 ### Host portability
 
 One workflow intent, explicit adapters per host. `install.rb` wires Claude Code

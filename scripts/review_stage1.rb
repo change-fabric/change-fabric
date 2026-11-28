@@ -283,9 +283,13 @@ module ReviewStage1
     # cache: a SuitePassCache-like module; the rake suite is skipped for a
     # HEAD tree it holds a pass for, and recorded after a green run. nil (the
     # default, and what tests use) never reads or writes a marker.
-    def initialize(root, timeout: DEFAULT_TIMEOUT, runner: nil, files: nil, base: nil, cache: nil)
+    # lock: a SuiteLock-like module; the rake suite runs while holding the
+    # machine-wide suite lock, and the timeout starts only once it is held.
+    # nil (the default, and what tests use) takes no lock.
+    def initialize(root, timeout: DEFAULT_TIMEOUT, runner: nil, files: nil, base: nil, cache: nil, lock: nil)
       @repo = Repo.new(File.realpath(root))
       @cache = cache
+      @lock = lock
       @timeout = timeout
       @runner = runner || method(:spawn_command)
       @files = files
@@ -379,9 +383,19 @@ module ReviewStage1
       tree = @cache && manifest_rake?(entry) ? @repo.git_tree : nil
       return result("tests:#{entry[:name]}", 'passed', "suite already passed for tree #{tree[0, 12]}") if tree && @cache.hit?(@repo.root, tree)
 
-      outcome = run_commands("tests:#{entry[:name]}", [ entry[:run] ], entry[:timeout], env: entry[:env], mask: entry[:mask])
+      outcome = locked(entry) { run_commands("tests:#{entry[:name]}", [ entry[:run] ], entry[:timeout], env: entry[:env], mask: entry[:mask]) }
       @cache.record(@repo.root, tree) if tree && outcome.status == 'passed'
       outcome
+    end
+
+    # The cache check above runs first, so a cached pass never waits. Only a
+    # full rake suite queues; a lock wait that runs out fails the row clearly.
+    def locked(entry, &block)
+      return yield unless @lock && entry[:run] == TestCommands::RAKE
+
+      @lock.with_lock(root: @repo.root, &block)
+    rescue @lock::WaitExceeded => e
+      result("tests:#{entry[:name]}", 'failed', "suite lock: #{e.message}", command: entry[:run])
     end
 
     def manifest_rake?(entry) = entry[:run] == TestCommands::RAKE && !entry.key?(:env)

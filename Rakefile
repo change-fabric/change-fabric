@@ -19,6 +19,13 @@ Rake::TestTask.new(:test) do |t|
   t.ruby_opts = %w[-Itest -rgit_fixture]
 end
 
+namespace :test do
+  desc 'Full suite behind the machine-wide suite lock (scripts/suite_lock.rb)'
+  task :locked do
+    sh 'ruby', 'scripts/suite_lock.rb', '--', 'bundle', 'exec', 'rake', 'test'
+  end
+end
+
 namespace :hooks do
   desc 'Point git at the repo-tracked hooks (runs the CHANGE.md schema drift check pre-commit)'
   task :install do

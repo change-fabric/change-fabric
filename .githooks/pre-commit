@@ -59,11 +59,24 @@ if echo "$staged" | grep -qE '\.rb$|^(Gemfile|Gemfile\.lock)$'; then
     echo "[pre-commit] rake test already passed for tree ${staged_tree:0:12}; skipping"
   else
     echo "[pre-commit] bundle exec rake test..."
-    if ! "${noenv[@]}" bundle exec rake test >/tmp/cf-rake-test-check.out 2>&1; then
-      cat /tmp/cf-rake-test-check.out >&2
+    # Queue behind any other full suite on this machine (scripts/suite_lock.rb);
+    # the cache check above already ran, so a cached pass never waits.
+    # The wait notice goes to this hook's stderr; only the suite output is
+    # captured to the file.
+    # A per-invocation transcript, so a queued hook never touches the file a
+    # running suite is writing.
+    suite_out="$(mktemp /tmp/cf-rake-test-check.XXXXXX)"
+    rc=0
+    SUITE_OUT="$suite_out" "${noenv[@]}" ruby scripts/suite_lock.rb -- bash -c 'bundle exec rake test >"$SUITE_OUT" 2>&1' || rc=$?
+    if [ "$rc" -eq 75 ]; then
+      echo "[pre-commit] gave up waiting for the suite lock (scripts/suite_lock.rb); retry when the other suites finish." >&2
+      exit 1
+    elif [ "$rc" -ne 0 ]; then
+      cat "$suite_out" >&2
       echo "[pre-commit] rake test failed; fix before committing (or bypass with 'git commit --no-verify')." >&2
       exit 1
     fi
+    rm -f "$suite_out"
     ruby scripts/suite_pass_cache.rb record "$staged_tree" || true
   fi
 
