@@ -154,9 +154,12 @@ class ApprovalConsoleCanonicalTest < Minitest::Test
     base = step_attrs.reject { |key, _| key == :items }
     body = Canonical.parse(Canonical.build(base.merge(autopilot_attrs)))
     assert_equal [ %w[carve_out review], "2026-11-18T20:00:00Z" ], body.values_at("scope_list", "autopilot_expires_at")
+    assert_includes Canonical::AUTOPILOT_GATES, "release"
+    assert Canonical.build(base.merge(autopilot_attrs(scope_list: %w[release], autopilot_expires_at: "2026-11-18T20:00:00Z")))
     assert Canonical.build(base.merge(autopilot_attrs(scope_list: Canonical::AUTOPILOT_GATES, autopilot_expires_at: "2026-11-21T12:00:00Z")))
     { "over 72h" => { autopilot_expires_at: "2026-11-21T12:00:01Z" },
       "unknown gate" => { scope_list: %w[carve_out secrets] },
+      "image is not a gate" => { scope_list: %w[image release] },
       "unsorted" => { scope_list: %w[review carve_out] },
       "duplicate" => { scope_list: %w[review review] },
       "empty" => { scope_list: [] },

@@ -53,7 +53,7 @@ module ApprovalConsole
     # machine: until its signed end it relaxes the listed approval gates, never
     # the locked core (change_autopilot.rb). It is not a merge mode.
     AUTOPILOT_MAX_LIFETIME = GRANT_MAX_LIFETIME
-    AUTOPILOT_GATES = %w[carve_out host_daemon prod review run_script sensitive_term].freeze
+    AUTOPILOT_GATES = %w[carve_out host_daemon prod release review run_script sensitive_term].freeze
     # A run-script receipt is single-use and good for 15 minutes; the body
     # carries the whole script so the phone shows exactly the bytes that run.
     RUN_SCRIPT_LIFETIME = 900

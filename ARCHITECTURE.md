@@ -70,7 +70,7 @@ or a protected branch in every mode and fails closed. Autopilot
 (`scripts/change_autopilot.rb`, receipts in `scripts/change_autopilot_store.rb` under
 `~/.claude/cf/change/autopilot/`) is a phone-approved, time-boxed receipt for
 one repo and machine; on a would-deny path the merge (carve-out), review,
-host-daemon and sensitive-term guards ask `ChangeAutopilot.waive!` and log a
+host-daemon, sensitive-term and tag (`release`) guards ask `ChangeAutopilot.waive!` and log a
 ledger row. It is not a merge mode. `scripts/approval_console/standing_receipt.rb`
 holds the checks it shares with pulse grants. For prod, recording an
 autopilot that lists `prod` also publishes its receipt to

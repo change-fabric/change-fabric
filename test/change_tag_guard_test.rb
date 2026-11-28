@@ -8,6 +8,7 @@ require_relative "#{SKILL_SCRIPTS}/change_gate_store"
 require_relative "#{SKILL_SCRIPTS}/change_override_store"
 require_relative "#{SKILL_SCRIPTS}/change_release_store"
 require_relative "support/phone_console"
+require_relative "support/autopilot_stub"
 
 # A guard with only repo_root stubbed, so the decision logic (ChangeTagRefs
 # resolution, the CHANGE.md policy read, the gate store read, the git-backed
@@ -46,6 +47,7 @@ end
 
 class ChangeTagGuardTest < Minitest::Test
   include PhoneConsole
+  include AutopilotStub
 
   def setup
     @home = Dir.mktmpdir
@@ -194,6 +196,66 @@ class ChangeTagGuardTest < Minitest::Test
     release_fixture
     ChangeReleaseStore.new.record(repo: RELEASE_REPO, tag: "skills/v1.0.0", sha: head_sha, proof: nil, policy_sha: POLICY_SHA, recorded_by: "t")
     assert_match(/release receipt is refused/, release_verdict)
+  end
+
+  def with_repo_identity(id = RELEASE_REPO)
+    original = CfProjectIdentity.method(:for)
+    CfProjectIdentity.define_singleton_method(:for) { |_dir| CfProjectIdentity::Identity.new(id: id, slug: "s", root: "/r") }
+    yield
+  ensure
+    CfProjectIdentity.define_singleton_method(:for, original)
+  end
+
+  def test_an_autopilot_with_release_allows_a_tag_push_with_no_receipt_and_logs_it
+    release_fixture
+    with_repo_identity do
+      with_autopilot do |calls|
+        assert_nil release_verdict
+        assert_equal "release", calls.first.first
+        assert_equal "change_tag_guard", calls.first.last[:guard]
+        assert_match(%r{tag skills/v1.0.0 at #{head_sha}}, calls.first.last[:detail])
+      end
+    end
+  end
+
+  def test_without_an_active_release_scope_the_tag_push_is_denied
+    release_fixture
+    with_repo_identity do
+      assert_match(/needs a phone release approval/, release_verdict)
+    end
+  end
+
+  def test_an_autopilot_for_another_repo_does_not_waive_the_tag_tap
+    release_fixture
+    with_repo_identity("repo:github.com/acme/other") do
+      with_autopilot do |calls|
+        assert_match(/needs a phone release approval/, release_verdict)
+        assert_empty calls
+      end
+    end
+  end
+
+  def test_an_autopilot_never_waives_an_image_tag
+    start_phone_console(now: Time.now.utc)
+    write_change_md(passkey_policy.sub("tag:skills/v*:", "tag:image/v*:"))
+    git("tag", "image/v1.0.0")
+    record_pass
+    with_repo_identity do
+      with_autopilot do |calls|
+        assert_match(/needs a phone release approval/, release_verdict("git push origin image/v1.0.0"))
+        assert_empty calls
+      end
+    end
+  end
+
+  def test_an_autopilot_with_release_still_needs_the_cf_change_pass
+    release_fixture
+    ChangeGateStore.new(head_sha, profile: nil).record(scope: "all", status: "fail", project: "app", lanes: {}, report: "r.md")
+    with_repo_identity do
+      with_autopilot do
+        assert_match(/gated: no passing/, release_verdict)
+      end
+    end
   end
 
   def test_a_standing_override_does_not_waive_the_release_approval

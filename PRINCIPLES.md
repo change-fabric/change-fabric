@@ -97,7 +97,7 @@ phone passkey receipt stands, since the TOTP seed and machine key sit on the
 agent's host. `ApprovalConsole::Recorder` alone writes the five stores. The
 phone builds links only from signed fields; agent text shows in a separate
 unverified zone. Tags push only after a phone release approval of the exact tag
-and commit. A queued script runs only through `scripts/cf_run_approved.rb`: the phone
+and commit, or under an autopilot with the `release` scope. A queued script runs only through `scripts/cf_run_approved.rb`: the phone
 saw its full text, the receipt is single-use and 15 minutes old at most.
 
 Enforcer: scripts/change_tag_guard.rb, scripts/cf_run_approved.rb, scripts/prod_approval_guard.rb, scripts/approval_console/proof_check.rb, scripts/approval_console/recorder.rb, scripts/secrets_read_guard.rb, approval_console/infra/lambda/pages.rb, test/approval_console_lambda_test.rb, test/approval_console_pages_test.rb, test/cf_run_approved_test.rb
@@ -202,11 +202,11 @@ Enforcer: site/test/media-slot.test.ts, test/change_measured_shapes_docker_test.
 
 ## Autopilot relaxes gates, never the core; force-push to trunk is denied in every mode
 
-Autopilot is a phone-approved receipt for one repo and machine with a signed end at most 72h out; until that end or `change_autopilot.rb end` it waives only the gates it lists (carve-out taps, locked paths included, review rounds, host-daemon, sensitive-term), logging each waiver, and it never reads or changes the merge mode. Secrets, release tags, change_override, CF_ALLOW_UNGATED_MERGE, cf:change passes and trunk force-push, rewrite or deletion stay locked; the force-push guard has no escape hatch.
+Autopilot is a phone-approved receipt for one repo and machine with a signed end at most 72h out; until that end or `change_autopilot.rb end` it waives only the gates it lists (carve-out taps, locked paths included, review rounds, host-daemon, sensitive-term, skills, spec, site and app release-tag taps via the `release` scope), logging each waiver, and it never reads or changes the merge mode. Secrets, image/v* tags, change_override, CF_ALLOW_UNGATED_MERGE, cf:change passes and trunk force-push, rewrite or deletion stay locked; the force-push guard has no escape hatch.
 
 Prod is covered only with a recovery precondition. Under an autopilot that lists `prod`, the runner needs no per-action tap, but any statement outside an allowlist (SELECT, SHOW, INSERT ... VALUES, UPDATE or DELETE with a WHERE, BEGIN, COMMIT, ROLLBACK, SET; never EXPLAIN, DO, CALL, COPY or DDL), a statement estimated over the op's row threshold, and any SQL the scanner cannot read with certainty (double quotes, dollar quotes, escape strings, control or non-ASCII characters) runs only after a verified recovery artifact: an available snapshot, or a dump with a recorded sha256 and per-table row counts. With none it is denied, and every run writes an audit record with statement hashes, row counts and the artifact id. A per-action approval keeps today's rules.
 
-Enforcer: scripts/change_autopilot.rb, scripts/force_push_guard.rb, scripts/change_prod_recovery.rb, scripts/change_prod_sql.rb, scripts/change_prod_gate.rb
+Enforcer: scripts/change_autopilot.rb, scripts/change_tag_guard.rb, scripts/force_push_guard.rb, scripts/change_prod_recovery.rb, scripts/change_prod_sql.rb, scripts/change_prod_gate.rb
 
 ## Skills name roles, not tiers
 
