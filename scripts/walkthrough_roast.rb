@@ -93,7 +93,14 @@ module WalkthroughRoast
   # The review contract for one roast round: the storyboard's review object over
   # the CHANGE.md defaults in `config` ({ kind:, audience: }). Raises
   # Roast::ReviewError (a RequestError) when audience or purpose is missing.
-  def review(board, config = {}) = Roast.resolve_review(storyboard: board['review'], config: config)
+  # A board that films a running app (any live scene) defaults to the film
+  # scope, so the critic grades camera work rather than the shipped product UI.
+  def review(board, config = {})
+    defaults = live?(board) ? config.merge(scope: 'film') : config
+    Roast.resolve_review(storyboard: board['review'], config: defaults)
+  end
+
+  def live?(board) = WalkthroughStoryboard.scenes(board).any? { |s| s['screen'].is_a?(Hash) && s['screen'].key?('url') }
 
   # Keyframes as [{ scene:, label:, frame: (0-based, whole video) }], in
   # video order. `overlays` maps scene id to { overlay => first local frame }.
@@ -163,25 +170,36 @@ module WalkthroughRoast
   def open_blockers(history, priorities: Roast::BLOCKING)
     return [] unless (last = history.last)
 
-    responses = Array(last.dig(:response, 'responses'))
-    last[:critic]['issues'].reject.with_index do |issue, i|
+    responses = response_entries(last[:response])
+    Roast.normalize_issues(last[:critic]['issues'], last[:round]).reject.with_index do |issue, i|
       !priorities.include?(issue['priority']) || rebutted?(issue, responses, i)
     end
   end
 
-  def rebuttal_for?(issue, response) = response && response['verdict'] == 'rebut' && Roast.location(response) == Roast.location(issue)
+  REBUT_VERDICTS = %w[rebut rebutted].freeze
 
-  # A rebuttal names the issue by its problem text wherever it sits; one with
-  # no problem text can only mean the issue at its own position.
+  # The response entries, from { "responses": [...] } or a bare list.
+  def response_entries(response)
+    list = response.is_a?(Hash) ? response['responses'] : response
+    Array(list).select { |r| r.is_a?(Hash) }
+  end
+
+  def rebut?(response) = REBUT_VERDICTS.include?((response['verdict'] || response['decision']).to_s.strip.downcase)
+
+  # A response carrying an id answers only the issue with that id. One without
+  # (older files) names the issue by location plus its problem or summary text,
+  # or, with neither, the issue at its own position.
   def rebutted?(issue, responses, index)
     responses.each_with_index.any? do |r, i|
-      next false unless rebuttal_for?(issue, r)
+      next r['id'] == issue['id'] && rebut?(r) if r['id']
+      next false unless rebut?(r) && Roast.location(r) == Roast.location(issue)
 
-      named = r['problem'].to_s.strip
-      named.empty? ? i == index : issue['problem'].to_s.include?(named)
+      named = (r['problem'] || r['summary']).to_s.strip
+      problem = issue['problem'].to_s
+      named.empty? ? i == index : (problem.include?(named) || named.include?(problem.strip))
     end
   end
-  private_class_method :rebuttal_for?, :rebutted?
+  private_class_method :rebutted?, :rebut?, :response_entries
 
   # -- run spend ledger ---------------------------------------------------
 
@@ -194,7 +212,8 @@ module WalkthroughRoast
     content = data['content'].is_a?(Hash) ? data['content'] : {}
     scenes = data['scenes'].is_a?(Hash) ? { 'scenes' => data['scenes'] } : {}
     backends = data['backends'].is_a?(Hash) ? { 'backends' => data['backends'] } : {}
-    { 'rounds' => data['rounds'] || {}, 'capped' => data['capped'] == true, 'content' => content, **scenes, **backends }
+    review_scope = data['review_scope'].is_a?(String) ? { 'review_scope' => data['review_scope'] } : {}
+    { 'rounds' => data['rounds'] || {}, 'capped' => data['capped'] == true, 'content' => content, **scenes, **backends, **review_scope }
   rescue JSON::ParserError
     { 'rounds' => {}, 'capped' => true, 'unreadable' => true, 'content' => {} }
   end
@@ -241,6 +260,24 @@ module WalkthroughRoast
     write_ledger(dir, ledger(dir).merge('scenes' => scenes))
   end
 
+  # The review scope the loop's rounds were graded under. A ledger from before
+  # scope tracking reads as the product scope, the only one it could have had.
+  LEGACY_SCOPE = 'product'
+
+  def recorded_scope(dir) = ledger(dir)['review_scope'] || LEGACY_SCOPE
+
+  def record_scope(dir, scope)
+    return if scope.nil? || ledger(dir)['review_scope'] == scope
+
+    write_ledger(dir, ledger(dir).merge('review_scope' => scope))
+  end
+
+  # True when a loop with rounds on record was graded under another scope
+  # than the one now resolved: its pass or its capped blockers do not carry over.
+  def scope_moved?(dir, scope)
+    scope && !unreadable?(dir) && Roast.load_history(dir).any? && recorded_scope(dir) != scope
+  end
+
   # A material change: a scene added, dropped or renamed, or at least half
   # of the scenes re-keyed. A fix to one scene of several is not one.
   def material_change?(was, now)
@@ -265,6 +302,21 @@ module WalkthroughRoast
     "#{parts.join('; ')} (threshold: half the scenes re-keyed, or any scene added, dropped or renamed)"
   end
 
+  # Whether the film changed enough since the loop's scope was recorded to
+  # restart it. A ledger with no scene baseline gets one here (nothing moved)
+  # unless its content moved since its last round.
+  def reworked?(dir, was, scenes, content)
+    return material_change?(was, scenes) unless was.nil?
+
+    last = Roast.load_history(dir).last
+    return false unless last
+    return true if content && ledger(dir)['content'][last[:round].to_s] != content
+
+    write_ledger(dir, ledger(dir).merge('scenes' => scenes))
+    false
+  end
+  private_class_method :reworked?
+
   # Starts a fresh loop when the film changed materially since the loop's
   # scope was recorded: the rounds, keyframes and ledger move to superseded/N/, so the
   # round count, spend, and verdict restart. Returns the archive dir or nil.
@@ -272,24 +324,17 @@ module WalkthroughRoast
   # A ledger from before scene tracking has no baseline. Its loop restarts
   # once if the content changed since its last round (it cannot tell a fix
   # from a rework); otherwise the current scenes become its baseline.
-  def rescope!(dir, scenes, content: nil)
+  def rescope!(dir, scenes, content: nil, scope: nil)
     # An unreadable ledger stays fail-closed: its spend is unknown.
     return nil unless scenes && !unreadable?(dir)
 
     was = ledger(dir)['scenes']
-    if was.nil?
-      last = Roast.load_history(dir).last
-      return nil unless last
+    # A different review scope starts a fresh loop whatever else changed, and
+    # carries nothing over: the old rounds graded another rubric.
+    moved = scope_moved?(dir, scope)
+    return nil unless moved || reworked?(dir, was, scenes, content)
 
-      unless content && ledger(dir)['content'][last[:round].to_s] != content
-        write_ledger(dir, ledger(dir).merge('scenes' => scenes))
-        return nil
-      end
-    elsif !material_change?(was, scenes)
-      return nil
-    end
-
-    carried = carry_history(dir, was, scenes)
+    carried = moved ? [] : carry_history(dir, was, scenes)
     archive = File.join(dir, SUPERSEDED, (Dir.glob(File.join(dir, SUPERSEDED, '*')).size + 1).to_s)
     FileUtils.mkdir_p(archive)
     Dir.glob(File.join(dir, 'round-*')).push(File.join(dir, LEDGER), File.join(dir, 'keyframes'), File.join(dir, CARRIED)).each { |f| FileUtils.mv(f, archive) if File.exist?(f) }
@@ -375,8 +420,9 @@ module WalkthroughRoast
   end
 
   def raise_open_blockers(blockers, label: 'roast', flag: '--allow-roast-findings')
-    lines = blockers.map { |i| "#{i['priority']} (#{Roast.location(i)}): #{i['problem']}" }
-    raise OpenFindingsError, "#{blockers.size} open P0/P1 #{label} finding(s) block --final (pass #{flag} to override):\n" \
+    lines = blockers.map { |i| "#{i['id'] || '(no id)'} #{i['priority']} (#{Roast.location(i)}): #{Roast.summary_of(i['problem'])}" }
+    raise OpenFindingsError, "#{blockers.size} unrebutted P0/P1 #{label} finding(s) block --final (rebut each in the round's " \
+                             "response file, or pass #{flag} to override):\n" \
                              "#{lines.join("\n")}"
   end
 
@@ -402,7 +448,9 @@ module WalkthroughRoast
   def record_fidelity_followups(dir, history)
     last = history.last
     open_p1 = open_blockers([ last ], priorities: %w[P1])
-    rebutted = last[:critic]['issues'].select { |i| i['priority'] == 'P1' && open_p1.none? { |o| o.equal?(i) } }
+    normalized = Roast.normalize_issues(last[:critic]['issues'], last[:round])
+    open_ids = open_p1.map { |o| o['id'] }
+    rebutted = last[:critic]['issues'].select.with_index { |i, idx| i['priority'] == 'P1' && !open_ids.include?(normalized[idx]['id']) }
     entries = RoastFollowups.from_critic(last[:round], last[:critic], skip: rebutted)
     RoastFollowups.upsert(File.join(dir, "round-#{last[:round]}.response.json"), entries) unless entries.empty?
     entries

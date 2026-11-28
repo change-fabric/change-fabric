@@ -220,6 +220,47 @@ class WalkthroughRoastTest < Minitest::Test
     end
   end
 
+  # The final gate at the round cap: rebuttals by id (from roast.rb respond)
+  # clear their P1s, and a block names each unrebutted issue.
+  def test_gate_at_round_cap_counts_rebuttals_by_id_and_names_what_blocks
+    cap = WalkthroughRoast::ROUND_CAP
+    Dir.mktmpdir do |dir|
+      responses = [ { "id" => "R#{cap}-P1-1", "severity" => "P1", "where" => "s", "summary" => "x", "verdict" => "rebut", "reason" => "product" },
+                    { "id" => "R#{cap}-P1-2", "severity" => "P1", "where" => "s", "summary" => "y", "verdict" => "accept", "reason" => "" } ]
+      round(dir, cap, [ issue("P1"), issue("P1", "Caption hides nav") ], responses)
+      err = assert_raises(WalkthroughRoast::OpenFindingsError) { WalkthroughRoast.gate!(dir, cap_usd: 99) }
+      assert_includes err.message, "R#{cap}-P1-2 P1 (s): Caption hides nav"
+      refute_includes err.message, "R#{cap}-P1-1"
+      responses[1]["verdict"] = "Rebut"
+      round(dir, cap, [ issue("P1"), issue("P1", "Caption hides nav") ], responses)
+      assert_nil WalkthroughRoast.gate!(dir, cap_usd: 99)
+    end
+  end
+
+  # Superseded loops never count: a rebuttal there does not clear the current
+  # round, and a blocker there does not block --final.
+  def test_gate_reads_only_the_current_loop_not_superseded_rounds
+    Dir.mktmpdir do |dir|
+      old = File.join(dir, "superseded", "1")
+      FileUtils.mkdir_p(old)
+      round(old, 1, [ issue("P0", "Old blocker") ])
+      round(old, 2, [ issue("P1") ], [ { "id" => "R1-P1-1", "verdict" => "rebut" } ])
+      round(dir, 1, [ issue("P1") ], [ { "id" => "R9-P1-1", "verdict" => "rebut" } ])
+      history = Roast.load_history(dir)
+      assert_equal [ 1 ], history.map { |h| h[:round] }
+      assert_equal [ "R1-P1-1" ], WalkthroughRoast.open_blockers(history).map { |i| i["id"] }
+      round(dir, 1, [ issue("P1") ], [ { "id" => "R1-P1-1", "verdict" => "rebut" } ])
+      assert_empty WalkthroughRoast.open_blockers(Roast.load_history(dir))
+    end
+  end
+
+  def test_old_response_files_match_by_where_and_summary
+    Dir.mktmpdir do |dir|
+      round(dir, 1, [ issue("P1") ], [ { "where" => "s", "summary" => "Toast hides CTA", "decision" => "rebut" } ])
+      assert_empty WalkthroughRoast.open_blockers(Roast.load_history(dir))
+    end
+  end
+
   def test_decide_stops_at_the_round_cap
     Dir.mktmpdir do |dir|
       round(dir, Roast::DEFAULT_CAP, [ issue("P1") ])
@@ -423,6 +464,35 @@ class WalkthroughRoastTest < Minitest::Test
       assert WalkthroughRoast.decide(dir, target: 7)[:converged]
       round(dir, 2, [ issue("P1") ], score: 6)
       assert_includes WalkthroughRoast.decide(dir, rounds: 2)[:reason], "round cap 2"
+    end
+  end
+
+  # A response carrying an id answers only that issue: reordered responses
+  # cannot clear an unrelated accepted blocker that shares the same where.
+  def test_an_id_bearing_rebuttal_never_falls_back_to_positional_matching
+    Dir.mktmpdir do |dir|
+      responses = [ { "id" => "R1-P1-2", "where" => "s", "verdict" => "rebut", "reason" => "product" },
+                    { "id" => "R1-P1-1", "where" => "s", "verdict" => "accept", "reason" => "" } ]
+      round(dir, 1, [ issue("P1", "First"), issue("P1", "Second") ], responses)
+      assert_equal [ "R1-P1-1" ], WalkthroughRoast.open_blockers(Roast.load_history(dir)).map { |i| i["id"] }
+    end
+  end
+
+  # A loop graded under another review scope is archived on the next draft,
+  # even when its pass or its capped blockers would otherwise stand.
+  def test_a_changed_review_scope_restarts_the_loop
+    Dir.mktmpdir do |dir|
+      scenes = { "intro" => "k1", "map" => "k2" }
+      round(dir, 1, [ issue("P1") ], score: 9)
+      WalkthroughRoast.record_scenes(dir, scenes)
+      assert_nil WalkthroughRoast.rescope!(dir, scenes, scope: "product"), "same scope keeps the loop"
+      WalkthroughRoast.record_scope(dir, "product")
+      assert_nil WalkthroughRoast.rescope!(dir, scenes, scope: "product")
+      assert WalkthroughRoast.rescope!(dir, scenes, scope: "film"), "film scope archives the product loop"
+      assert_empty Roast.load_history(dir)
+      assert_equal "product", WalkthroughRoast.recorded_scope(dir), "a fresh ledger reads as the legacy scope until a round records film"
+      WalkthroughRoast.record_scope(dir, "film")
+      assert_equal "film", WalkthroughRoast.recorded_scope(dir)
     end
   end
 end

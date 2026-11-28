@@ -989,10 +989,14 @@ module WalkthroughRender
     def rescope_roast!(draft_keys)
       @roast_scenes = draft_keys.transform_values { |k| WalkthroughCache.key(k) }
       was = roast_scope
-      archive = WalkthroughRoast.rescope!(roast_dir, @roast_scenes, content: @content_key)
+      scope = roast_review_scope
+      was_scope = WalkthroughRoast.recorded_scope(roast_dir)
+      moved = WalkthroughRoast.scope_moved?(roast_dir, scope)
+      archive = WalkthroughRoast.rescope!(roast_dir, @roast_scenes, content: @content_key, scope: scope)
       return unless archive
 
-      say("roast: loop reset, #{WalkthroughRoast.change_summary(was, @roast_scenes)}; earlier rounds moved to " \
+      why = moved ? "review scope changed from #{was_scope} to #{scope}" : WalkthroughRoast.change_summary(was, @roast_scenes)
+      say("roast: loop reset, #{why}; earlier rounds moved to " \
           "#{relative(archive)}/, so the next round is logged as round-1")
     end
 
@@ -1000,6 +1004,17 @@ module WalkthroughRender
     def roast_scope
       WalkthroughRoast.ledger(roast_dir)['scenes']
     rescue JSON::ParserError
+      nil
+    end
+
+    # The scope the next round is graded under (see WalkthroughRoast.review).
+    # nil when the roast is off or its review is not resolvable yet (the round
+    # itself reports that), so a scope change is judged only on a known scope.
+    def roast_review_scope
+      return nil unless @gates[:roast]
+
+      WalkthroughRoast.review(@board, @gates[:roast_review] || {})[:scope] || WalkthroughRoast::LEGACY_SCOPE
+    rescue Roast::ReviewError
       nil
     end
 
@@ -1031,6 +1046,7 @@ module WalkthroughRender
       WalkthroughRoast.record_spend(roast_dir, inputs[:round], info[:backend] == 'codex' ? 0.0 : api_usd, backend: info[:backend], subscription_tokens: info[:subscription_tokens])
       WalkthroughRoast.record_content(roast_dir, inputs[:round], @content_key)
       WalkthroughRoast.record_scenes(roast_dir, @roast_scenes)
+      WalkthroughRoast.record_scope(roast_dir, roast_review_scope)
       report_roast_round(inputs[:round], critic)
     rescue WalkthroughEnv::Deferred => e
       # openai deferred: the optional round is skipped and the render goes on.
