@@ -505,7 +505,7 @@ module WalkthroughRoast
   # record (when one is required), an open P0 or P1 (also at a cap, which
   # reports them), or a loop that has neither converged nor hit a cap.
   def gate!(dir, allow: false, cap_usd: DEFAULT_CEILING_USD, require_roast: false, target: TARGET, rounds: ROUND_CAP, content: nil,
-            draft_command: nil)
+            draft_command: nil, scope: nil)
     return if allow
 
     history = Roast.load_history(dir)
@@ -513,6 +513,10 @@ module WalkthroughRoast
       return unless require_roast
 
       raise OpenFindingsError, no_roast_message(dir, draft_command)
+    end
+    if scope_moved?(dir, scope)
+      raise OpenFindingsError, "the roast loop was graded under the #{recorded_scope(dir)} scope but this film now reviews under #{scope}: " \
+                               'render another draft to re-review it (pass --allow-roast-findings to override)'
     end
     blockers = open_blockers(history)
     raise_open_blockers(blockers) unless blockers.empty?

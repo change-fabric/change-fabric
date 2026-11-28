@@ -924,7 +924,7 @@ module WalkthroughRender
       PrototypeUxLint.gate!(reports, allow: @gates[:allow_ux])
       # --no-roast is the explicit offline opt-out; otherwise a finished roast loop is required.
       WalkthroughRoast.gate!(roast_dir, allow: @gates[:allow_roast], cap_usd: roast_cap, require_roast: @gates[:roast],
-                                        content: @content_key, draft_command: draft_command, **roast_stop)
+                                        content: @content_key, draft_command: draft_command, scope: roast_review_scope, **roast_stop)
       say("roast gate: #{roast_verdict[:reason]}") if @gates[:roast]
       fidelity_gate!
     end

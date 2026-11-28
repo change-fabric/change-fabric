@@ -495,4 +495,17 @@ class WalkthroughRoastTest < Minitest::Test
       assert_equal "film", WalkthroughRoast.recorded_scope(dir)
     end
   end
+
+  # --final never resets a loop, but it refuses a pass graded under another
+  # review scope than the film now reviews under.
+  def test_final_gate_refuses_a_loop_graded_under_another_scope
+    Dir.mktmpdir do |dir|
+      round(dir, 1, [], score: 9)
+      WalkthroughRoast.record_scope(dir, "film")
+      assert_nil WalkthroughRoast.gate!(dir, cap_usd: 99, scope: "film")
+      err = assert_raises(WalkthroughRoast::OpenFindingsError) { WalkthroughRoast.gate!(dir, cap_usd: 99, scope: "product") }
+      assert_includes err.message, "graded under the film scope"
+      assert_nil WalkthroughRoast.gate!(dir, cap_usd: 99, scope: "product", allow: true)
+    end
+  end
 end
