@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require 'cgi'
+
 # The WebVTT side of cf:roast --audio: a strict-enough parser, the structural
 # caption checks the free gate runs, a cue shift for the gate's edge trim, and
 # the m:ss.s stamp every audio finding cites. Structure only: word-boundary
@@ -30,8 +32,14 @@ module RoastVtt
 
     blocks.drop(1).filter_map { |b| cue_lines(b) }.each_with_index.map do |(timing, lines), i|
       start_ms, end_ms = timing
-      Cue.new(index: i + 1, start_ms: start_ms, end_ms: end_ms, text: lines.map(&:strip).reject(&:empty?).join(' '))
+      Cue.new(index: i + 1, start_ms: start_ms, end_ms: end_ms, text: lines.map { |l| visible(l).strip }.reject(&:empty?).join(' '))
     end
+  end
+
+  # The spoken text of a cue line: tags (<b>, <v Name>, <00:01.000>) removed,
+  # character references decoded.
+  def visible(line)
+    CGI.unescapeHTML(line.gsub(/<[^>]*>/, '').gsub(/&(?:nbsp|lrm|rlm);/, ' '))
   end
 
   def cue_lines(block)

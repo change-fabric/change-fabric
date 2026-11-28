@@ -73,6 +73,11 @@ class RoastVttTest < Minitest::Test
     assert_equal [ "no_cues" ], RoastVtt.structure([], duration_ms: 1000, speech: []).map { |f| f["rule"] }
   end
 
+  def test_cue_markup_and_character_references_are_not_spoken_text
+    vtt = "WEBVTT\n\n1\n00:00:00.000 --> 00:00:02.000\n<v Ann><b>Hello</b></v> &amp; <c.x>world</c>&nbsp;&lt;3\n"
+    assert_equal "Hello & world <3", RoastVtt.parse(vtt).first.text
+  end
+
   private
 
   def cue(i, s, e) = RoastVtt::Cue.new(index: i, start_ms: s, end_ms: e, text: "cue #{i}")
