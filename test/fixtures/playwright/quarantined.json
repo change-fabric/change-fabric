@@ -1,0 +1,105 @@
+{
+  "config": {
+    "configFile": "__ROOT__/playwright.config.ts",
+    "rootDir": "__ROOT__/e2e",
+    "version": "1.49.1"
+  },
+  "suites": [
+    {
+      "title": "profile.spec.ts",
+      "file": "profile.spec.ts",
+      "column": 0,
+      "line": 0,
+      "specs": [
+        {
+          "title": "uploads an avatar",
+          "ok": false,
+          "tags": [],
+          "tests": [
+            {
+              "timeout": 30000,
+              "annotations": [
+                {
+                  "type": "quarantine",
+                  "description": "avatar CDN is flaky; until=2099-12-31"
+                }
+              ],
+              "expectedStatus": "passed",
+              "projectId": "chromium",
+              "projectName": "chromium",
+              "results": [
+                {
+                  "workerIndex": 0,
+                  "parallelIndex": 0,
+                  "status": "failed",
+                  "duration": 120,
+                  "errors": [
+                    {
+                      "message": "avatar did not render"
+                    }
+                  ],
+                  "stdout": [],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-11-28T10:00:00.000Z",
+                  "attachments": [],
+                  "error": {
+                    "message": "avatar did not render"
+                  }
+                }
+              ],
+              "status": "unexpected"
+            }
+          ],
+          "id": "282dd025ad550df0",
+          "file": "profile.spec.ts",
+          "line": 8,
+          "column": 5
+        },
+        {
+          "title": "edits the name",
+          "ok": true,
+          "tags": [],
+          "tests": [
+            {
+              "timeout": 30000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "chromium",
+              "projectName": "chromium",
+              "results": [
+                {
+                  "workerIndex": 0,
+                  "parallelIndex": 0,
+                  "status": "passed",
+                  "duration": 120,
+                  "errors": [],
+                  "stdout": [],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-11-28T10:00:00.000Z",
+                  "attachments": []
+                }
+              ],
+              "status": "expected"
+            }
+          ],
+          "id": "2dafcbb2e4a64fe6",
+          "file": "profile.spec.ts",
+          "line": 22,
+          "column": 5
+        }
+      ],
+      "suites": []
+    }
+  ],
+  "errors": [],
+  "stats": {
+    "startTime": "2026-11-28T10:00:00.000Z",
+    "duration": 1500.0,
+    "expected": 1,
+    "skipped": 0,
+    "unexpected": 1,
+    "flaky": 0
+  }
+}

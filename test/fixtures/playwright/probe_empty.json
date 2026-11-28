@@ -1,0 +1,9 @@
+{
+  "configFile": "__ROOT__/playwright.config.ts",
+  "rootDir": "__ROOT__/e2e",
+  "version": "1.49.1",
+  "projects": [
+    { "name": "chromium", "browser": "chromium", "testDir": "__ROOT__/e2e" }
+  ],
+  "tests": []
+}

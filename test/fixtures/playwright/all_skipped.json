@@ -1,0 +1,80 @@
+{
+  "config": {
+    "configFile": "__ROOT__/playwright.config.ts",
+    "rootDir": "__ROOT__/e2e",
+    "version": "1.49.1"
+  },
+  "suites": [
+    {
+      "title": "later.spec.ts",
+      "file": "later.spec.ts",
+      "column": 0,
+      "line": 0,
+      "specs": [
+        {
+          "title": "not yet",
+          "ok": true,
+          "tags": [],
+          "tests": [
+            {
+              "timeout": 30000,
+              "annotations": [],
+              "expectedStatus": "skipped",
+              "projectId": "chromium",
+              "projectName": "chromium",
+              "results": [
+                {
+                  "workerIndex": 0,
+                  "parallelIndex": 0,
+                  "status": "skipped",
+                  "duration": 0,
+                  "errors": [],
+                  "stdout": [],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-11-28T10:00:00.000Z",
+                  "attachments": []
+                }
+              ],
+              "status": "skipped"
+            }
+          ],
+          "id": "10527eecc48b0fa1",
+          "file": "later.spec.ts",
+          "line": 3,
+          "column": 5
+        },
+        {
+          "title": "needs a fixme",
+          "ok": true,
+          "tags": [],
+          "tests": [
+            {
+              "timeout": 30000,
+              "annotations": [],
+              "expectedStatus": "skipped",
+              "projectId": "chromium",
+              "projectName": "chromium",
+              "results": [],
+              "status": "skipped"
+            }
+          ],
+          "id": "227e7fd8f5c01e13",
+          "file": "later.spec.ts",
+          "line": 9,
+          "column": 5
+        }
+      ],
+      "suites": []
+    }
+  ],
+  "errors": [],
+  "stats": {
+    "startTime": "2026-11-28T10:00:00.000Z",
+    "duration": 1500.0,
+    "expected": 0,
+    "skipped": 2,
+    "unexpected": 0,
+    "flaky": 0
+  }
+}

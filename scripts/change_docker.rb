@@ -514,6 +514,10 @@ module ChangeDocker
 
     def alive? = version_ok?
 
+    # The CDP endpoint a host-side Playwright run connects to with
+    # `chromium.connectOverCDP`. Loopback only; the token dies with the container.
+    def ws_endpoint = "ws://127.0.0.1:#{@port}?token=#{@token}"
+
     private
 
     def version_ok?

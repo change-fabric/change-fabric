@@ -51,10 +51,20 @@ class CfDoctor
       'state_root' => CfState.root(home: @home), 'ruby' => RUBY_VERSION,
       'dependencies' => { 'ruby_supported' => Gem::Version.new(RUBY_VERSION) >= Gem::Version.new('3.2'),
                           'git_present' => executable?('git'), 'node_present' => executable?('node') },
-      'model_roles' => { 'drift' => drift }, 'capabilities' => profile, 'change_md' => change_md(project), 'next_steps' => advice }
+      'model_roles' => { 'drift' => drift }, 'capabilities' => profile, 'change_md' => change_md(project), 'playwright' => playwright(project), 'next_steps' => advice }
   end
 
   private
+
+  # The project's own Playwright (E8): cf pins only the browser, so the runner
+  # version is whatever the repo installed. nil when there is no project or no
+  # install; the lane itself fails loudly in `mode: playwright` without one.
+  def playwright(project)
+    return unless project
+
+    require_relative 'change_lane_testcases_playwright'
+    { 'installed_version' => ChangeLaneTestcasesPlaywright.installed_version(project) }
+  end
 
   # Roles whose live resolution (env, user file, repo map) no longer matches the
   # installed snapshot; the fix is always to re-run install.rb.

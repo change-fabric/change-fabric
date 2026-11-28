@@ -168,7 +168,7 @@ class ChangeFlakeTriage
         "- Flips: #{item.flips} in the last #{item.window} run(s): #{item.statuses.join(' ')}",
         "- Last failing step: #{step_text(item.last_failing_step)}",
         "- Proposed quarantine until: #{item.until_on.iso8601}", '',
-        '```yaml', patch(item).tr('`', "'"), '```', '' ]
+        "```#{playwright?(item) ? 'ts' : 'yaml'}", patch(item).tr('`', "'"), '```', '' ]
     end
   end
 
@@ -183,6 +183,8 @@ class ChangeFlakeTriage
   # patch. Strings are JSON-quoted, which YAML reads as written.
   def patch(item)
     id = item.key.to_s.split('/', 2).last
+    return playwright_patch(item, id) if playwright?(item)
+
     reason = "flipped #{item.flips} times in the last #{item.window} runs"
     "# case #{JSON.generate(self.class.safe(id, ID_CLIP))}\n" \
       "quarantined: true\n" \
@@ -191,6 +193,16 @@ class ChangeFlakeTriage
   end
 
   def cell(text) = self.class.safe(text, ID_CLIP).gsub(/[|`]/, ' ')
+
+  def playwright?(item) = item.key.to_s.start_with?('playwright/')
+
+  # A Playwright test is quarantined with an annotation on the test, which the
+  # lane reads from the JSON report and expires on its own.
+  def playwright_patch(item, id)
+    reason = "flipped #{item.flips} times in the last #{item.window} runs; until=#{item.until_on.iso8601}"
+    "// test #{JSON.generate(self.class.safe(id, ID_CLIP))}\n" \
+      "annotation: { type: 'quarantine', description: #{JSON.generate(reason)} }"
+  end
 end
 
 if $PROGRAM_NAME == __FILE__

@@ -18,6 +18,7 @@ require_relative 'change_case_result'
 require_relative 'change_selector_suggestions'
 require_relative 'change_visual_baseline'
 require_relative 'change_testcases_video'
+require_relative 'change_lane_testcases_playwright'
 
 # The deterministic regression lane. Runs committed test cases (suite files
 # referenced from CHANGE.md by glob) inside the same browserless Chromium
@@ -163,6 +164,8 @@ class ChangeLaneTestcases < ChangeLane
   end
 
   def run
+    return playwright.run if playwright_mode?
+
     session = @context.browserless
     return [ unavailable ] unless session
 
@@ -187,6 +190,7 @@ class ChangeLaneTestcases < ChangeLane
   # something the reader cannot see. Side by side they are readable as one fact,
   # which is what makes a red gate worth opening.
   def acceptance_section
+    return playwright.acceptance_section if playwright_mode?
     return nil if @results.nil? || @results.empty?
 
     lines = [ '### Test cases and their acceptance criteria', '',
@@ -244,6 +248,12 @@ class ChangeLaneTestcases < ChangeLane
   def interactive? = ChangeAcceptanceGrader.interactive?
 
   def today = @today || Date.today
+
+  # `mode: playwright` hands the whole lane to the project's own Playwright
+  # suite; every other key here belongs to the YAML suite mode.
+  def playwright_mode? = @config['mode'] == 'playwright'
+
+  def playwright = @playwright ||= ChangeLaneTestcasesPlaywright.new(@config, @context, today: @today)
 
   # --- quarantine ---------------------------------------------------------------
 
