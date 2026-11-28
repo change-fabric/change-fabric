@@ -65,7 +65,7 @@ module Roast
   MIME = { '.png' => 'image/png', '.jpg' => 'image/jpeg', '.jpeg' => 'image/jpeg', '.webp' => 'image/webp' }.freeze
   USAGE = 'usage: roast.rb --brief FILE (--shot IMG... | --text FILE...) [--allow-sensitive] [--history DIR] [--out-dir DIR] [--round N] ' \
           '[--max-usd N] [--backend auto|codex|api] [--model NAME|terra|sol] [--effort none|low|medium|high|xhigh|max] [--cache DIR] [--transcript FILE] [--estimate-only] ' \
-          '[--storyboard FILE] [--kind explainer|promo|demo|email|doc|pr|post|arch|code|infra|fidelity] [--pair PROTO.png=REF.png]... [--audience TEXT] [--purpose OUTCOME]... [--lens NAME]... [--project DIR] | roast.rb --video MP4 --brief FILE [...] | roast.rb infer [--storyboard FILE] [--text FILE]... | roast.rb decide --out-dir DIR [--target N] [--cap N] | roast.rb respond --out-dir DIR --round N (--accept-all | --verdicts FILE) | roast.rb settings [--repo DIR]; ' \
+          '[--storyboard FILE] [--kind explainer|promo|demo|email|doc|pr|post|arch|code|infra|fidelity] [--pair PROTO.png=REF.png]... [--audience TEXT] [--purpose OUTCOME]... [--lens NAME]... [--project DIR] | roast.rb --video MP4 --brief FILE [...] | roast.rb --audio CLIP.mp3 [--audio CLIP2.mp3]... --brief FILE [...] | roast.rb infer [--storyboard FILE] [--text FILE]... | roast.rb decide --out-dir DIR [--target N] [--cap N] | roast.rb decide --audio-batch DIR [--target N] [--max-attempts N] | roast.rb --audio-regen DIR --approve CLIP_ID... | roast.rb respond --out-dir DIR --round N (--accept-all | --verdicts FILE) | roast.rb settings [--repo DIR]; ' \
           'flags win over the storyboard review object, which wins over change_config.design.roast in CHANGE.md (--repo DIR, default the working directory)'
 
   # arch, code and infra are CLI-only: CHANGE.md still validates against
@@ -768,8 +768,17 @@ module Roast
 
     def run(argv, out: $stdout, http: nil, docker: RoastImageFit::DEFAULT_DOCKER, codex_runner: nil)
       args = argv.dup
+      if [ [ '--help' ], [ '-h' ] ].include?(args)
+        require_relative 'roast_audio'
+        out.puts(USAGE, RoastAudio::USAGE)
+        return 0
+      end
       if args.include?('--video')
         return video(args, out, http)
+      end
+      if args.include?('--audio') || args.include?('--audio-regen') || (args.first == 'decide' && args.include?('--audio-batch'))
+        require_relative 'roast_audio'
+        return RoastAudio::Cli.run(args, out: out)
       end
       if args.first == 'decide'
         args.shift
