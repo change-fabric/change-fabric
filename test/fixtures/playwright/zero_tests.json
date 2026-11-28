@@ -1,0 +1,17 @@
+{
+  "config": {
+    "configFile": "__ROOT__/playwright.config.ts",
+    "rootDir": "__ROOT__/e2e",
+    "version": "1.49.1"
+  },
+  "suites": [],
+  "errors": [],
+  "stats": {
+    "startTime": "2026-11-28T10:00:00.000Z",
+    "duration": 1500.0,
+    "expected": 0,
+    "skipped": 0,
+    "unexpected": 0,
+    "flaky": 0
+  }
+}

@@ -1,0 +1,105 @@
+{
+  "config": {
+    "configFile": "__ROOT__/playwright.config.ts",
+    "rootDir": "__ROOT__/e2e",
+    "version": "1.49.1"
+  },
+  "suites": [
+    {
+      "title": "only.spec.ts",
+      "file": "only.spec.ts",
+      "column": 0,
+      "line": 0,
+      "specs": [
+        {
+          "title": "the one test",
+          "ok": false,
+          "tags": [],
+          "tests": [
+            {
+              "timeout": 30000,
+              "annotations": [
+                {
+                  "type": "quarantine",
+                  "description": "known; until=2099-12-31"
+                }
+              ],
+              "expectedStatus": "passed",
+              "projectId": "chromium",
+              "projectName": "chromium",
+              "results": [
+                {
+                  "workerIndex": 0,
+                  "parallelIndex": 0,
+                  "status": "failed",
+                  "duration": 120,
+                  "errors": [
+                    {
+                      "message": "boom"
+                    }
+                  ],
+                  "stdout": [],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-11-28T10:00:00.000Z",
+                  "attachments": [],
+                  "error": {
+                    "message": "boom"
+                  }
+                }
+              ],
+              "status": "unexpected"
+            }
+          ],
+          "id": "5f6a80143090212",
+          "file": "only.spec.ts",
+          "line": 3,
+          "column": 5
+        },
+        {
+          "title": "skipped beside it",
+          "ok": true,
+          "tags": [],
+          "tests": [
+            {
+              "timeout": 30000,
+              "annotations": [],
+              "expectedStatus": "skipped",
+              "projectId": "chromium",
+              "projectName": "chromium",
+              "results": [
+                {
+                  "workerIndex": 0,
+                  "parallelIndex": 0,
+                  "status": "skipped",
+                  "duration": 0,
+                  "errors": [],
+                  "stdout": [],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-11-28T10:00:00.000Z",
+                  "attachments": []
+                }
+              ],
+              "status": "skipped"
+            }
+          ],
+          "id": "126c8b164e248f52",
+          "file": "only.spec.ts",
+          "line": 9,
+          "column": 5
+        }
+      ],
+      "suites": []
+    }
+  ],
+  "errors": [],
+  "stats": {
+    "startTime": "2026-11-28T10:00:00.000Z",
+    "duration": 1500.0,
+    "expected": 0,
+    "skipped": 1,
+    "unexpected": 1,
+    "flaky": 0
+  }
+}

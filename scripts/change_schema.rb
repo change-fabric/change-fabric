@@ -18,7 +18,7 @@
 require_relative 'figma_url'
 
 module ChangeSchema
-  VERSION = '0.36.0'
+  VERSION = '0.37.0'
 
   # The six lanes, the authoritative list the config validator enforces: five
   # dockerized audit lanes plus a host-run command lane (0.17.0).
@@ -251,6 +251,14 @@ module ChangeSchema
     'change_config.lanes.testcases.launch_args',
     # parallel (0.21.0): cases run at once, one browserless call each.
     'change_config.lanes.testcases.parallel',
+    # mode (0.37.0): `suite` (default) or `playwright`, the project's own
+    # Playwright suite run on host Node against cf's pinned browser over CDP.
+    'change_config.lanes.testcases.mode',
+    'change_config.lanes.testcases.playwright.config',
+    'change_config.lanes.testcases.playwright.grep',
+    # trust_paths (0.37.0): the globs that must cover the Playwright config and
+    # the spec directory, or the lane refuses to run project code.
+    'change_config.lanes.testcases.trust_paths',
     # 0.17.0: the host-run command lane's entries.
     'change_config.lanes.command.commands[].name',
     'change_config.lanes.command.commands[].run',

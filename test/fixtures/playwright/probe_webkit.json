@@ -1,0 +1,45 @@
+{
+  "configFile": "__ROOT__/playwright.config.ts",
+  "rootDir": "__ROOT__/e2e",
+  "version": "1.49.1",
+  "projects": [
+    {
+      "name": "chromium",
+      "browser": "chromium",
+      "testDir": "__ROOT__/e2e"
+    },
+    {
+      "name": "mobile-safari",
+      "browser": "webkit",
+      "testDir": "__ROOT__/e2e"
+    },
+    {
+      "name": "ff",
+      "browser": "firefox",
+      "testDir": "__ROOT__/e2e"
+    }
+  ],
+  "tests": [
+    {
+      "project": "chromium",
+      "file": "__ROOT__/e2e/home.spec.ts",
+      "titlePath": [
+        "loads the page"
+      ]
+    },
+    {
+      "project": "mobile-safari",
+      "file": "__ROOT__/e2e/home.spec.ts",
+      "titlePath": [
+        "loads the page"
+      ]
+    },
+    {
+      "project": "ff",
+      "file": "__ROOT__/e2e/home.spec.ts",
+      "titlePath": [
+        "loads the page"
+      ]
+    }
+  ]
+}

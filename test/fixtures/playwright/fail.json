@@ -1,0 +1,100 @@
+{
+  "config": {
+    "configFile": "__ROOT__/playwright.config.ts",
+    "rootDir": "__ROOT__/e2e",
+    "version": "1.49.1"
+  },
+  "suites": [
+    {
+      "title": "checkout.spec.ts",
+      "file": "checkout.spec.ts",
+      "column": 0,
+      "line": 0,
+      "specs": [
+        {
+          "title": "submits the order",
+          "ok": false,
+          "tags": [],
+          "tests": [
+            {
+              "timeout": 30000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "chromium",
+              "projectName": "chromium",
+              "results": [
+                {
+                  "workerIndex": 0,
+                  "parallelIndex": 0,
+                  "status": "failed",
+                  "duration": 120,
+                  "errors": [
+                    {
+                      "message": "\u001b[31mError:\u001b[39m expect(received).toHaveText(expected)\n  token=abc123secret\n  Expected: \"Done\"\n  Received: \"Pending\""
+                    }
+                  ],
+                  "stdout": [],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-11-28T10:00:00.000Z",
+                  "attachments": [],
+                  "error": {
+                    "message": "\u001b[31mError:\u001b[39m expect(received).toHaveText(expected)\n  token=abc123secret\n  Expected: \"Done\"\n  Received: \"Pending\""
+                  }
+                }
+              ],
+              "status": "unexpected"
+            }
+          ],
+          "id": "373b97a9e4ad4921",
+          "file": "checkout.spec.ts",
+          "line": 5,
+          "column": 5
+        },
+        {
+          "title": "shows the cart",
+          "ok": true,
+          "tags": [],
+          "tests": [
+            {
+              "timeout": 30000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "chromium",
+              "projectName": "chromium",
+              "results": [
+                {
+                  "workerIndex": 0,
+                  "parallelIndex": 0,
+                  "status": "passed",
+                  "duration": 120,
+                  "errors": [],
+                  "stdout": [],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-11-28T10:00:00.000Z",
+                  "attachments": []
+                }
+              ],
+              "status": "expected"
+            }
+          ],
+          "id": "4a977b7924cc94d",
+          "file": "checkout.spec.ts",
+          "line": 14,
+          "column": 5
+        }
+      ],
+      "suites": []
+    }
+  ],
+  "errors": [],
+  "stats": {
+    "startTime": "2026-11-28T10:00:00.000Z",
+    "duration": 1500.0,
+    "expected": 1,
+    "skipped": 0,
+    "unexpected": 1,
+    "flaky": 0
+  }
+}

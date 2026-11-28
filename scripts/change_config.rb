@@ -225,6 +225,11 @@ class ChangeConfig
     return [] unless config.enabled_lanes.include?('testcases')
 
     lane = config.lane('testcases')
+    if lane['mode'] == 'playwright'
+      require_relative 'change_lane_testcases_playwright'
+      return ChangeLaneTestcasesPlaywright.doctor_lines(lane)
+    end
+
     set = ChangeSuiteSet.load(lane['suites'], lane.dir)
     lines = set.errors.map { |message| "error: #{message}" }
     lines.concat(set.unmatched_gate_tags(Array(lane['gate_tags'])).map do |tag|
@@ -539,6 +544,7 @@ class ChangeConfig
     validate_basic_auth_lanes(lanes || {})
     validate_launch_args(lanes || {})
     validate_testcases_parallel(lanes || {})
+    validate_testcases_playwright(lanes || {})
     validate_testcases_personas(lanes || {})
     validate_testcases_auth_expiry(lanes || {})
     validate_command_lane(lanes || {})
@@ -606,6 +612,47 @@ class ChangeConfig
 
     raise ConfigError, "lanes.testcases.parallel must be an integer from #{TESTCASES_PARALLEL_RANGE.min} to " \
                        "#{TESTCASES_PARALLEL_RANGE.max}; got #{value.inspect}"
+  end
+
+  # lanes.testcases.mode (0.37.0): `suite` (the default, YAML suite files) or
+  # `playwright` (the project's own Playwright suite). `playwright.config` is a
+  # repo-relative path, `playwright.grep` a tag expression, `trust_paths` the
+  # globs the lane must be told cover the config and the specs it will run.
+  TESTCASES_MODES = %w[suite playwright].freeze
+  TESTCASES_PLAYWRIGHT_KEYS = %w[config grep].freeze
+
+  def validate_testcases_playwright(lanes)
+    section = lanes['testcases']
+    return unless section.is_a?(Hash)
+
+    mode = section.fetch('mode', 'suite')
+    raise ConfigError, "lanes.testcases.mode must be one of #{TESTCASES_MODES.join(', ')}; got #{mode.inspect}" unless TESTCASES_MODES.include?(mode)
+
+    validate_testcases_trust_paths(section['trust_paths']) if section.key?('trust_paths')
+    return unless section.key?('playwright')
+
+    validate_playwright_block(section['playwright'])
+  end
+
+  def validate_testcases_trust_paths(paths)
+    return if paths.is_a?(Array) && paths.all? { |path| path.is_a?(String) && !path.empty? }
+
+    raise ConfigError, "lanes.testcases.trust_paths must be a list of repo-relative paths or globs; got #{paths.inspect}"
+  end
+
+  def validate_playwright_block(block)
+    raise ConfigError, "lanes.testcases.playwright must be a mapping; got #{block.inspect}" unless block.is_a?(Hash)
+
+    unknown = block.keys - TESTCASES_PLAYWRIGHT_KEYS
+    raise ConfigError, "lanes.testcases.playwright has unknown key(s): #{unknown.join(', ')}" unless unknown.empty?
+
+    config = block['config']
+    if block.key?('config') && (!config.is_a?(String) || config.empty? || config.start_with?('/') || config.split('/').include?('..'))
+      raise ConfigError, "lanes.testcases.playwright.config must be a path inside the repo; got #{config.inspect}"
+    end
+    return unless block.key?('grep') && (!block['grep'].is_a?(String) || block['grep'].empty?)
+
+    raise ConfigError, "lanes.testcases.playwright.grep must be a non-empty tag expression; got #{block['grep'].inspect}"
   end
 
   # lanes.testcases.personas (0.22.0): named logins, each the same shape as

@@ -18,6 +18,22 @@ Every version below has a frozen, permanently addressable rendering at
 field set: major for a removed, renamed or newly required field, minor for a new
 optional field, patch for a documentation-only clarification.
 
+## [0.37.0] - 2026-11-28
+
+Playwright mode for the testcases lane. Additive: every new field is optional.
+
+### Added
+
+- `change_config.lanes.testcases.mode`: `suite` (the default, YAML suite files)
+  or `playwright`, the project's own Playwright suite. In `playwright` mode the
+  runner is host Node, the browser is the pinned browserless container reached
+  over CDP, and each test becomes a finding. A dated `quarantine` annotation
+  shields a flaky test until its `until` date.
+- `change_config.lanes.testcases.playwright.config` and `.grep`: the Playwright
+  config path and a tag expression.
+- `change_config.lanes.testcases.trust_paths`: the paths that must cover the
+  Playwright config and the specs, or the lane refuses to run project code.
+
 ## [0.36.0] - 2026-11-25
 
 Policy files are always carve-outs. No CHANGE.md field changes.

@@ -115,7 +115,7 @@ module Install
     # Top-level scripts plus the JS helpers they read by __dir__ (the
     # walkthrough easing and element runtimes), installed side by side so the
     # manifest, prune, and runtime copy all cover them.
-    def scripts_glob         = Dir.glob(File.join(scripts, '*.{rb,js}'))
+    def scripts_glob         = Dir.glob(File.join(scripts, '*.{rb,js,cjs}'))
     # Assets a script reads at run time rather than requires: today the pinned
     # axe-core bundle the a11y lane injects instead of fetching from a CDN.
     # They install beside the scripts, keeping `__dir__`-relative lookups

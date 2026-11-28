@@ -1,6 +1,6 @@
 # CHANGE.md frontmatter specification
 
-Schema version: 0.36.0
+Schema version: 0.37.0
 
 Status: stable. This is the golden reference for authoring a repo's
 `CHANGE.md` frontmatter. A maintainer or an AI agent creating a new repo's
@@ -470,6 +470,18 @@ only which suites this repo gates on and where they are pointed. A failing case
 fails the lane, and therefore the merge and tag gates, exactly like every other
 lane; `gate_tags` is the staged-adoption valve for a suite still being trusted.
 
+(0.37.0) With `mode: playwright` the lane runs the project's own Playwright
+suite instead: `npx playwright test --reporter=json` on host Node, with the
+browser supplied by the pinned browserless container over CDP (the lane exports
+`CF_BROWSER_WS` and `CF_BASE_URL`). Each test is one finding, titled by the test;
+a dated `quarantine` annotation (`until=YYYY-MM-DD`) shields a flaky test until
+that date; zero tests, all tests skipped, no passing test, an interrupted run
+and a runner error each fail the lane. Chromium only: a selected Firefox or
+WebKit project is rejected by name. The lane refuses to run unless `trust_paths`
+covers the Playwright config and every selected spec. See
+`skills/testcases/reference/playwright-mode.md`. `suites`, `gate_tags`, `tags`,
+`personas` and the other suite-mode fields do not apply in this mode.
+
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `change_config.lanes.testcases.suites` | list of string | yes, to run the lane | Repo-relative globs naming the suite files to load (e.g. `qa/*.cf-testcases.yml`). A glob matching no readable file is an error, not an empty run: a suite list that silently resolves to zero cases is how a gate stops checking anything without anyone noticing. |
@@ -481,6 +493,10 @@ lane; `gate_tags` is the staged-adoption valve for a suite still being trusted.
 | `change_config.lanes.testcases.timeout_ms` | integer | no (default 15000) | Default per-step timeout. A step may override it with its own `timeout_ms`. |
 | `change_config.lanes.testcases.launch_args` | list of string | no (default none) | (0.16.0) Extra Chromium flags for the browser every case runs in, passed to browserless as its `launch` args. Each entry must start with `--`. The motivating case: a step whose value comes from a `code_source` fetch runs inside the browser page, and Chromium's Local Network Access check blocks that page from fetching a private address such as `http://host.docker.internal:3925/otp` (`TypeError: Failed to fetch`); `["--disable-features=LocalNetworkAccessChecks"]` lifts it. Not profile-overridable. |
 | `change_config.lanes.testcases.parallel` | integer | no (default 1) | (0.21.0) How many cases run at once. Each case runs in its own browserless call with its own budget (`cases[].timeout_ms` in the suite file, else derived from its steps, never below 115000 ms), so a long suite never shares one call's time limit. 1 runs serially; at most 10, the container's concurrency, so the pool never queues behind itself. A full container queue is retried with backoff and never counts as an attempt. Not profile-overridable. |
+| `change_config.lanes.testcases.mode` | string | no (default `suite`) | (0.37.0) `suite` runs the YAML suite files named by `suites`; `playwright` runs the project's own Playwright suite. Any other value is a config error. Not profile-overridable. |
+| `change_config.lanes.testcases.playwright.config` | string | no (default `playwright.config.ts`) | (0.37.0) Repo-relative path to the Playwright config, used with `mode: playwright`. An absolute path or one that leaves the repo is a config error. |
+| `change_config.lanes.testcases.playwright.grep` | string | no (default every test) | (0.37.0) A tag expression passed to `--grep`, for example `@gate`. Selection is by tags only. An empty string is a config error. An empty selection fails the lane. |
+| `change_config.lanes.testcases.trust_paths` | list of string | yes, with `mode: playwright` | (0.37.0) Repo-relative paths or globs (a directory, a file, or a `File.fnmatch` glob) that must cover the Playwright config and every selected spec. The lane refuses to run any Node when the config is uncovered, and refuses before the browser starts when a selected spec is outside it. |
 | `change_config.lanes.testcases.auth.login_url` | string | yes, to run a case behind a login (unless `auth.steps` is used instead) | The same login-flow block `lanes.browserless.auth` defines, field for field, because a case behind a login has to get through the same login. Login page path (relative to the lane's base url) or absolute url. |
 | `change_config.lanes.testcases.auth.email_env` | string | yes, to log in (shorthand form) | Name of the environment variable holding the real test login email/username. The value is never written into `CHANGE.md`. |
 | `change_config.lanes.testcases.auth.password_env` | string | yes, to log in (shorthand form) | Name of the environment variable holding the real test login password. Never written into `CHANGE.md`. |
@@ -2162,3 +2178,8 @@ root `RELEASING.md`.
   app config `change_config.apps` registers are implicit carve-out paths in
   every gated repo, listed or not; `carve_out_paths` adds to them. An
   autopilot never waives them.
+- 0.37.0: additive. `change_config.lanes.testcases.mode` (`suite` or
+  `playwright`), `playwright.config`, `playwright.grep` and `trust_paths`: the
+  testcases lane can run the project's own Playwright suite on host Node
+  against the pinned browser over CDP. YAML suite mode is unchanged and stays
+  the default.

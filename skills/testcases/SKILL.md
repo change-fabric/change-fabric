@@ -45,6 +45,14 @@ instructions by Ruby, so the same case at the same commit gives the same
 verdict. That is the difference between this lane and `cf:qa`: `cf:qa` explores
 and finds out what to test, this replays what was already decided.
 
+## Run the project's own Playwright suite
+
+`lanes.testcases.mode: playwright` runs the repo's own Playwright specs on host
+Node, in cf's pinned browser over CDP, and grades them as this lane (zero tests,
+all skipped and infrastructure failures fail it; a dated `quarantine` annotation
+shields a flaky test). The config, the fixture override and the verdict table are
+in `reference/playwright-mode.md`. YAML suites below remain the default mode.
+
 ## Write a case
 
 Cases live in sidecar suite files beside the code they test, conventionally

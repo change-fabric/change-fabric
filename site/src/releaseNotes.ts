@@ -28,6 +28,24 @@ export interface ReleaseNote {
 }
 
 export const RELEASE_NOTES: Record<string, ReleaseNote> = {
+  "0.37.0": {
+    version: "0.37.0",
+    date: "2026-11-28",
+    headline: "The testcases lane can run your own Playwright suite.",
+    highlights: [
+      {
+        title: "mode: playwright on the testcases lane",
+        body:
+          "Set lanes.testcases.mode to playwright and the lane runs the project's own Playwright specs on host Node, in cf's pinned browser over CDP. Each test is a finding, a dated quarantine annotation shields a flaky test until its date, and zero tests, all tests skipped or a runner error fail the lane.",
+      },
+      {
+        title: "trust_paths must cover the config and the specs",
+        body:
+          "The lane refuses to run project code unless trust_paths names the Playwright config and every selected spec. Chromium only: a selected Firefox or WebKit project is rejected by name.",
+      },
+    ],
+    upgrade: "No CHANGE.md edit needed. YAML suite mode stays the default; add mode: playwright, playwright.config, playwright.grep and trust_paths to opt in.",
+  },
   "0.36.0": {
     version: "0.36.0",
     date: "2026-11-25",
