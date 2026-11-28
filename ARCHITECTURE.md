@@ -182,6 +182,14 @@ grades it from a versioned result file, can walk a flag matrix through
 repo-declared adapter commands (`scripts/scheduled_lane/flag_matrix.rb`), and
 reports through issue, release-comment and chat sinks.
 
+### Exploratory engine
+
+`scripts/cf_explore.rb` drives charter-bound exploratory QA: one ephemeral
+browserless container per session, held by a detached daemon
+(`scripts/cf_explore_cdp.js`) over a Unix socket, with the bundle written by
+`scripts/cf_explore_handoff.rb`. It runs locally, never in CI, and never gates.
+Contract: `skills/qa/reference/engine-contract.md`.
+
 ## Release model
 
 Merging to `main` stages work. Nothing ships until a human pushes a tag. Three

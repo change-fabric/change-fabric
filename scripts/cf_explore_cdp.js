@@ -1,0 +1,564 @@
+#!/usr/bin/env node
+// The exploratory engine's session daemon. `cf_explore.rb start` launches one
+// per session, detached. It alone owns the CDP connection to the session's
+// browserless container and its one persistent page, so the page, the refs and
+// the network guard survive across the many short CLI turns that drive it.
+// No Chrome extension and no npm dependency: it speaks raw CDP over the
+// WebSocket and fetch that ship with Node. The protocol, charter safety and
+// finalization order are in skills/qa/reference/engine-contract.md.
+//
+// Wire: newline-delimited JSON over <session dir>/daemon.sock.
+//   request  { id, op, args, generation }
+//   response { id, ok, result } | { id, ok: false, error: { code, message } }
+import net from 'node:net'
+import fs from 'node:fs'
+import path from 'node:path'
+import { spawn } from 'node:child_process'
+
+const argv = process.argv.slice(2)
+const flag = (name) => { const i = argv.indexOf(name); return i >= 0 ? argv[i + 1] : undefined }
+const DIR = flag('--session-dir')
+const HANDOFF = flag('--handoff')
+const RUBY = flag('--ruby') || 'ruby'
+const WS_URL = process.env.CF_EXPLORE_WS
+delete process.env.CF_EXPLORE_WS
+if (!DIR || !WS_URL) {
+  console.error('usage: CF_EXPLORE_WS=<ws> cf_explore_cdp.js --session-dir <dir> [--handoff <rb>] [--ruby <ruby>]')
+  process.exit(2)
+}
+
+const sessionFile = path.join(DIR, 'session.json')
+const stepsFile = path.join(DIR, 'steps.jsonl')
+// Unix socket paths are capped near 100 bytes and a session dir can be deeper,
+// so the daemon binds a relative name from inside its own dir.
+const sockName = 'daemon.sock'
+const sockPath = path.join(DIR, sockName)
+const shotsDir = path.join(DIR, 'screenshots')
+const charter = JSON.parse(fs.readFileSync(path.join(DIR, 'charter.json'), 'utf8'))
+
+const IDLE_MS = Number(process.env.CF_EXPLORE_IDLE_MS) || 15 * 60 * 1000
+const WATCHDOG_MS = Number(process.env.CF_EXPLORE_WATCHDOG_MS) || (charter.timebox_min + 5) * 60 * 1000
+const NAV_WAIT_MS = 15000
+const TEXT_LIMIT = 512
+const NODE_LIMIT = 200
+const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS'])
+const LOCAL_ALIASES = new Set(['localhost', '127.0.0.1', '[::1]'])
+const SECRET_PARAMS = new Set(['token', 'code', 'key', 'secret', 'session', 'sig', ...(charter.redact_params || [])])
+const RISKY_LABEL = /\b(delete|remove|pay|purchase|buy|send|invite|publish)\b/i
+const INTERACTIVE = new Set(['button', 'link', 'textbox', 'searchbox', 'checkbox', 'radio', 'combobox',
+  'menuitem', 'menuitemcheckbox', 'menuitemradio', 'tab', 'switch', 'slider', 'spinbutton', 'option',
+  'treeitem', 'listbox'])
+const KEYS = {
+  Enter: [13, '\r'], Tab: [9], Escape: [27], Backspace: [8], Delete: [46], ArrowUp: [38], ArrowDown: [40],
+  ArrowLeft: [37], ArrowRight: [39], Home: [36], End: [35], PageUp: [33], PageDown: [34], Space: [32, ' '],
+}
+const MODIFIERS = { Alt: 1, Control: 2, Ctrl: 2, Meta: 4, Shift: 8 }
+const THROTTLE = {
+  slow3g: { offline: false, latency: 2000, downloadThroughput: 50 * 1024, uploadThroughput: 50 * 1024 },
+  fast3g: { offline: false, latency: 562, downloadThroughput: 180 * 1024, uploadThroughput: 84 * 1024 },
+  offline: { offline: true, latency: 0, downloadThroughput: 0, uploadThroughput: 0 },
+  none: { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 },
+}
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+const clip = (text) => String(text ?? '').slice(0, TEXT_LIMIT)
+const now = () => new Date().toISOString()
+
+function readSession() { return JSON.parse(fs.readFileSync(sessionFile, 'utf8')) }
+function patchSession(patch) {
+  const next = { ...readSession(), ...patch }
+  const tmp = `${sessionFile}.tmp`
+  fs.writeFileSync(tmp, JSON.stringify(next, null, 2), { mode: 0o600 })
+  fs.renameSync(tmp, sessionFile)
+  return next
+}
+
+// Hosts a container cannot reach as written map to the host alias, for goto
+// targets and for the allowed-origin list alike.
+function containerize(raw) {
+  try {
+    const url = new URL(raw)
+    if (LOCAL_ALIASES.has(url.hostname)) url.hostname = 'host.docker.internal'
+    return url.toString()
+  } catch { return raw }
+}
+const originOf = (raw) => { try { return new URL(raw).origin } catch { return null } }
+const allowedOrigins = new Set(charter.allowed_origins.map((o) => originOf(containerize(o))))
+const writesOpen = charter.allow_writes === true
+const isLocal = charter.environment === 'local'
+
+function redactUrl(raw) {
+  try {
+    const url = new URL(raw)
+    for (const key of [...url.searchParams.keys()]) {
+      if (SECRET_PARAMS.has(key.toLowerCase())) url.searchParams.set(key, 'redacted')
+    }
+    return url.toString()
+  } catch { return clip(raw) }
+}
+
+function globToRegExp(glob) {
+  const body = glob.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.')
+  return new RegExp(`^${body}$`)
+}
+const offLimitsUrls = (charter.off_limits || []).filter((e) => e.startsWith('url:')).map((e) => globToRegExp(containerize(e.slice(4).trim())))
+const offLimitsSelectors = (charter.off_limits || []).filter((e) => e.startsWith('selector:')).map((e) => e.slice(9).trim())
+const offLimitsText = (charter.off_limits || []).filter((e) => !/^(url|selector):/.test(e))
+const matchesOffLimits = (raw) => offLimitsUrls.some((re) => re.test(raw))
+
+// Why a request must not leave the browser, or null to let it through.
+function verdict(raw, method) {
+  if (/^(data|blob|about):/i.test(raw)) return null
+  const origin = originOf(raw)
+  if (!origin || !allowedOrigins.has(origin)) return 'origin_not_allowed'
+  if (matchesOffLimits(raw)) return 'off_limits'
+  if (!isLocal && !writesOpen && !SAFE_METHODS.has(method.toUpperCase())) return 'write_blocked'
+  return null
+}
+
+// ---- CDP over a WebSocket -------------------------------------------------
+
+class Cdp {
+  constructor(url) { this.url = url; this.nextId = 1; this.pending = new Map(); this.handlers = []; this.closed = false }
+  open() {
+    return new Promise((resolve, reject) => {
+      this.ws = new WebSocket(this.url)
+      this.ws.onopen = () => resolve()
+      this.ws.onerror = (event) => reject(new Error(`cdp connect failed: ${event.message || 'error'}`))
+      this.ws.onmessage = (event) => this.dispatch(JSON.parse(event.data))
+      this.ws.onclose = () => {
+        this.closed = true
+        for (const { reject: fail } of this.pending.values()) fail(new Error('cdp closed'))
+        this.pending.clear()
+        this.onclose?.()
+      }
+    })
+  }
+  dispatch(msg) {
+    if (msg.id) {
+      const waiter = this.pending.get(msg.id)
+      if (!waiter) return
+      this.pending.delete(msg.id)
+      msg.error ? waiter.reject(new Error(`${waiter.method}: ${msg.error.message}`)) : waiter.resolve(msg.result)
+    } else if (msg.method) {
+      for (const handler of this.handlers) handler(msg.method, msg.params || {}, msg.sessionId)
+    }
+  }
+  send(method, params = {}, sessionId) {
+    if (this.closed) return Promise.reject(new Error('cdp closed'))
+    const id = this.nextId++
+    return new Promise((resolve, reject) => {
+      this.pending.set(id, { resolve, reject, method })
+      this.ws.send(JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) }))
+    })
+  }
+  on(handler) { this.handlers.push(handler) }
+  close() { try { this.ws.close() } catch { /* already gone */ } }
+}
+
+const cdp = new Cdp(WS_URL)
+let sid = null
+const page = (method, params) => cdp.send(method, params, sid)
+
+// ---- session state --------------------------------------------------------
+
+const startedAt = Date.now()
+let generation = 0
+let refs = new Map() // index -> { backend, role, name }
+let stepN = 0
+let acts = 0
+let shotN = 0
+let lastRequestAt = Date.now()
+let consoleErrors = []
+let failedRequests = []
+const seenBlocks = new Set()
+let throttleProfile = 'none'
+let finalizing = null
+
+function appendStep(row) {
+  stepN += 1
+  const full = { n: stepN, ts: now(), ...row }
+  fs.appendFileSync(stepsFile, `${JSON.stringify(full)}\n`, { mode: 0o600 })
+  return full
+}
+
+function recordBlock(reason, method, raw) {
+  const url = redactUrl(raw)
+  const key = `${reason} ${method} ${url}`
+  if (seenBlocks.has(key) || seenBlocks.size >= 200) return
+  seenBlocks.add(key)
+  appendStep({ op: 'blocked', reason, method, url })
+}
+
+function wireEvents() {
+  cdp.on((method, params) => {
+    if (method === 'Fetch.requestPaused') return onPaused(params)
+    if (method === 'Runtime.exceptionThrown') {
+      consoleErrors.push({ kind: 'exception', text: clip(params.exceptionDetails?.exception?.description || params.exceptionDetails?.text) })
+    } else if (method === 'Runtime.consoleAPICalled' && params.type === 'error') {
+      consoleErrors.push({ kind: 'console', text: clip((params.args || []).map((a) => a.value ?? a.description ?? '').join(' ')) })
+    } else if (method === 'Log.entryAdded' && params.entry?.level === 'error') {
+      consoleErrors.push({ kind: 'log', text: clip(params.entry.text) })
+    } else if (method === 'Network.loadingFailed' && params.errorText && !params.blockedReason && params.errorText !== 'net::ERR_BLOCKED_BY_CLIENT') {
+      failedRequests.push({ error: params.errorText, request_id: params.requestId })
+    } else if (method === 'Network.responseReceived' && params.response?.status >= 400) {
+      failedRequests.push({ url: redactUrl(params.response.url), status: params.response.status })
+    } else if (method === 'Page.frameNavigated' && !params.frame?.parentId) {
+      generation += 1
+      refs = new Map()
+    } else if (method === 'Page.javascriptDialogOpening') {
+      appendStep({ op: 'dialog', dialog: params.type, text: clip(params.message) })
+      page('Page.handleJavaScriptDialog', { accept: params.type === 'alert' }).catch(() => {})
+    }
+  })
+}
+
+async function onPaused(params) {
+  const { requestId, request } = params
+  const reason = verdict(request.url, request.method)
+  try {
+    if (reason) {
+      recordBlock(reason, request.method, request.url)
+      await page('Fetch.failRequest', { requestId, errorReason: 'BlockedByClient' })
+    } else {
+      await page('Fetch.continueRequest', { requestId })
+    }
+  } catch { /* the request died while paused */ }
+}
+
+function waitEvent(name, ms) {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => resolve(false), ms)
+    cdp.on((method) => { if (method === name) { clearTimeout(timer); resolve(true) } })
+  })
+}
+
+async function evalPage(expression) {
+  const res = await page('Runtime.evaluate', { expression, returnByValue: true })
+  return res.result?.value
+}
+
+class OpError extends Error {
+  constructor(code, message, extra = {}) { super(message); this.code = code; this.extra = extra }
+}
+
+// ---- observe --------------------------------------------------------------
+
+function prop(node, name) {
+  const found = (node.properties || []).find((p) => p.name === name)
+  return found ? found.value?.value : undefined
+}
+
+async function observe() {
+  generation += 1
+  refs = new Map()
+  const url = await evalPage('location.href')
+  const title = await evalPage('document.title')
+  if (matchesOffLimits(url)) {
+    appendStep({ op: 'observe', generation, url: redactUrl(url), off_limits: true })
+    return { generation, url: redactUrl(url), title: '', off_limits: true, nodes: [], console_errors: [], failed_requests: [], screenshot: null }
+  }
+  const { nodes } = await page('Accessibility.getFullAXTree')
+  const out = []
+  for (const node of nodes) {
+    if (node.ignored || !node.backendDOMNodeId || out.length >= NODE_LIMIT) continue
+    const role = node.role?.value
+    const isHeading = role === 'heading'
+    if (!INTERACTIVE.has(role) && !isHeading) continue
+    const entry = { role, name: clip(String(node.name?.value || '').trim()) }
+    if (isHeading) entry.level = prop(node, 'level')
+    else {
+      const ref = `${generation}.${refs.size + 1}`
+      refs.set(refs.size + 1, { backend: node.backendDOMNodeId, role, name: entry.name })
+      entry.ref = ref
+      if (node.value?.value !== undefined && node.value.value !== '') entry.value = clip(node.value.value)
+      for (const key of ['disabled', 'checked', 'expanded', 'focused', 'required', 'invalid']) {
+        const value = prop(node, key)
+        if (value !== undefined && value !== false && value !== 'false') entry[key] = value
+      }
+    }
+    out.push(entry)
+  }
+  const shot = await screenshot('observe')
+  const consoleOut = consoleErrors
+  const failedOut = failedRequests
+  consoleErrors = []
+  failedRequests = []
+  appendStep({ op: 'observe', generation, url: redactUrl(url), title: clip(title), screenshot: shot, nodes: out.length,
+    console_errors: consoleOut.length, failed_requests: failedOut.length })
+  return { generation, url: redactUrl(url), title: clip(title), nodes: out, console_errors: consoleOut,
+    failed_requests: failedOut, screenshot: shot, guidance: offLimitsText, throttle: throttleProfile }
+}
+
+async function screenshot(label) {
+  const { data } = await page('Page.captureScreenshot', { format: 'png' })
+  shotN += 1
+  const rel = path.join('screenshots', `${String(shotN).padStart(3, '0')}-${label}.png`)
+  fs.writeFileSync(path.join(DIR, rel), Buffer.from(data, 'base64'), { mode: 0o600 })
+  return rel
+}
+
+// ---- act ------------------------------------------------------------------
+
+function resolveRef(ref, reqGeneration) {
+  const match = /^(\d+)\.(\d+)$/.exec(String(ref || ''))
+  if (!match) throw new OpError('bad_ref', `ref must look like <generation>.<n>, got "${ref}"`)
+  const gen = reqGeneration ?? Number(match[1])
+  if (Number(match[1]) !== generation || gen !== generation) {
+    throw new OpError('stale_ref', `ref ${ref} is from an older observe; observe again`, { current_generation: generation })
+  }
+  const entry = refs.get(Number(match[2]))
+  if (!entry) throw new OpError('stale_ref', `ref ${ref} is not in this snapshot`, { current_generation: generation })
+  return entry
+}
+
+async function nodeObject(entry) {
+  try {
+    const { object } = await page('DOM.resolveNode', { backendNodeId: entry.backend })
+    return object.objectId
+  } catch { throw new OpError('stale_ref', `ref for "${entry.name}" no longer exists; observe again`, { current_generation: generation }) }
+}
+
+async function call(objectId, fn, args = []) {
+  const res = await page('Runtime.callFunctionOn', { objectId, functionDeclaration: fn, arguments: args.map((value) => ({ value })), returnByValue: true })
+  return res.result?.value
+}
+
+async function guardElement(entry, objectId, approved) {
+  for (const selector of offLimitsSelectors) {
+    const hit = await call(objectId, 'function(sel){ return this.matches(sel) || !!this.closest(sel) }', [selector])
+    if (hit) throw new OpError('off_limits', `"${entry.name}" is inside an off-limits selector (${selector})`)
+  }
+  if ((isLocal || writesOpen) && RISKY_LABEL.test(entry.name) && !approved) {
+    throw new OpError('needs_approval', `"${entry.name}" looks like a destructive or outward-facing action; ask the human, then repeat with --approved`, { name: entry.name })
+  }
+}
+
+async function center(entry) {
+  await page('DOM.scrollIntoViewIfNeeded', { backendNodeId: entry.backend }).catch(() => {})
+  const { model } = await page('DOM.getBoxModel', { backendNodeId: entry.backend })
+  const q = model.content
+  return { x: (q[0] + q[2] + q[4] + q[6]) / 4, y: (q[1] + q[3] + q[5] + q[7]) / 4 }
+}
+
+async function key(spec) {
+  const parts = String(spec).split('+')
+  const name = parts.pop()
+  const modifiers = parts.reduce((bits, part) => bits | (MODIFIERS[part] || 0), 0)
+  const known = KEYS[name]
+  const code = known ? known[0] : (name.length === 1 ? name.toUpperCase().charCodeAt(0) : 0)
+  const text = known ? known[1] : (name.length === 1 && !(modifiers & 6) ? name : undefined)
+  const base = { key: name === 'Space' ? ' ' : name, windowsVirtualKeyCode: code, nativeVirtualKeyCode: code, modifiers }
+  await page('Input.dispatchKeyEvent', { type: text ? 'keyDown' : 'rawKeyDown', ...base, ...(text ? { text } : {}) })
+  await page('Input.dispatchKeyEvent', { type: 'keyUp', ...base })
+}
+
+async function navigate(raw, how) {
+  const loaded = waitEvent('Page.loadEventFired', NAV_WAIT_MS)
+  if (how === 'goto') {
+    const target = containerize(raw)
+    const reason = verdict(target, 'GET')
+    if (reason) { recordBlock(reason, 'GET', target); throw new OpError(reason, `navigation to ${redactUrl(target)} is blocked (${reason})`) }
+    const res = await page('Page.navigate', { url: target })
+    if (res.errorText) throw new OpError('navigation_failed', res.errorText)
+  } else if (how === 'reload') {
+    await page('Page.reload')
+  } else {
+    const { currentIndex, entries } = await page('Page.getNavigationHistory')
+    const entry = entries[currentIndex + (how === 'back' ? -1 : 1)]
+    if (!entry) throw new OpError('no_history', `nothing to go ${how} to`)
+    await page('Page.navigateToHistoryEntry', { entryId: entry.id })
+  }
+  await loaded
+  generation += 1
+  refs = new Map()
+}
+
+async function act(args, reqGeneration) {
+  const elapsedMin = (Date.now() - startedAt) / 60000
+  if (acts >= charter.step_budget) throw new OpError('budget_exhausted', `step budget of ${charter.step_budget} is spent`)
+  if (elapsedMin >= charter.timebox_min) throw new OpError('timebox_exceeded', `timebox of ${charter.timebox_min} minutes is spent`)
+  const op = args.do
+  const value = args.value
+  let entry = null
+  if (args.ref) {
+    entry = resolveRef(args.ref, reqGeneration)
+    const objectId = await nodeObject(entry)
+    await guardElement(entry, objectId, args.approved === true)
+    entry.objectId = objectId
+  } else if (op === 'click' || op === 'fill') {
+    throw new OpError('bad_args', `${op} needs --ref`)
+  }
+  const detail = {}
+  if (op === 'click') {
+    try {
+      const { x, y } = await center(entry)
+      await page('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y })
+      await page('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 1 })
+      await page('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', clickCount: 1 })
+    } catch { await call(entry.objectId, 'function(){ this.click() }') }
+    await sleep(400)
+  } else if (op === 'fill') {
+    if (value === undefined) throw new OpError('bad_args', 'fill needs --value')
+    await page('DOM.focus', { backendNodeId: entry.backend })
+    await call(entry.objectId, `function(){ this.focus(); if (this.select) this.select(); else { const r = document.createRange(); r.selectNodeContents(this); const s = getSelection(); s.removeAllRanges(); s.addRange(r) } }`)
+    if (String(value) === '') {
+      await call(entry.objectId, `function(){ if ('value' in this) { this.value = ''; this.dispatchEvent(new Event('input', { bubbles: true })) } else { this.textContent = '' } }`)
+    } else {
+      await page('Input.insertText', { text: String(value) })
+    }
+  } else if (op === 'press') {
+    if (value === undefined) throw new OpError('bad_args', 'press needs --value (a key such as Enter or Shift+Tab)')
+    if (entry) await page('DOM.focus', { backendNodeId: entry.backend })
+    await key(value)
+    await sleep(250)
+  } else if (op === 'goto' || op === 'back' || op === 'reload') {
+    if (op === 'goto' && !value) throw new OpError('bad_args', 'goto needs --value <url>')
+    await navigate(value, op)
+  } else if (op === 'throttle') {
+    const profile = THROTTLE[value]
+    if (!profile) throw new OpError('bad_args', `throttle value must be one of ${Object.keys(THROTTLE).join(', ')}`)
+    await page('Network.emulateNetworkConditions', profile)
+    throttleProfile = value
+  } else {
+    throw new OpError('bad_op', `unknown act "${op}"; use click, fill, press, goto, back, reload or throttle`)
+  }
+  acts += 1
+  const url = await evalPage('location.href')
+  const row = appendStep({ op, ref: args.ref, target: entry ? { role: entry.role, name: entry.name } : undefined,
+    value: op === 'fill' ? (/(pass|secret|token|card|ssn)/i.test(entry.name) ? '[redacted]' : String(value)) : value,
+    url: redactUrl(url), generation, ...detail })
+  return { n: row.n, acts, remaining: charter.step_budget - acts, url: redactUrl(url), generation }
+}
+
+// ---- finalization ---------------------------------------------------------
+
+function run(cmd, cmdArgs, ms) {
+  return new Promise((resolve) => {
+    const child = spawn(cmd, cmdArgs, { stdio: 'ignore' })
+    const timer = setTimeout(() => { child.kill('SIGKILL'); resolve(false) }, ms)
+    child.on('exit', (code) => { clearTimeout(timer); resolve(code === 0) })
+    child.on('error', () => { clearTimeout(timer); resolve(false) })
+  })
+}
+
+// Idempotent: one promise per daemon, every stage recorded in session.json so
+// a reader can see how far it got. Order: stop accepting actions, flush, persist
+// the terminal status, build the bundle, tear the container down.
+function finalize(reason, finalState = 'closed') {
+  if (finalizing) return finalizing
+  finalizing = (async () => {
+    const hard = setTimeout(() => process.exit(1), 150000)
+    hard.unref()
+    const done = []
+    const mark = (stage) => { done.push(stage); patchSession({ finalize: { reason, stages: done } }) }
+    patchSession({ state: 'finalizing', finalize: { reason, stages: done } })
+    mark('stop_accepting')
+    mark('flush')
+    const findingsFile = path.join(DIR, 'findings.jsonl')
+    const findings = fs.existsSync(findingsFile) ? fs.readFileSync(findingsFile, 'utf8').split('\n').filter(Boolean).length : 0
+    patchSession({ terminal: { reason, state: finalState, finished_at: now(), acts, steps: stepN, findings } })
+    mark('terminal_status')
+    const built = HANDOFF ? await run(RUBY, [HANDOFF, 'build', DIR], 120000) : false
+    mark(built ? 'bundle' : 'bundle_failed')
+    cdp.onclose = null
+    cdp.close()
+    const session = readSession()
+    if (session.container) await run('docker', ['rm', '-f', session.container], 60000)
+    mark('teardown')
+    patchSession({ state: finalState, closed_at: now() })
+    try { fs.unlinkSync(sockPath) } catch { /* already gone */ }
+    process.exit(0)
+  })()
+  return finalizing
+}
+
+// ---- IPC ------------------------------------------------------------------
+
+let queue = Promise.resolve()
+const serialize = (fn) => { const run = queue.then(fn, fn); queue = run.catch(() => {}); return run }
+
+async function handle(req) {
+  lastRequestAt = Date.now()
+  const { op, args = {}, generation: reqGeneration } = req
+  if (op === 'ping') {
+    return { pid: process.pid, state: finalizing ? 'finalizing' : 'ready', generation, acts, steps: stepN,
+      step_budget: charter.step_budget, elapsed_s: Math.round((Date.now() - startedAt) / 1000) }
+  }
+  if (op === 'shutdown') {
+    finalize(args.reason || 'stop')
+    return { closing: true }
+  }
+  if (finalizing) throw new OpError('session_closing', 'the session is finalizing; no more actions')
+  if (op === 'observe') return serialize(() => observe())
+  if (op === 'act') return serialize(() => act(args, reqGeneration))
+  throw new OpError('bad_op', `unknown op "${op}"`)
+}
+
+function serve() {
+  process.chdir(DIR)
+  try { fs.unlinkSync(sockName) } catch { /* none */ }
+  const server = net.createServer((conn) => {
+    let buffer = ''
+    conn.on('data', (chunk) => {
+      buffer += chunk
+      let at
+      while ((at = buffer.indexOf('\n')) >= 0) {
+        const line = buffer.slice(0, at)
+        buffer = buffer.slice(at + 1)
+        if (line.trim()) dispatch(conn, line)
+      }
+    })
+    conn.on('error', () => {})
+  })
+  server.listen(sockName, () => fs.chmodSync(sockName, 0o600))
+  return server
+}
+
+async function dispatch(conn, line) {
+  let req
+  try { req = JSON.parse(line) } catch { return conn.write(`${JSON.stringify({ id: null, ok: false, error: { code: 'bad_json', message: 'request is not JSON' } })}\n`) }
+  let reply
+  try {
+    reply = { id: req.id, ok: true, result: await handle(req) }
+  } catch (err) {
+    const code = err instanceof OpError ? err.code : 'internal'
+    reply = { id: req.id, ok: false, error: { code, message: String(err.message || err), ...(err.extra || {}) } }
+  }
+  conn.write(`${JSON.stringify(reply)}\n`)
+}
+
+// ---- boot -----------------------------------------------------------------
+
+async function boot() {
+  fs.mkdirSync(shotsDir, { recursive: true, mode: 0o700 })
+  fs.writeFileSync(stepsFile, '', { flag: 'a', mode: 0o600 })
+  await cdp.open()
+  cdp.onclose = () => { if (!finalizing) finalize('browser_lost', 'failed') }
+  wireEvents()
+  const { targetId } = await cdp.send('Target.createTarget', { url: 'about:blank' })
+  const attached = await cdp.send('Target.attachToTarget', { targetId, flatten: true })
+  sid = attached.sessionId
+  for (const domain of ['Page', 'Runtime', 'Network', 'Log', 'DOM', 'Accessibility']) await page(`${domain}.enable`)
+  await page('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false })
+  await page('Fetch.enable', { patterns: [{ urlPattern: '*' }] })
+  serve()
+  patchSession({ state: 'ready', pid: process.pid, socket: sockPath, ready_at: now() })
+  setTimeout(() => finalize('watchdog'), WATCHDOG_MS).unref()
+  setInterval(() => { if (Date.now() - lastRequestAt >= IDLE_MS) finalize('idle') }, Math.min(5000, Math.max(100, IDLE_MS / 4))).unref()
+  if (charter.start_url) {
+    try {
+      await navigate(charter.start_url, 'goto')
+      appendStep({ op: 'goto', value: charter.start_url, url: redactUrl(containerize(charter.start_url)), start: true })
+    } catch (err) { appendStep({ op: 'goto', ok: false, error: clip(err.message), url: charter.start_url }) }
+  }
+}
+
+for (const signal of ['SIGTERM', 'SIGINT']) process.on(signal, () => { finalize(signal.toLowerCase()) })
+process.on('unhandledRejection', (err) => { console.error('unhandled', err) })
+
+boot().catch((err) => {
+  console.error('boot failed', err)
+  try { patchSession({ state: 'failed', error: clip(err.message) }) } catch { /* session dir gone */ }
+  process.exit(1)
+})
