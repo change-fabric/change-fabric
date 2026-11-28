@@ -327,7 +327,7 @@ module RoastAudio
       duration = gate.dig('measurements', 'output', 'duration_s') || gate.dig('measurements', 'source', 'duration_s')
       if c[:rec][:words].nil?
         cur = c[:clip]['current']
-        free = RoastAudioWords.provenance(cur['alignment'], audio_sha256: cur['audio_sha256'])[:status] == 'verified' ||
+        free = RoastAudioWords.provenance(cur['alignment'], audio_sha256: RoastAudioBatch.sha(cur['audio']))[:status] == 'verified' ||
                File.file?(RoastAudioWords.cache_path(RoastAudioBatch.clip_dir(dir, id), gate['output']['audio_sha256'], RoastAudioWords::TRANSCRIBE_MODEL))
         return free ? 0.0 : RoastAudioWords.transcribe_bound(duration)[:usd]
       end
@@ -518,7 +518,7 @@ module RoastAudio
       dir = opts[:out_dir]
       id = clip['source_id']
       cur = clip['current']
-      alignment = RoastAudioWords.provenance(cur['alignment'], audio_sha256: cur['audio_sha256'])
+      alignment = RoastAudioWords.provenance(cur['alignment'], audio_sha256: RoastAudioBatch.sha(cur['audio']))
       response = opts[:word_response] || File.join(RoastAudioBatch.clip_dir(dir, id), 'words.response.json')
       pron = Array((opts[:entries][File.basename(clip['source_audio'])] || {})['pronunciations']).to_h { |p| [ p['text'], p['say'] ] }
       record = RoastAudioWords.check(gate: gate, alignment: alignment, clip_dir: RoastAudioBatch.clip_dir(dir, id), id: id, ledger: ledger,
@@ -563,7 +563,7 @@ module RoastAudio
 
     # Verified alignment word spans for the noise regions, else nil.
     def words(current)
-      bound = RoastAudioWords.provenance(current['alignment'], audio_sha256: current['audio_sha256'])
+      bound = RoastAudioWords.provenance(current['alignment'], audio_sha256: RoastAudioBatch.sha(current['audio']))
       bound[:status] == 'verified' ? RoastAudioWords.spans(bound[:alignment]) : nil
     end
 
