@@ -164,4 +164,14 @@ class RoastAudioTest < Minitest::Test
     assert_match(/judge \$0\.04\d\d/, out)
     assert_empty http.requests
   end
+
+  def test_project_flag_is_accepted_and_a_bad_one_is_refused
+    code, = run_cli("--estimate-only", "--project", @tmp)
+    assert_equal 0, code
+    code, out, = run_cli("--estimate-only", "--project", File.join(@tmp, "missing"))
+    assert_equal 2, code
+    assert_match(/not a directory/, out)
+  ensure
+    RoastAudioLedger.key_cwd = nil
+  end
 end

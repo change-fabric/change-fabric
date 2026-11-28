@@ -556,7 +556,7 @@ module RoastAudioBatch
   # cached, and ElevenLabs bills characters of speech, not dictionaries).
   def tts(retake, transport, sleeper, cache_root)
     begin
-      key = WalkthroughEnv.elevenlabs_key!(cwd: KeyProject.resolve_lazily)
+      key = WalkthroughEnv.elevenlabs_key!(cwd: RoastAudioLedger.key_cwd)
       locator = ElevenLabs.dictionary_locator(retake['pronunciations'], cache_root: cache_root, transport: transport, sleeper: sleeper) if retake['pronunciations']
       req = ElevenLabs.tts_request(text: retake['text'], voice_id: retake['voice_id'], model: retake['model'], output_format: retake['output_format'],
                                    settings: retake['settings'], locator: locator)

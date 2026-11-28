@@ -4,6 +4,7 @@ require 'fileutils'
 require 'json'
 require 'securerandom'
 require_relative 'elevenlabs'
+require_relative 'key_project'
 
 # The one spend contract for cf:roast --audio. Every paid call (judge,
 # transcription, calibration probe, re-voice) reserves an upper bound in
@@ -15,6 +16,15 @@ require_relative 'elevenlabs'
 # until a human recalibrates and clears `halted`. An unreadable spend.json
 # reads as the cap reached.
 class RoastAudioLedger
+  # The project that paid keys resolve against. RoastAudio::Cli.run sets it
+  # from --project; unset, it is the cwd (a scratchpad falls back to the cwd
+  # so the first paid call fails with the --project fix).
+  class << self
+    attr_writer :key_cwd
+
+    def key_cwd = @key_cwd || KeyProject.resolve_lazily
+  end
+
   # USD per 1M tokens, standard tier, https://developers.openai.com/api/docs/pricing (checked 2026-11-18).
   AUDIO_PRICES = {
     'gpt-audio-1.5' => { audio_in: 32.0, text_in: 2.5, text_out: 10.0 },

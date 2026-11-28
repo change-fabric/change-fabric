@@ -49,6 +49,11 @@ class RoastAudioWordsTest < Minitest::Test
                           ledger: @ledger, response_file: response, brief: brief, http: http)
   end
 
+  def test_non_latin_words_survive_normalization
+    refute_empty RoastAudioWords.tokens("\u041f\u0440\u0438\u0432\u0435\u0442 \u043c\u0438\u0440")
+    refute_equal RoastAudioWords.tokens("\u041f\u0440\u0438\u0432\u0435\u0442 \u043c\u0438\u0440"), RoastAudioWords.tokens("\u0421\u043e\u0432\u0441\u0435\u043c \u0434\u0440\u0443\u0433\u043e\u0439")
+  end
+
   def test_bound_alignment_matching_the_captions_has_no_ops_and_verified_timing
     w = check(alignment_path: sidecar(exact_spans))
     assert_equal "alignment", w["source"]

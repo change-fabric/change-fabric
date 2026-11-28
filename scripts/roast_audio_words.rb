@@ -88,7 +88,7 @@ module RoastAudioWords
   def tokens(text)
     text.to_s.downcase.tr("\u2018\u2019\u201C\u201D", %q(''"")).gsub(/[\u2010-\u2015-]/, ' ')
         .gsub(/(\d),(\d{3})/, '\1\2').gsub(/\d+/) { |d| " #{number_words(d.to_i)} " }
-        .gsub(/[^a-z0-9' ]/, ' ').split.map { |t| t.gsub(/\A'+|'+\z/, '') }.reject(&:empty?)
+        .gsub(/[^\p{L}\p{N}' ]/, ' ').split.map { |t| t.gsub(/\A'+|'+\z/, '') }.reject(&:empty?)
   end
 
   # Expected words from cues: [{ word:, cue: }].
@@ -263,7 +263,7 @@ module RoastAudioWords
   def post_transcription(audio, model, http)
     uri = URI(TRANSCRIBE_URL)
     begin
-      key = WalkthroughEnv.openai_key!(cwd: KeyProject.resolve_lazily)
+      key = WalkthroughEnv.openai_key!(cwd: RoastAudioLedger.key_cwd)
       req = Net::HTTP::Post.new(uri)
       req['Authorization'] = "Bearer #{key}"
       req.set_form([ [ 'model', model ], [ 'response_format', 'json' ], [ 'file', File.open(audio, 'rb'), { filename: File.basename(audio) } ] ], 'multipart/form-data')

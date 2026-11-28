@@ -196,7 +196,7 @@ module RoastAudio
   end
 
   private_class_method :first_object, :issue_problem
-  USAGE = 'usage: roast.rb decide --audio-batch DIR [--target N] [--max-attempts N] | roast.rb --audio-regen DIR --approve CLIP_ID... [--allow-sensitive] | ' \
+  USAGE = 'usage: [--project DIR] on any audio form; roast.rb decide --audio-batch DIR [--target N] [--max-attempts N] | roast.rb --audio-regen DIR --approve CLIP_ID... [--allow-sensitive] | ' \
           'roast.rb --audio CLIP.mp3 [--audio CLIP2.mp3]... --brief FILE [--vtt FILE]... [--alignment FILE]... ' \
           '[--manifest FILE|DIR [--text-path PATH] [--order-key KEY] [--pause-key KEY] [--voice-path PATH] [--model-path PATH] [--settings-path PATH]] [--word-response FILE] [--out-dir DIR] [--stop-after gate|words|judge] [--model NAME] [--max-usd N] ' \
           '[--run-max-usd N] [--max-attempts N] [--cache DIR] [--estimate-only] [--no-fix] [--allow-sensitive] [--new-batch] ' \
@@ -215,11 +215,15 @@ module RoastAudio
 
     def run(argv, out: $stdout, docker: RoastAudioGate::DEFAULT_DOCKER, http: nil, transport: ElevenLabs::DEFAULT_TRANSPORT)
       args = argv.dup
+      RoastAudioLedger.key_cwd = KeyProject.resolve_lazily(argv_project: take_project!(args))
       return decide(parse_decide(args.drop(1)), out) if args.first == 'decide'
       return regen(parse_regen(args), out, transport) if args.include?('--audio-regen')
 
       opts = parse(args)
       process(opts, out, docker, http)
+    rescue KeyProject::Invalid => e
+      out.puts(e.message)
+      2
     rescue RoastAudioBatch::UsageError, RoastAudioGate::UsageError, Roast::UsageError, OptionParser::ParseError => e
       out.puts("error: #{e.message}", USAGE)
       2
@@ -231,6 +235,16 @@ module RoastAudio
            RoastAudioWords::WordsError, Roast::RequestError, WalkthroughEnv::MissingKeyError, JSON::ParserError, SystemCallError => e
       out.puts("error: #{e.message}")
       1
+    end
+
+    # Pulls `--project DIR` out of args so every audio entry point accepts it.
+    def take_project!(args)
+      i = args.index('--project')
+      return nil unless i
+
+      raise OptionParser::MissingArgument, '--project' unless args[i + 1]
+
+      args.slice!(i, 2).last
     end
 
     def parse(args)
@@ -425,7 +439,7 @@ module RoastAudio
       request = RoastAudio.build_request(audio: gate['output']['audio'], brief: File.read(opts[:brief]).strip, cues: cues, words: words, history: [], model: opts[:model])
       duration = gate.dig('measurements', 'output', 'duration_s') || gate.dig('measurements', 'source', 'duration_s')
       body = ledger.spend('judge', RoastAudio.judge_bound(request, duration), clip: id, round: round) do
-        reply = RoastAudio.post_chat(request, http, key_cwd: KeyProject.resolve_lazily)
+        reply = RoastAudio.post_chat(request, http, key_cwd: RoastAudioLedger.key_cwd)
         [ reply, reply['usage'] ]
       end
       critic = parse_or_log(body, cues, dir, id, round)
