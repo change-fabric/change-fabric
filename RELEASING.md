@@ -50,6 +50,11 @@ version.
    exact tag and commit, under 24h old, and without a passing cf:change run.
    The same applies to the `spec/v*`, `site/v*` and `app/v*` tags below.
 
+   Under an active autopilot that lists the `release` scope (`approval_console.rb
+   request --type autopilot --scope release,... --expires 2h`), the guard skips
+   the per-tag approval and logs a waiver row; the cf:change pass and the
+   ancestor rules still apply. `image/v*` is never waived.
+
    `release-skills.yml` rejects the tag unless it is plain `MAJOR.MINOR.PATCH`,
    newly created rather than moved, and strictly greater than every existing
    `skills/v*` tag. It then publishes a GitHub Release whose notes cover exactly

@@ -19,8 +19,9 @@ require_relative 'cf_project_identity'
 #
 # The guards ask `ChangeAutopilot.waive!(gate, ...)` only on a would-deny path;
 # a true answer means allow, and a ledger row records the waiver. The locked
-# core never asks: secrets, release tags, change_override and
-# CF_ALLOW_UNGATED_MERGE, and force-push to trunk.
+# core never asks: secrets, image/v* tags, change_override and
+# CF_ALLOW_UNGATED_MERGE, and force-push to trunk. The `release` scope lets the
+# tag guard skip the per-tag phone tap for skills, spec, site and app tags.
 #
 # An autopilot covers a gate only when all of these hold (StandingReceipt plus):
 #   - the receipt verifies, for this machine, against the authoritative pins;

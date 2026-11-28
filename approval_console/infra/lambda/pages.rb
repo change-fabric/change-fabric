@@ -265,7 +265,7 @@ module ConsolePages
     'release' => 'Publishes a release that others can install.',
     'run-script' => 'Runs the script below, once, with no further prompt. Read all of it.',
     'grant' => 'Lets an agent take the listed actions on its own until the grant expires. It cannot be revoked early.',
-    'autopilot' => 'Lets agents on this repo skip the listed approval gates until the end time. Secrets, releases, force-push and guard edits stay locked.'
+    'autopilot' => 'Lets agents on this repo skip the listed approval gates until the end time. Secrets, image releases, force-push and change overrides stay locked. A release scope lets agents push release tags with no per-tag approval.'
   }.freeze
 
   HIDDEN = /[​-‏‪-‮⁦-⁩﻿]/

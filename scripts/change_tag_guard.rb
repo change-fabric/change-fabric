@@ -11,6 +11,8 @@ require_relative 'guarded_command'
 require_relative 'change_release_store'
 require_relative 'approval_console/local_store'
 require_relative 'approval_console/proof_check'
+require_relative 'change_autopilot'
+require_relative 'cf_project_identity'
 
 # PreToolUse hook: gates publishing a protected release tag on a passing
 # comprehensive cf:change run for its commit. Publishing is a `git push` that
@@ -27,6 +29,11 @@ require_relative 'approval_console/proof_check'
 # commit whose receipt passes the release row of the claim table and is under
 # 24h old now. A standing override does not waive it; the one escape hatch
 # stays CF_ALLOW_UNGATED_MERGE.
+#
+# An active autopilot that lists `release` stands in for that per-tag phone
+# approval on this repo's own tags, logging a waiver row per tag. It never
+# covers `image/v*` (human-pushed) and never waives the cf:change pass or the
+# ancestor and prior-tag rules; those still deny.
 #
 # A local `git tag` is free and private; this hook never fires on it. The
 # gated moment is publication - the tag becoming visible to whatever deploys
@@ -77,6 +84,7 @@ class ChangeTagGuard
     return nil if policy.protected_tag_patterns.empty?
 
     @source = source
+    @root = root
     reasons = refs.flat_map { |tag, sha| tag_violations(policy, tag, sha, root) }
     reasons.empty? ? nil : reasons.join(' ')
   end
@@ -216,6 +224,7 @@ class ChangeTagGuard
   # identity to compare the signed repo against.
   def release_violation(policy, tag, sha)
     return nil unless policy.require_approval_proof == 'passkey'
+    return nil if autopilot_waives?(tag, sha)
 
     problem = release_problem(policy, tag, sha)
     return nil unless problem
@@ -227,6 +236,18 @@ class ChangeTagGuard
   rescue StandardError => e
     "publishing tag '#{tag}' needs a phone release approval and it could not be checked (#{e.message}); the guard fails closed. " \
       "#{ChangeGateCheck.escape_note}"
+  end
+
+  # An active autopilot naming `release` waives the per-tag tap for this
+  # repo's own release tags, and logs it. image/v* stays human-pushed.
+  def autopilot_waives?(tag, sha)
+    return false if tag.start_with?('image/')
+
+    repo = release_repo or return false
+    return false unless repo == CfProjectIdentity.for(@root).id
+
+    !ChangeAutopilot.waive!('release', project: @root, guard: 'change_tag_guard', detail: "tag #{tag} at #{sha}",
+                                       command: command, session: @event['session_id']).nil?
   end
 
   def release_problem(policy, tag, sha)
