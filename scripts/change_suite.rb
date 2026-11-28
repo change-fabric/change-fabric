@@ -24,6 +24,17 @@ require_relative 'change_flow_compiler'
 class ChangeSuite
   Error = Class.new(StandardError)
 
+  # YAML suites are deprecated. The release that deletes the loader, the suite
+  # schema and the YAML compiler half; config/testcases_migration.yml records the
+  # same value and a test keeps the two equal. This is the first deliberate
+  # break of the promise that an older suite file always loads.
+  REMOVAL_VERSION = '0.62.0'
+
+  # The one-line warning doctor and the lane print for each suite file.
+  def self.deprecation_message(path)
+    "YAML suites are deprecated and removed in #{REMOVAL_VERSION}; run cf:testcases migrate (#{path})"
+  end
+
   # Persona names a case may use without declaring them: `default` is the
   # lane's `auth:` block (no login when it has none), `anonymous` never logs in.
   BUILTIN_PERSONAS = %w[default anonymous].freeze

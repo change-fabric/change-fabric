@@ -90,6 +90,11 @@ require_relative 'change_trust'
 # scoping model, no generated script, just the committed cases that selection
 # names.
 #
+# `--grep <expr>` is the Playwright-mode counterpart (`mode: playwright`): it
+# replaces the config's `playwright.grep` for this run, selects by tag only, and
+# is refused outside scope testcases so a narrowed run cannot record the
+# comprehensive pass. `cf:testcases --verify-fix` drives it.
+#
 # A repo whose CHANGE.md carries a `contributors_team.platform:` block also
 # gets a findings artifact (an HTML page with the run's screenshots, per
 # viewport recordings, and per viewport PDFs) built and published to the team's
@@ -150,14 +155,14 @@ class ChangeRun
   Context = Struct.new(:network, :target_url, :health_url, :browserless, :media, :suite_select, :signoff,
                        :logger, :run_id, :profile, :trust, :step_prefix, :env_file_values,
                        :active_scan_allowed, :out_dir, :evidence_dir, :commit, :exports, :video_budget_mb,
-                       :case_select, keyword_init: true) do
+                       :case_select, :grep_select, keyword_init: true) do
     def log(message) = logger.call(message)
     def signoff? = signoff == true
   end
 
   Args = Struct.new(:scope, :config_path, :profile, :apps, :target_url, :health_url, :publish, :suites,
                     :for_tag, :ref, :signoff, :schedule, :repo, :dry_run, :zap_mode, :out, :exports,
-                    :video_budget_mb, :cases, :changed, :strict, keyword_init: true)
+                    :video_budget_mb, :cases, :changed, :strict, :grep, keyword_init: true)
 
   def self.main(argv)
     new(argv).run
@@ -513,6 +518,7 @@ class ChangeRun
     publish = true
     suites = []
     cases = []
+    grep = nil
     changed = nil
     strict = false
     for_tag = nil
@@ -534,6 +540,7 @@ class ChangeRun
       o.on('--health-url URL') { |value| health_url = value }
       o.on('--suite NAME') { |value| suites << value }
       o.on('--case ID') { |value| cases << value }
+      o.on('--grep EXPR') { |value| grep = value }
       o.on('--changed [REF]') { |value| changed = value || 'origin/main' }
       o.on('--strict') { strict = true }
       o.on('--no-publish') { publish = false }
@@ -565,6 +572,11 @@ class ChangeRun
     # never record the comprehensive pass.
     abort_and_exit('--changed narrows the testcases lane; run scope testcases (not all)') if
       changed && scope != 'testcases'
+    # Playwright mode selects by tag expression (E5); a narrowed run must never
+    # record the comprehensive pass, exactly like --case.
+    abort_and_exit('--grep narrows the Playwright testcases lane; run scope testcases (not all)') if
+      grep && scope != 'testcases'
+    abort_and_exit('--grep must not be empty') if grep && grep.strip.empty?
     abort_and_exit('--strict applies only with --changed') if strict && !changed
     abort_and_exit('schedule needs a schedule name: change_run.rb schedule <name>') if scope == 'schedule' && schedule.nil?
     abort_and_exit('--dry-run applies only to schedule <name>') if dry_run && scope != 'schedule'
@@ -578,7 +590,7 @@ class ChangeRun
       abort_and_exit("--mode must be one of #{ChangeScheduleConfig::ZAP_MODES.join(', ')}")
     end
     Args.new(scope: scope, config_path: path, profile: profile, apps: apps, target_url: target_url,
-             health_url: health_url, publish: publish, suites: suites, cases: cases.uniq, changed: changed, strict: strict, for_tag: for_tag, ref: ref,
+             health_url: health_url, publish: publish, suites: suites, cases: cases.uniq, changed: changed, strict: strict, grep: grep, for_tag: for_tag, ref: ref,
              signoff: signoff, schedule: schedule, repo: repo, dry_run: dry_run, zap_mode: zap_mode, out: out,
              exports: exports.uniq, video_budget_mb: video_budget_mb)
   end
@@ -655,6 +667,8 @@ class ChangeRun
     return if @args.cases.to_a.empty? || !lanes.include?('testcases')
 
     lane = config.lane('testcases')
+    return if lane['mode'] == 'playwright'
+
     set = ChangeSuiteSet.load(lane['suites'], lane.dir)
     unknown = set.unknown_case_ids(@args.cases)
     return if unknown.empty?
@@ -808,7 +822,7 @@ class ChangeRun
   def with_context(config, network, artifact = nil, trust: nil, prefix: '')
     ctx_args = {
       network: network.name, target_url: config.boot.target_url,
-      health_url: config.boot.health_url, media: artifact&.media, suite_select: @args.suites, case_select: @case_select || @args.cases,
+      health_url: config.boot.health_url, media: artifact&.media, suite_select: @args.suites, case_select: @case_select || @args.cases, grep_select: @args.grep,
       signoff: @args.signoff, logger: method(:log), run_id: boot_run_id, profile: config.profile,
       trust: trust, step_prefix: prefix, env_file_values: command_env_file_values(config),
       active_scan_allowed: @active_scan_allowed == true, out_dir: out_dir,

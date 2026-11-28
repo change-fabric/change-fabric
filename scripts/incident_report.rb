@@ -13,6 +13,7 @@ require_relative 'incident_store'
 require_relative 'key_project'
 require_relative 'sensitive_terms'
 require_relative 'change_suite'
+require_relative 'change_testcases_migrate'
 require_relative 'change_docker'
 
 # The client-facing half of cf:incident: a plain-language summary and a
@@ -112,18 +113,31 @@ module IncidentReport
     DEFAULT_MASKS = [ 'input[type=email]', 'input[type=tel]', 'input[type=password]', '[autocomplete*=token]',
                       '[data-sensitive]', '[data-cf-mask]' ].freeze
     READ_ONLY_TAG = 'read-only'
+    # Playwright mode (E7): a test whose title carries this tag is read-only.
+    PLAYWRIGHT_READONLY_TAG = '@readonly'
+    PLAYWRIGHT_GOTO = /\bgoto\(\s*(['"`])((?:\\.|(?!\1).)*)\1/
+    PLAYWRIGHT_FILE = /\.(?:spec\.)?[cm]?[jt]s\z/
 
     class Refused < Error; end
 
     module_function
 
     # The paths a suite's read-only cases `goto`. Cases without the read-only tag add none.
+    # A Playwright spec file (`*.spec.ts`) contributes the `goto` literals of the
+    # tests tagged `@readonly`; every other test adds none.
     def allowed_routes(suite_files)
       suite_files.flat_map do |file|
+        next playwright_routes(file) if file.match?(PLAYWRIGHT_FILE)
+
         ChangeSuite.load_file(file).cases.select { |c| c.tags.include?(READ_ONLY_TAG) }.flat_map { |c| gotos(c.steps) }
-      rescue ChangeSuite::Error => e
+      rescue ChangeSuite::Error, SystemCallError => e
         raise Refused, e.message
       end.uniq
+    end
+
+    def playwright_routes(file)
+      ChangeTestcasesMigrate.spec_blocks(file).select { |block| block.title.include?(PLAYWRIGHT_READONLY_TAG) }
+                            .flat_map { |block| block.body.scan(PLAYWRIGHT_GOTO).map { |(_, url)| route_of(url) } }
     end
 
     def gotos(steps)
@@ -151,7 +165,7 @@ module IncidentReport
     end
 
     def check!(routes:, allowed:, session:, session_approved_by:)
-      raise Refused, 'capture needs a read-only cf:qa suite: pass --suite FILE (cases tagged read-only)' if allowed.empty?
+      raise Refused, 'capture needs a read-only cf:qa suite or Playwright spec: pass --suite FILE (cases tagged read-only, or tests tagged @readonly)' if allowed.empty?
 
       bad = routes.reject { |route| allowed.include?(route) }
       raise Refused, "route not in the read-only suite allowlist: #{bad.join(', ')}" unless bad.empty?

@@ -1,0 +1,27 @@
+# Consumer migration manifest for the YAML test-case suite deprecation.
+#
+# Release N (the first skills tag containing the deprecation) ships the
+# Playwright mode and `cf:testcases migrate`. Release N+1 deletes the YAML
+# loader. The deletion PR is gated on `ruby scripts/change_testcases_migrate.rb
+# manifest-check`, which exits non-zero while any consumer is pending, missing,
+# unknown or incomplete.
+#
+# Real repository identities never live here; they are kept outside the repo in
+# ~/.claude/cf/manual/consumer-ids.yml and mapped to these labels.
+#
+# removal_version is the next minor of the skills tag after release N. It is
+# provisional until release N is tagged, and must equal
+# ChangeSuite::REMOVAL_VERSION (a test holds the two together).
+removal_version: 0.62.0
+
+# status: pending | migrated | waived
+#   migrated needs pr (the merged migration PR URL) and evidence (a path or URL
+#   of the parity table, migration-parity.md).
+#   waived needs waiver (the maintainer approval receipt id).
+consumers:
+  consumer-1: { status: pending, pr: "", evidence: "", waiver: "" }
+  consumer-2: { status: pending, pr: "", evidence: "", waiver: "" }
+  consumer-3: { status: pending, pr: "", evidence: "", waiver: "" }
+  consumer-4: { status: pending, pr: "", evidence: "", waiver: "" }
+  consumer-5: { status: pending, pr: "", evidence: "", waiver: "" }
+  consumer-6: { status: pending, pr: "", evidence: "", waiver: "" }

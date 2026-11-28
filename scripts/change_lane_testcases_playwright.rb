@@ -432,7 +432,12 @@ class ChangeLaneTestcasesPlaywright < ChangeLane
 
   def base_env = { 'CF_BASE_URL' => base_url, 'FORCE_COLOR' => '0', 'NO_COLOR' => '1' }
 
+  # `--grep` on the invocation wins over the config's `playwright.grep`, the
+  # way `--suite` narrowed the YAML mode: a property of this run, not the repo.
   def grep_tag
+    invoked = @context.respond_to?(:grep_select) ? @context.grep_select.to_s : ''
+    return invoked unless invoked.empty?
+
     section = @config['playwright']
     value = section.is_a?(Hash) ? section['grep'].to_s : ''
     value.empty? ? nil : value

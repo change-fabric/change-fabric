@@ -171,9 +171,9 @@ class ChangeLaneTestcases < ChangeLane
 
     errors = load_errors
     selected = suite_set.selected(tags, selectors: selectors, case_ids: case_ids)
-    return errors + [ nothing_to_run ] if selected.empty?
+    return deprecation_findings + errors + [ nothing_to_run ] if selected.empty?
 
-    findings = errors + case_findings(selected, session) + acceptance_findings + quarantine_findings(selected)
+    findings = deprecation_findings + errors + case_findings(selected, session) + acceptance_findings + quarantine_findings(selected)
     evidence&.write_records(case_records)
     findings
   rescue ChangeFlowCompiler::Error => e
@@ -263,6 +263,15 @@ class ChangeLaneTestcases < ChangeLane
   # boxed). They are kept apart because the report has to say which one applied;
   # "not gated" without a reason is a soft failure nobody chose.
   def gated?(item) = item.gates?(gate_tags) && !item.quarantined?(today)
+
+  # One warn per suite file, every run: the format is deprecated and removed in
+  # ChangeSuite::REMOVAL_VERSION. A warn never fails the gate.
+  def deprecation_findings
+    suite_set.suites.map(&:path).sort.map do |path|
+      finding(check: 'YAML suite deprecated', status: 'warn', severity: 'medium',
+              detail: ChangeSuite.deprecation_message(path))
+    end
+  end
 
   # A quarantine whose date has passed gets its own warn finding, whatever the
   # case itself did. The case is gating again and the suite file still says it is

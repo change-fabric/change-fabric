@@ -365,11 +365,28 @@ module OvernightPlan
 
   # --- schedule ------------------------------------------------------------
 
-  def schedule(unit, manifest, mode, protected_trunk)
+  # The flag smoke names a read-only selection: a YAML suite in suite mode, the
+  # `@readonly` tag in Playwright mode (E7).
+  def smoke_command(playwright)
+    playwright ? '/cf:testcases --grep @readonly ' : '/cf:qa --suite overnight-smoke '
+  end
+
+  # Whether the repo's base testcases lane runs the project's own Playwright suite.
+  def playwright_mode?(repo)
+    path = File.join(repo, 'CHANGE.md')
+    return false unless File.file?(path)
+
+    ChangeFrontmatter.parse(File.read(path)).dig('change_config', 'lanes', 'testcases', 'mode') == 'playwright'
+  rescue StandardError
+    false
+  end
+
+  def schedule(unit, manifest, mode, protected_trunk, playwright: false)
     f = ->(name) { manifest['fields'].dig(name, 'value') }
     caps = manifest['capabilities']
     trunk = f['trunk_model']
     steps = []
+    smoke = smoke_command(playwright)
     add = ->(step, command, gate, expect, deadline = nil) { steps << [ step, command, gate, expect, deadline ] }
     build = unit['origin'] == 'adopted' ? "adopt #{unit['branch']} (never rebuilt)" : "git worktree add -b overnight/#{unit['id']} <worktree> origin/#{trunk}"
     add['build', build, 'ON-1 one unit under the fenced lease', 'worktree on the unit branch']
@@ -387,7 +404,7 @@ module OvernightPlan
       add['merge', 'gh pr merge <pr> --squash --admin --match-head-commit <sha>', 'ON-3 merge mode and SW-2', 'merged at <sha>']
     end
     deploy_steps(add, 'staging', f['staging_workflow'], f['version_endpoint'])
-    flag_step(add, 'staging-smoke', '/cf:qa --suite overnight-smoke (flag on, temporary)', caps)
+    flag_step(add, 'staging-smoke', "#{smoke}(flag on, temporary)", caps)
     if caps['production-tag']
       add['production-tag', 'none', 'ON-4 denied', "staging-only: #{caps['production-tag'].join('; ')}"]
       return steps
@@ -395,9 +412,9 @@ module OvernightPlan
     add['production-tag', 'ruby ~/.claude/cf/bin/change_run.rb all --for-tag <tag> && git push origin <tag>',
         'ON-4 change_tag_guard.rb', "#{f['production_trigger'] || 'tag <tag>'} at <sha>"]
     deploy_steps(add, 'production', f['production_workflow'], f['version_endpoint'])
-    flag_step(add, 'smoke-flag-off', '/cf:qa --suite overnight-smoke (flag off)', caps)
-    flag_step(add, 'smoke-flag-on', '/cf:qa --suite overnight-smoke (flag on)', caps)
-    flag_step(add, 'smoke-flag-off-again', '/cf:qa --suite overnight-smoke (flag off)', caps)
+    flag_step(add, 'smoke-flag-off', "#{smoke}(flag off)", caps)
+    flag_step(add, 'smoke-flag-on', "#{smoke}(flag on)", caps)
+    flag_step(add, 'smoke-flag-off-again', "#{smoke}(flag off)", caps)
     flag_step(add, 'flag-final', 'set the agreed-final flag state, then read it back', caps)
     add['healthy', "curl -fsS #{f['version_endpoint'] || '<version endpoint>'}", 'next-unit rule', 'healthy at <sha>']
     steps
@@ -465,7 +482,7 @@ module OvernightPlan
     unplanned.each { |p| lines << "in-flight, not adopted: PR ##{p['number']} #{p['headRefName']}" }
     units.each do |u|
       lines << '' << "## Schedule #{u['id']}"
-      schedule(u, man, mode, protected_trunk).each_with_index do |(step, command, gate, expect, deadline), i|
+      schedule(u, man, mode, protected_trunk, playwright: playwright_mode?(repo)).each_with_index do |(step, command, gate, expect, deadline), i|
         lines << "#{i + 1}. #{step}: #{command}"
         lines << "   gate: #{gate}; expect: #{expect}#{"; deadline: #{deadline}" if deadline}"
       end

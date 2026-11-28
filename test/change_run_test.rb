@@ -107,6 +107,18 @@ class ChangeRunTest < Minitest::Test
     assert_equal %w[checkout smoke], args.suites
   end
 
+  # --grep: the Playwright-mode selection for one run. Only the testcases scope,
+  # so a narrowed run can never record the whole-sweep pass.
+  def test_grep_flag_reaches_the_args_on_the_testcases_scope
+    assert_equal "@readonly", runner.send(:parse_args, %w[testcases --grep @readonly]).grep
+    assert_nil runner.send(:parse_args, %w[testcases]).grep
+  end
+
+  def test_grep_flag_is_refused_outside_the_testcases_scope
+    output = capture_stderr { assert_raises(SystemExit) { runner.send(:parse_args, %w[all --grep @readonly]) } }
+    assert_includes output, "--grep narrows the Playwright testcases lane"
+  end
+
   def test_suite_flag_is_accepted_on_a_full_sweep
     assert_equal %w[checkout], runner.send(:parse_args, %w[all --suite checkout]).suites
   end
