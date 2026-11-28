@@ -101,7 +101,7 @@ class RoastScopeTest < Minitest::Test
     assert_equal 1, scaffold["round"]
     first = scaffold["responses"].first
     assert_equal({ "id" => "R1-P0-1", "severity" => "P0", "where" => "intro", "summary" => "The crop hides the button.",
-                   "verdict" => "", "reason" => "" }, first)
+                   "problem" => "The crop hides the button. It reads as broken.", "verdict" => "", "change" => "", "reason" => "" }, first)
     assert_equal 3, scaffold["responses"].size
     assert_equal 2, Roast::Cli.run([ "respond", "--out-dir", @roast ], out: @out)
     assert_equal 0, Roast::Cli.run([ "respond", "--out-dir", @roast, "--force" ], out: @out)

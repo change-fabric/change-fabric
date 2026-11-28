@@ -267,12 +267,13 @@ module Roast
   end
 
   # A response.json scaffold for one round: one entry per issue with its id,
-  # severity, where, and a one-line summary, and an empty verdict (accept or
-  # rebut) and reason for the author to fill in. Product notes are not issues.
+  # severity, where, the problem and a one-line summary, and an empty verdict
+  # (accept with a change, or rebut with a reason) for the author to fill in.
+  # It matches the RoastResponse row shape the plan validator checks. Product notes are not issues.
   def response_scaffold(critic, round, prefix: "R#{round}")
     entries = normalize_issues(critic['issues'], round, prefix: prefix).map do |i|
       { 'id' => i['id'], 'severity' => i['severity'], 'where' => location(i), 'summary' => summary_of(i['problem']),
-        'verdict' => '', 'reason' => '' }
+        'problem' => i['problem'].to_s, 'verdict' => '', 'change' => '', 'reason' => '' }
     end
     { 'round' => round, 'responses' => entries }
   end
@@ -1073,7 +1074,7 @@ module Roast
 
       scaffold = Roast.response_scaffold(JSON.parse(File.read(src)), round, prefix: "R#{round}#{ext.empty? ? '' : 'V'}")
       File.write(dest, "#{JSON.pretty_generate(scaffold)}\n")
-      out.puts("roast respond: #{dest} (#{scaffold['responses'].size} issue(s)); fill in each verdict (accept or rebut) and reason")
+      out.puts("roast respond: #{dest} (#{scaffold['responses'].size} issue(s)); fill in each verdict (accept with a change, or rebut with a reason)")
       0
     end
 

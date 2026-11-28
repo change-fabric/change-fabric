@@ -101,4 +101,13 @@ class RoastResponseTest < Minitest::Test
     assert_equal 0, Roast::Cli.run([ "respond", "--out-dir", @dir, "--video" ], out: @out)
     assert File.file?(File.join(@dir, "round-1.video.response.json"))
   end
+
+  def test_a_filled_scaffold_passes_the_response_validator
+    critic = { "issues" => [ { "priority" => "P1", "where" => "intro", "problem" => "Caption hides nav", "fix" => "Move it" },
+                             { "priority" => "P2", "where" => "map", "problem" => "Tab missing", "fix" => "Retime" } ] }
+    rows = Roast.response_scaffold(critic, 1)
+    rows["responses"][0].merge!("verdict" => "accept", "change" => "Moved the caption")
+    rows["responses"][1].merge!("verdict" => "rebut", "reason" => "Product UI")
+    assert_empty RoastResponse.problems(rows, critic)
+  end
 end
