@@ -555,7 +555,7 @@ module RoastAudio
       cur = clip['current']
       record = RoastAudioGate.run(audio: cur['audio'], vtt: clip['vtt'], id: id, attempt: clip['attempts'], cfg: opts[:gate], docker: docker,
                                   out_dir: File.join(RoastAudioBatch.clip_dir(dir, id), 'fixed'), fix: !opts[:no_fix], words: words(cur),
-                                  alignment_sha256: cur['alignment_sha256'])
+                                  alignment_sha256: RoastAudioBatch.sha(cur['alignment']))
       RoastAudioBatch.write_record(dir, id, 'gate.json', record)
       out.puts(gate_line(id, clip, record))
       record
