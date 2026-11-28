@@ -130,11 +130,35 @@ module ChangeTestcasesMigrate
     code = text.gsub(%r{/\*.*?\*/}m, '').gsub(%r{^[ \t]*//.*$}, '')
     starts = code.enum_for(:scan, TEST_START).map { Regexp.last_match.begin(0) }
     starts.each_with_index.map do |from, index|
-      body = code[from...(starts[index + 1] || code.length)]
+      body = call_text(code, from) || code[from...(starts[index + 1] || code.length)]
       title = body[TEST_START, 2].to_s
       Block.new(file: file, title: title, cases: body.scan(CASE_TAG).map { |_, id| id },
                 expects: body.scan(EXPECT_CALL).size, body: body)
     end
+  end
+
+  # The text of the `test(...)` call starting at `from`: up to its closing
+  # paren, so a hook or describe block after the test is never part of it.
+  # String and template literals are skipped so a paren inside one cannot end
+  # the call early. nil when the parens never balance.
+  def call_text(code, from)
+    depth = 0
+    quote = nil
+    index = code.index('(', from)
+    while index < code.length
+      char = code[index]
+      if quote
+        index += 1 if char == '\\'
+        quote = nil if char == quote
+      elsif [ "'", '"', '`' ].include?(char) then quote = char
+      elsif char == '(' then depth += 1
+      elsif char == ')'
+        depth -= 1
+        return code[from..index] if depth.zero?
+      end
+      index += 1
+    end
+    nil
   end
 
   # The map check: every manifest case appears on exactly one test; no test
@@ -163,7 +187,7 @@ module ChangeTestcasesMigrate
     block = found.first
     floor = block && block.expects >= entry['expects']
     problems << "case #{key} spec asserts #{block.expects} time(s), fewer than the case's #{entry['expects']} expect step(s)" if block && !floor
-    { 'case_key' => key, 'mapped' => found.size == 1, 'title' => block&.title, 'file' => block&.file,
+    { 'case_key' => key, 'mapped' => found.size == 1 && block.cases.size == 1, 'title' => block&.title, 'file' => block&.file,
       'expects_spec' => block&.expects, 'expects_case' => entry['expects'], 'assertions_ok' => floor == true }
   end
 
@@ -239,7 +263,7 @@ module ChangeTestcasesMigrate
     by_key = spec_check['cases'].to_h { |row| [ row['case_key'], row ] }
     rows = manifest['cases'].map { |entry| parity_row(entry['case_key'], by_key[entry['case_key']], docs, mutations) }
     extras = spec_check['problems'].grep(/names no manifest case/)
-    migrated = harness.empty? && extras.empty? && rows.all? { |row| row.verdict == 'proven' }
+    migrated = harness.empty? && extras.empty? && spec_check['ok'] && rows.all? { |row| row.verdict == 'proven' }
     { 'migrated' => migrated, 'harness' => harness, 'extras' => extras, 'rows' => rows }
   end
 

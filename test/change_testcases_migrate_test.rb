@@ -231,6 +231,34 @@ class ChangeTestcasesMigrateTest < Minitest::Test
     refute_empty result["extras"], "an extra mapping fails parity too"
   end
 
+  def test_one_test_carrying_two_cases_is_never_migrated
+    both = spec_text.sub("{ type: 'cf-case', description: 'checkout#happy' }", "{ type: 'cf-case', description: 'checkout#happy' }, { type: 'cf-case', description: 'checkout#admin' }")
+    path = write_spec(both.sub(/^test\('Admin sees users.*?^\}\)\n/m, ""))
+    check = M.check_specs(manifest, [ path ])
+    result = M.parity(manifest, check, docs, mutations)
+
+    refute check["ok"]
+    refute result["migrated"]
+    assert(result["rows"].none? { |row| row.verdict == "proven" })
+  end
+
+  def test_a_test_block_ends_at_its_own_closing_paren_not_the_next_hook
+    path = File.join(@dir, "hook.spec.ts")
+    File.write(path, <<~TS)
+      test('Status @readonly', async ({ page }) => {
+        await page.goto('/status (v2)')
+      })
+      test.describe('admin', () => {
+        test.beforeEach(async ({ page }) => { await page.goto('/admin') })
+      })
+    TS
+    blocks = M.spec_blocks(path)
+
+    assert_equal 1, blocks.size
+    refute_includes blocks.first.body, "/admin"
+    assert_equal [ "/status (v2)" ], IncidentReport::Capture.allowed_routes([ path ])
+  end
+
   def test_fewer_assertions_make_the_case_unproven
     result = M.parity(manifest, M.check_specs(manifest, [ write_spec(spec_text(happy_expects: 1)) ]), docs, mutations)
 
