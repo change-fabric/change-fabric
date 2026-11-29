@@ -222,6 +222,9 @@ module PrototypeCapture
         if (c.count > 1) miss(ev, { count: c.count, tag: c.tag, text: c.text });
       };
       const reach = async (ev) => {
+        // A later step of a move whose first step found nothing stays lost: the
+        // aim of a missing element would throw, so it is never asked.
+        if (ev.first === false && missed.has(`${ev.op}:${ev.kind}`)) return null;
         if ((ev.first !== false) && !(await present(ev.target))) { miss(ev); return null; }
         await census(ev);
         const to = await io.aim(ev.target);

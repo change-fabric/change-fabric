@@ -191,4 +191,10 @@ class WalkthroughScrollTargetTest < Minitest::Test
       assert_nil PrototypeCapture.recheck_misses!(dir, "p1", strict: false)
     end
   end
+
+  # A multi-frame move whose target is missing records one miss on its first
+  # step and never aims at the missing element on the later steps.
+  def test_later_move_steps_of_a_missing_target_are_not_aimed
+    assert_includes PrototypeCapture::DISPATCH_JS, "if (ev.first === false && missed.has(`${ev.op}:${ev.kind}`)) return null;"
+  end
 end
