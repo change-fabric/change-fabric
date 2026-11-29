@@ -605,7 +605,7 @@ module WalkthroughRender
 
     def render_dir(manifest)
       hash = WalkthroughCache.key([ manifest['manifest_hash'], live_digest, *camera_material, *caption_material,
-                                    { level: WalkthroughFfmpeg::LEVEL_VERSION }, *music_outro_material ])
+                                    { level: WalkthroughFfmpeg::LEVEL_VERSION, caption_packing: WalkthroughCaptions::PACKING_VERSION }, *music_outro_material ])
       File.join(@cache, 'render', @burn_captions ? "#{hash}-burn" : hash)
     end
 

@@ -314,7 +314,7 @@ class WalkthroughRenderTest < Minitest::Test
     assert_includes pass2.join(" "), "volume=+4.00dB,#{WalkthroughFfmpeg::LIMITER}"
     refute_includes pass2.join(" "), "loudnorm"
     assert_includes log.string, "loudness: measured I -20.0 LUFS, LRA 5.0 LU"
-    key = WalkthroughCache.key([ result[:manifest]["manifest_hash"], {}, { level: WalkthroughFfmpeg::LEVEL_VERSION }, { music_outro: 2500 } ])
+    key = WalkthroughCache.key([ result[:manifest]["manifest_hash"], {}, { level: WalkthroughFfmpeg::LEVEL_VERSION, caption_packing: WalkthroughCaptions::PACKING_VERSION }, { music_outro: 2500 } ])
     dir = File.join(@root, ".cache", "render", key)
     assert_equal File.join(dir, "walkthrough.mp4"), result[:mp4]
     assert_match(/\A1\n00:00:00,000 --> /, File.read(File.join(dir, "captions.srt")))

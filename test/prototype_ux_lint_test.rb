@@ -131,6 +131,10 @@ class PrototypeUxLintTest < Minitest::Test
     "scroll-box-cut-by-outer-frame" => [ '<div style="position:absolute;top:20px;width:200px;height:40px;overflow:hidden">' \
                                          '<div style="height:200px;overflow:auto"><button style="margin-top:20px">Ask Dana</button></div></div>',
                                          %w[clipped-text] ],
+    "scroll-y-still-clips-x" => [ '<div style="position:absolute;top:20px;width:200px;height:80px;overflow-x:hidden;overflow-y:auto">' \
+                                  '<button style="margin-left:120px;width:160px">Ask Dana</button></div>', %w[clipped-text] ],
+    "scroll-y-keeps-vertical-reachable" => [ '<div style="position:absolute;top:20px;width:200px;height:40px;overflow-x:hidden;overflow-y:auto">' \
+                                             '<button style="margin-top:60px">Ask Dana</button></div>', [] ],
     "svg-link-with-label" => [ '<svg width="200" height="100"><a href="#r" aria-label="North region"><rect width="200" height="100"/></a></svg>', [] ],
     "svg-link-with-title" => [ '<svg width="200" height="100"><a href="#r"><title>South region</title><rect width="200" height="100"/></a></svg>', [] ],
     "svg-link-unnamed" => [ '<svg width="200" height="100"><a href="#r"><rect width="200" height="100"/></a></svg>', %w[empty-control] ],

@@ -243,24 +243,26 @@ module PrototypeUxLint
         const partly = (r, b) => r.right > b.left && r.left < b.right && r.bottom > b.top && r.top < b.bottom && (r.left < b.left - 1 || r.top < b.top - 1 || r.right > b.right + 1 || r.bottom > b.bottom + 1);
         const outside = (r, b) => r.right <= b.left || r.left >= b.right || r.bottom <= b.top || r.top >= b.bottom;
         const within = (r, b) => ({ left: Math.max(r.left, b.left), top: Math.max(r.top, b.top), right: Math.min(r.right, b.right), bottom: Math.min(r.bottom, b.bottom) });
+        // A box bounded on only some axes: the others are unbounded.
+        const axisBox = (b, x, y) => ({ left: x ? b.left : -Infinity, right: x ? b.right : Infinity, top: y ? b.top : -Infinity, bottom: y ? b.bottom : Infinity });
         const cutBy = (el, start) => {
           let rects = start;
           for (let a = el.parentElement; a && a !== document.documentElement; a = a.parentElement) {
             const cs = getComputedStyle(a);
-            const ov = cs.overflowX + ' ' + cs.overflowY;
-            // A scroll box is no cut (its content is reachable by scrolling),
-            // but only its visible part can be cut by an outer ancestor.
-            if (/auto|scroll/.test(ov)) {
-              const b = clipBox(a);
-              rects = rects.filter((r) => !outside(r, b)).map((r) => within(r, b));
-              if (!rects.length) return null;
-              continue;
-            }
-            if (!/hidden|clip/.test(ov)) continue;
+            const clipX = /hidden|clip/.test(cs.overflowX);
+            const clipY = /hidden|clip/.test(cs.overflowY);
+            const confX = clipX || /auto|scroll/.test(cs.overflowX);
+            const confY = clipY || /auto|scroll/.test(cs.overflowY);
+            if (!confX && !confY) continue;
             const b = clipBox(a);
-            if (rects.some((r) => partly(r, b))) return a;
-            // Wholly clipped away here, so no outer ancestor shows any of it.
-            if (rects.every((r) => outside(r, b))) return null;
+            // Only an axis that clips cuts content; a scrolled axis keeps it
+            // reachable, so it is exempt on that axis alone.
+            if (rects.some((r) => partly(r, axisBox(b, clipX, clipY)))) return a;
+            // Past this ancestor only the part it shows can be cut further
+            // out, and nothing is left when it shows none of it.
+            const view = axisBox(b, confX, confY);
+            rects = rects.filter((r) => !outside(r, view)).map((r) => within(r, view));
+            if (!rects.length) return null;
           }
           return null;
         };

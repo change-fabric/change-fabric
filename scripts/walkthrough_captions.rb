@@ -11,6 +11,10 @@ module WalkthroughCaptions
   # A silence longer than this closes the open cue, so a cue never spans a
   # pause or a silent scene and never shows later narration early.
   MAX_GAP_MS = 1000
+  # Bump when cue packing changes (for example how an orphan cue merges): it
+  # keys the assembled render, so an existing capture and its audio are reused
+  # while the captions and the master are regenerated.
+  PACKING_VERSION = 2
 
   module_function
 
