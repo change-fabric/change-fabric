@@ -50,8 +50,11 @@ reports that it assumed the default.
    `production` environment needs its own explicit yes and
    `--allow-production`. Under away mode take the safe default (local, no
    writes, 20 minutes, 60 steps) and report the assumption.
-4. Start. `cf_explore.rb start --charter <file>` (add `--backend claude-p` to
-   drive the loop from a `claude -p` subprocess). It returns the session id.
+4. Start. `cf_explore.rb start --charter <file>`. It returns the session id.
+   `--backend` only records who drives the loop (`session`, the default, is
+   this session); it launches nothing. To hand the loop to a `claude -p`
+   subprocess, start that subprocess yourself with the session id and these
+   steps, and pass `--backend claude-p` so the bundle says so.
 5. Explore. Loop `observe`, think, `act`, until the checklist is covered or the
    budget ends. Refs are valid for one generation: on `stale_ref`, observe
    again. On `needs_approval`, ask the human; repeat the act with `--approved`
