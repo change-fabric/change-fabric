@@ -144,6 +144,28 @@ class CfExploreTest < Minitest::Test
     end
   end
 
+  def test_a_failed_daemon_spawn_removes_the_container_and_marks_the_session_failed
+    dir = make_session(state: "starting")
+    removed = []
+    runner = lambda do |*argv|
+      removed << argv.last if argv[0, 3] == %w[docker rm -f]
+      [ "", Struct.new(:success?).new(true) ]
+    end
+    browser = Struct.new(:ws_endpoint).new("ws://127.0.0.1:1")
+    boot = lambda do
+      CfExplore.boot_daemon(dir, "20260101-000000-abc123", "cf-explore-x", Time.now.to_i + 60)
+    end
+    spawn = ->(*) { raise CfExplore::Error.new("no_node", "cannot launch the session daemon") }
+    error = with_singleton(ChangeDocker, :start_persistent_browserless, ->(**) { browser }) do
+      with_singleton(CfExplore, :spawn_daemon, spawn) do
+        with_singleton(Open3, :capture2e, runner) { assert_raises(CfExplore::Error, &boot) }
+      end
+    end
+    assert_equal "no_node", error.code
+    assert_equal [ "cf-explore-x" ], removed
+    assert_equal "failed", CfExplore.read_session(dir)["state"]
+  end
+
   def test_start_refuses_a_bad_charter_before_touching_docker
     error = assert_raises(CfExplore::Error) { CfExplore.start(charter("mission" => "")) }
     assert_equal "bad_charter", error.code

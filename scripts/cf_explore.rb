@@ -49,6 +49,8 @@ module CfExplore
   DAEMON = File.expand_path('cf_explore_cdp.js', __dir__)
   HANDOFF = File.expand_path('cf_explore_handoff.rb', __dir__)
   GRACE_MIN = 5
+  # Dir.chdir with a block is process-wide; two threads talking to daemons at once must not overlap in it.
+  CHDIR_LOCK = Mutex.new
   STARTING_GRACE_S = 120
   CONTAINER_PREFIX = 'cf-explore-'
   LIMITS = { timebox_min: 240, step_budget: 500 }.freeze
@@ -257,9 +259,17 @@ module CfExplore
       patch_session(dir, 'state' => 'failed', 'error' => e.message)
       raise Error.new('container_failed', e.message)
     end
-    pid = spawn_daemon(dir, browser.ws_endpoint)
-    patch_session(dir, 'daemon_pid' => pid)
-    await_ready(dir, pid, name)
+    begin
+      pid = spawn_daemon(dir, browser.ws_endpoint)
+      patch_session(dir, 'daemon_pid' => pid)
+      await_ready(dir, pid, name)
+    rescue Error => e
+      # Whatever failed after the container started, the container must not
+      # outlive the failed start with no daemon to enforce its deadlines.
+      Open3.capture2e('docker', 'rm', '-f', name)
+      patch_session(dir, 'state' => 'failed', 'error' => e.message) unless read_session(dir)['state'] == 'failed'
+      raise
+    end
   end
 
   def spawn_daemon(dir, ws)
@@ -305,7 +315,7 @@ module CfExplore
   def exchange(sock, payload, timeout, dir)
     # A socket path is capped near 100 bytes; a session dir can be deeper, so
     # connect to the relative name from inside the dir.
-    conn = Dir.chdir(File.dirname(sock)) { UNIXSocket.open(File.basename(sock)) }
+    conn = CHDIR_LOCK.synchronize { Dir.chdir(File.dirname(sock)) { UNIXSocket.open(File.basename(sock)) } }
     begin
       conn.write("#{JSON.generate(payload)}\n")
       raise Error.new('timeout', "no reply from the session daemon in #{timeout}s", dir: dir) unless conn.wait_readable(timeout)
