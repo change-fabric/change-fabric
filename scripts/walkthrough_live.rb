@@ -939,6 +939,22 @@ module WalkthroughLive
   # as one continuous run on the tapping device, split at the cut into
   # out_dir and next_out_dir, and the end session is the next scene's.
   # rubocop:disable Metrics/ParameterLists
+  # The target diagnostics a capture ran with, masked, beside its frames.
+  MISSES_FILE = 'target-misses.json'
+
+  # A cached capture is reused without filming, so strict targets re-read the
+  # diagnostics it was filmed with: footage known to have missed a target
+  # never passes a strict render. Without strict mode it stays silent (the
+  # warning was printed when the scene was filmed).
+  def recheck_misses!(out_dir, scene_id, strict: PrototypeCapture.strict_targets?)
+    path = File.join(out_dir, MISSES_FILE)
+    return unless strict && File.file?(path)
+
+    PrototypeCapture.report_misses!(Array(JSON.parse(File.read(path))), "scene #{scene_id} (cached capture)", strict: true)
+  rescue JSON::ParserError
+    nil
+  end
+
   def capture(session:, board:, scene:, out_dir:, secrets:, browser_session: nil, docker: nil, work: nil, shots: true, compose: nil,
               next_scene: nil, next_out_dir: nil)
     # rubocop:enable Metrics/ParameterLists
@@ -1098,6 +1114,7 @@ module WalkthroughLive
       links = runs.flat_map { |r| Array(r['links']) }.uniq.map { |href| WalkthroughCompose.parse_link(href).merge('href' => href) }
       File.write(File.join(out_dir, 'links.json'), JSON.pretty_generate(@secrets.mask_deep(links)))
       PrototypeUxLint.write(out_dir, @secrets.mask_deep(report(runs)))
+      File.write(File.join(out_dir, WalkthroughLive::MISSES_FILE), JSON.pretty_generate(@secrets.mask_deep(runs.flat_map { |r| Array(r['misses']) })))
       File.write(File.join(out_dir, 'end-state.json'), "null\n")
     end
 

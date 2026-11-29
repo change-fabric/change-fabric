@@ -2,6 +2,7 @@
 
 require "minitest/autorun"
 require "stringio"
+require "tmpdir"
 require_relative "../scripts/walkthrough_render"
 
 # Scroll placement (block, offset_px) and loud missing targets: a scroll,
@@ -124,5 +125,18 @@ class WalkthroughScrollTargetTest < Minitest::Test
     PrototypeCapture.define_singleton_method(:run_with_retry, original)
     assert_includes err, "selector matches 2 elements"
     refute_includes err, secret
+  end
+
+  # A cached capture is reused without filming, so strict targets re-read the
+  # diagnostics it was filmed with instead of silently accepting its misses.
+  def test_strict_targets_recheck_a_cached_capture
+    Dir.mktmpdir do |dir|
+      miss = { "kind" => "hover", "target" => "#gone", "op" => 1, "t_ms" => 500 }
+      File.write(File.join(dir, WalkthroughLive::MISSES_FILE), JSON.generate([ miss ]))
+      err = assert_raises(PrototypeCapture::TargetMissError) { WalkthroughLive.recheck_misses!(dir, "s1", strict: true) }
+      assert_includes err.message, "#gone"
+      assert_nil WalkthroughLive.recheck_misses!(dir, "s1", strict: false)
+      assert_nil WalkthroughLive.recheck_misses!(File.join(dir, "none"), "s1", strict: true)
+    end
   end
 end
