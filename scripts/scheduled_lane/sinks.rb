@@ -107,7 +107,9 @@ module ScheduledLane
       return { number: settle(found), created: false } unless found.empty?
 
       mine = create(title, body, [ label ] + labels)
-      survivors = find(label, marker)
+      # The list can lag the create (search index delay), so the issue this call
+      # opened always counts; an empty list must never yield a nil number.
+      survivors = find(label, marker) | [ mine ]
       survivor = settle(survivors)
       { number: survivor, created: survivor == mine }
     end

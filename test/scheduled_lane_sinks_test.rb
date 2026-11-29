@@ -146,6 +146,23 @@ class ScheduledLaneSinksTest < Minitest::Test
     assert_match(/a note/, gh.comments[5].first, "the report lands on the surviving issue")
   end
 
+  def test_a_list_that_lags_the_create_still_comments_on_the_new_issue
+    gh = FakeGh.new
+    created = false
+    gh.define_singleton_method(:create) do |args, stdin|
+      created = true
+      super(args, stdin)
+    end
+    # The re-search after the create sees nothing yet (index lag).
+    gh.define_singleton_method(:list) do |args|
+      created ? "[]" : super(args)
+    end
+    issue_sink(gh).report(report(failure_class: "app"))
+    assert_equal 1, gh.issues.length
+    refute(gh.calls.any? { |call| call[:args].include?("") }, "no gh call may carry an empty issue ref")
+    assert_empty gh.comments[gh.issues.first["number"]], "the new issue body already carries the report"
+  end
+
   def test_two_open_duplicates_collapse_to_the_lowest
     gh = FakeGh.new
     gh.seed_issue(label: LABEL, marker: MARKER, number: 8)
