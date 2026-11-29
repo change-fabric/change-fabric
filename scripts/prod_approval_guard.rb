@@ -56,10 +56,17 @@ class ProdApprovalGuard
 
     inspect_words(list, command)
   rescue ArgumentError
+    # Unbalanced quotes (an apostrophe in a heredoc body, say) only matter when
+    # the text names a guarded path; otherwise nothing here applies. Fail closed
+    # for any command that does.
+    return nil unless names_guarded_path?(command)
+
     'an unparseable shell command naming a prod approval path'
   end
 
   private
+
+  def names_guarded_path?(command) = MARKERS.any? { |marker| command.include?(marker) } || command.include?('manual/queue')
 
   # Shell words, plus the words inside any quoted argument (`bash -c '...'`).
   def words(command)

@@ -163,6 +163,19 @@ class ProdApprovalGuardTest < Minitest::Test
     assert_denied "ruby change_prod_approve.rb 'unterminated"
   end
 
+  def test_a_heredoc_that_names_no_approval_path_is_allowed_beside_a_push_or_pr
+    body = "cat > notes.md <<'EOF'\nit's a note, don't worry\nEOF\n"
+    assert_allowed "#{body}git push origin HEAD:refs/heads/topic"
+    assert_allowed "#{body}gh pr create --title t --body-file notes.md"
+    assert_allowed "cat > notes.md <<'EOF'\nplain body\nEOF\ngit push origin topic"
+  end
+
+  def test_a_heredoc_that_names_an_approval_path_stays_denied
+    assert_denied "cat > run.sh <<'EOF'\nruby change_prod_approve.rb 1 # it's\nEOF\ngit push origin topic"
+    assert_denied "cat > n.md <<'EOF'\ndon't touch refs/cf-prod/claims\nEOF\ngit push origin refs/cf-prod/claims"
+    assert_denied "cat > n.md <<'EOF'\ndon't run ~/.claude/cf/manual/queue/0016-x.sh\nEOF\ngit push origin topic"
+  end
+
   def test_a_quoted_mention_in_a_commit_message_is_not_an_invocation
     assert_allowed "git commit -m 'document pending_deployments handling'"
     assert_allowed "gh pr create --title t --body 'mentions refs/cf-prod/claims'"
