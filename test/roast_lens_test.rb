@@ -218,6 +218,8 @@ class RoastLensPlanRoutingTest < Minitest::Test
     | cf:usability | screen, page, form, UI, component |
     | cf:terraform | Terraform, HCL |
     | cf:aws | Lambda, DynamoDB, S3, CloudFront, ECS, Fargate, EKS, RDS, Aurora, SQS, SNS, EventBridge, CloudFormation, CDK |
+    | cf:gcp | Cloud Run, GKE, Google Kubernetes Engine, BigQuery, Cloud Storage, Pub/Sub, Cloud SQL, Firestore, Cloud Functions, Spanner, Compute Engine, App Engine, Cloud Build |
+    | cf:azure | Azure Functions, AKS, Azure Kubernetes Service, Cosmos DB, App Service, Blob Storage, Service Bus, Entra ID, Key Vault, Azure SQL, Bicep, Container Apps, Event Grid |
   TABLE
 
   def rows
@@ -250,6 +252,8 @@ class RoastLensPlanRoutingTest < Minitest::Test
   def test_goal_fixtures_route_without_file_paths
     assert_includes routed("A plan for a serverless AWS service on Lambda and DynamoDB."), "cf:aws"
     assert_includes routed("A plan with screens."), "cf:usability"
+    assert_includes routed("A plan for a Cloud Run service."), "cf:gcp"
+    assert_includes routed("A plan for an Azure Functions app."), "cf:azure"
     assert_equal %w[cf:aws cf:terraform], routed("A plan that rewrites Lambda or Terraform.")
   end
 
@@ -299,6 +303,10 @@ class RoastLensPlanRoutingTest < Minitest::Test
     assert_equal %w[cf:ai-slop], RoastLens.suggest(texts, SKILLS_DIR)
     diff = [ [ "change.diff", "+++ b/infra/main.tf\n" ] ]
     assert_equal %w[cf:ai-slop cf:terraform], RoastLens.suggest(diff, SKILLS_DIR)
+  end
+
+  def test_cloud_rubrics_are_listed
+    assert_empty %w[aws azure gcp] - RoastLens.rubrics(SKILLS_DIR).keys
   end
 
   def test_lens_key_is_not_seen_by_registry_matching
