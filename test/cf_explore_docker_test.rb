@@ -22,6 +22,8 @@ class CfExploreDockerTest < Minitest::Test
     <button id="toggle" onclick="this.textContent = 'Toggled'">Toggle</button>
     <button id="save" onclick="fetch('/api/save', { method: 'POST', body: 'x' }).then(() => { this.textContent = 'Saved' }).catch(() => { this.textContent = 'Save failed' })">Save</button>
     <label>Name <input id="name"></label>
+    <div contenteditable="true" role="textbox" aria-label="Notes" oninput="document.getElementById('echo').textContent = 'len:' + this.textContent.length"></div>
+    <button id="echo">len:0</button>
     <a href="/popup" target="_blank">Open in new tab</a>
     <button onclick="window.open('/popup')">Pop out</button>
     <button onclick="try { new WebSocket('ws://evil.example.com/x'); this.textContent = 'Socket opened' } catch (e) { this.textContent = 'Socket blocked' }">Open socket</button>
@@ -127,7 +129,7 @@ class CfExploreDockerTest < Minitest::Test
 
     CfExplore.act(dir, op: "fill", ref: ref_for(snap, "textbox", "Name"), value: "Ada")
     snap = CfExplore.observe(dir)
-    assert_equal "Ada", snap["nodes"].find { |n| n["role"] == "textbox" }["value"]
+    assert_equal "Ada", snap["nodes"].find { |n| n["role"] == "textbox" && n["name"] == "Name" }["value"]
 
     CfExplore.act(dir, op: "click", ref: ref_for(snap, "link", "Go to two"))
     assert_equal "Two", CfExplore.observe(dir)["title"]
@@ -208,6 +210,16 @@ class CfExploreDockerTest < Minitest::Test
     error = assert_raises(CfExplore::Error) { CfExplore.act(guarded, op: "press", value: "x") }
     assert_equal "off_limits", error.code
     CfExplore.act(guarded, op: "press", value: "Tab")
+  end
+
+  def test_clearing_a_contenteditable_field_emits_an_input_event
+    dir = begin_session
+    notes = ref_for(CfExplore.observe(dir), "textbox", "Notes")
+    CfExplore.act(dir, op: "fill", ref: notes, value: "abc")
+    snap = CfExplore.observe(dir)
+    ref_for(snap, "button", "len:3")
+    CfExplore.act(dir, op: "fill", ref: ref_for(snap, "textbox", "Notes"), value: "")
+    ref_for(CfExplore.observe(dir), "button", "len:0")
   end
 
   def test_a_relative_session_store_override_still_starts_a_session

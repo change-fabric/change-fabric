@@ -474,7 +474,10 @@ async function act(args, reqGeneration) {
     await page('DOM.focus', { backendNodeId: entry.backend })
     await call(entry.objectId, `function(){ this.focus(); if (this.select) this.select(); else { const r = document.createRange(); r.selectNodeContents(this); const s = getSelection(); s.removeAllRanges(); s.addRange(r) } }`)
     if (String(value) === '') {
-      await call(entry.objectId, `function(){ if ('value' in this) { this.value = ''; this.dispatchEvent(new Event('input', { bubbles: true })) } else { this.textContent = '' } }`)
+      await call(entry.objectId, `function(){
+        if ('value' in this) this.value = ''; else this.textContent = ''
+        this.dispatchEvent(new Event('input', { bubbles: true }))
+      }`)
     } else {
       await page('Input.insertText', { text: String(value) })
     }
