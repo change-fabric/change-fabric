@@ -298,6 +298,19 @@ class CfExploreTest < Minitest::Test
     assert_equal "closed", CfExplore.recover(make_closed)["state"], "a closed session is left alone"
   end
 
+  def test_stop_on_a_dead_daemon_removes_the_container_then_recovers
+    dir = make_session(state: "ready", pid: 2_147_483_000)
+    removed = []
+    runner = lambda do |*argv|
+      removed << argv.last if argv[0, 3] == %w[docker rm -f]
+      [ "", Struct.new(:success?).new(true) ]
+    end
+    result = with_singleton(Open3, :capture2e, runner) { CfExplore.stop(dir) }
+    assert_equal [ "cf-explore-x" ], removed
+    assert_equal "abandoned", result["state"]
+    assert File.file?(File.join(dir, "handoff.md"))
+  end
+
   def make_closed
     dir = make_session(state: "closed")
     dir

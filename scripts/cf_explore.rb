@@ -440,6 +440,9 @@ module CfExplore
     rescue Error => e
       raise unless e.code == 'dead_session'
 
+      # The daemon is gone but its container may not be: remove it here, the
+      # one place a stop request owns it. `recover` itself stays read-only.
+      Open3.capture2e('docker', 'rm', '-f', session['container']) if session['container']
       return recover(dir)
     end
     deadline = Time.now + wait
