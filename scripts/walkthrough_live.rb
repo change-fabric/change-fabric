@@ -57,6 +57,12 @@ module WalkthroughLive
   # and after a navigate run's last frame for the page to go quiet before
   # its session is exported.
   NAVIGATE_WAIT_MS = 5000
+  # How long a scroll, glide, move or hover polls for a target the live app
+  # renders lazily before the target counts as missing.
+  LAZY_TARGET_MS = 1500
+  # The bound on a scene's wait.selector; past it the scene warns (fails
+  # under strict targets) instead of hanging the run.
+  WAIT_SELECTOR_MS = 10_000
   # 95, not 90: q90 costs about 6 dB PSNR on small text against a PNG of
   # the same page (39.6 vs 45.4), more than the final x264 encode loses; q95
   # adds about a fifth to frame bytes.
@@ -610,6 +616,13 @@ module WalkthroughLive
   # screencast keeps the latest frame; each tick, at a fixed fps from the
   # moment the page is ready, samples it. Unique frames travel once and
   # `ticks` maps each frame to one.
+  # Note on the capture loop: any target poll that has to sleep (a selector
+  # wait, or a lazy scroll, glide, move or hover target) adds the time it slept
+  # to st.waited, and the recording clock shifts by it so later frames and
+  # inputs keep their authored spacing. A sleeping poll also releases a
+  # frame-clock page's held requestAnimationFrame callbacks (io.release) and
+  # holds them again after (io.hold), or an element rendered in one could never
+  # appear within the wait.
   def run_device_js(board, scene)
     wait = DEFAULT_WAIT.merge(scene['wait'] || {})
     <<~JS.chomp
@@ -626,6 +639,7 @@ module WalkthroughLive
         const dev = job.dev;
         const { context, page, client } = await openPage(dev);
         const pageErrors = [];
+        const misses = [];
         page.on("pageerror", (err) => pageErrors.push(String(err && err.message || err)));
         const seedId = await restore(page, client);
         if (job.headers) await page.setExtraHTTPHeaders(job.headers);
@@ -646,7 +660,7 @@ module WalkthroughLive
           const laid = await ensureViewport(page, { width: dev.w, height: dev.h, deviceScaleFactor: dev.dpr, mobile: false });
           if (laid[0] !== dev.w || laid[1] !== dev.h) throw new Error(`viewport mismatch: laid out at ${laid[0]}x${laid[1]}, not ${dev.w}x${dev.h}`);
         }
-        #{wait['selector'] ? "await page.waitForSelector(#{JSON.generate(wait['selector'])});" : ''}
+        #{wait['selector'] ? wait_selector_js(wait['selector']) : ''}
         #{wait['zoom'] ? "await page.evaluate((z) => { document.documentElement.style.zoom = String(z); }, #{wait['zoom'].to_f});" : ''}
         #{wait['style'] ? "await page.addStyleTag({ content: #{JSON.generate(wait['style'])} });" : ''}
         await sleep(#{wait['settle_ms'].to_i});
@@ -696,7 +710,8 @@ module WalkthroughLive
         const linkFrames = [];
         const st = { pos: { x: dev.w / 2, y: dev.h / 2 }, from: null, down: false, resting: null };
         st.from = st.pos;
-        const dispatch = (#{PrototypeCapture::DISPATCH_JS})(page, { aim, mobile: !!dev.mobile, st });
+        const dispatch = (#{PrototypeCapture::DISPATCH_JS})(page, { aim, mobile: !!dev.mobile, st, lazyMs: #{LAZY_TARGET_MS}, miss: (ev) => misses.push(ev),
+          release: () => frameCall("__cfFrameRelease"), hold: () => frameCall("__cfFrameHold") });
         const frameCall = (name, ms) => (frameClock ? safe(() => page.evaluate((n, v) => window[n] && window[n](v), name, ms), null) : null);
         await frameCall("__cfFrameHold");
         let t0 = Date.now();
@@ -707,6 +722,8 @@ module WalkthroughLive
             // a url, the url check alone passes on a tap that hit nothing.
             if (ev.kind === "release" && ev.navigate) tapLanded = await landsOn(ev.target);
             await dispatch(ev);
+            t0 += st.waited || 0;
+            st.waited = 0;
           }
           // The cut: the incoming scene's first frame must show the painted
           // destination, never a blank page mid-load. Recording pauses (the
@@ -804,9 +821,17 @@ module WalkthroughLive
         }
         const out = await dumpSession(page, client);
         if (context) await context.close();
-        return { name: dev.name, frames: sampled.frames, ticks: sampled.ticks, cursor, pageErrors, lint, devices, overlays, links, linkFrames, composed, inset, insetHi, insetError, session: out };
+        return { name: dev.name, frames: sampled.frames, ticks: sampled.ticks, cursor, pageErrors, misses, lint, devices, overlays, links, linkFrames, composed, inset, insetHi, insetError, session: out };
       };
     JS
+  end
+
+  # A bounded wait for the scene's wait.selector: a timeout is recorded as a
+  # miss (a warning, or a failure under strict targets), never a hang.
+  def wait_selector_js(selector)
+    sel = JSON.generate(selector)
+    "try { await page.waitForSelector(#{sel}, { timeout: #{WAIT_SELECTOR_MS} }); } " \
+      "catch (e) { void e; misses.push({ kind: \"wait\", target: #{sel}, ms: #{WAIT_SELECTOR_MS} }); }"
   end
 
   # The capture module: every device of the scene runs in parallel against
@@ -861,7 +886,21 @@ module WalkthroughLive
   def capture_timeout_ms(board, scene, next_scene = nil)
     run = duration_ms(board, scene) + (next_scene ? duration_ms(board, next_scene) : 0)
     run = (run / PrototypeCapture.frame_ms(fps_for(board)) * FRAME_SHOT_MS).ceil if frame_clock?(scene)
+    # Selector waits run in real time on top of the filmed duration.
+    run += wait_allowance_ms(scene) + (next_scene ? wait_allowance_ms(next_scene) : 0)
     [ ChangeDocker::Browserless::FUNCTION_TIMEOUT_MS, run + CAPTURE_MARGIN_MS ].max
+  end
+
+  # The most real time a scene's target polls can take, summed over every
+  # device's ops (a conservative bound): each selector wait's timeout, and the
+  # lazy-target poll of each scroll, move or hover.
+  def wait_allowance_ms(scene)
+    all_interactions(scene).sum do |op|
+      if op['op'] == 'wait' then op['selector'] ? (op['timeout_ms'] || PrototypeCapture::WAIT_FOR_MS) : 0
+      elsif %w[scroll move hover].include?(op['op']) && op['target'] then LAZY_TARGET_MS
+      else 0
+      end
+    end
   end
 
   def retries_for(jobs) = jobs.any? { |j| j['html'].nil? } ? 0 : PrototypeCapture::BATCH_RETRIES
@@ -920,6 +959,13 @@ module WalkthroughLive
   # as one continuous run on the tapping device, split at the cut into
   # out_dir and next_out_dir, and the end session is the next scene's.
   # rubocop:disable Metrics/ParameterLists
+  # The target diagnostics a capture ran with, masked, beside its frames.
+  MISSES_FILE = PrototypeCapture::MISSES_FILE
+
+  def recheck_misses!(out_dir, scene_id, strict: PrototypeCapture.strict_targets?)
+    PrototypeCapture.recheck_misses!(out_dir, scene_id, strict: strict)
+  end
+
   def capture(session:, board:, scene:, out_dir:, secrets:, browser_session: nil, docker: nil, work: nil, shots: true, compose: nil,
               next_scene: nil, next_out_dir: nil)
     # rubocop:enable Metrics/ParameterLists
@@ -939,6 +985,11 @@ module WalkthroughLive
     secrets = secrets.with(headers(board, scene).values)
     result = guard(secrets) { PrototypeCapture.run_with_retry(session, code, retries: retries_for(jobs), launch_args: launch, timeout_ms: timeout) }
     runs = result['devices']
+    # Target diagnostics quote page text, which can echo an env-sourced value.
+    runs.each do |r|
+      r['misses'] = PrototypeCapture.display_misses(secrets.mask_deep(r['misses']))
+      PrototypeCapture.report_misses!(r['misses'], "scene #{scene['id']} (#{r['name']})")
+    end
     lead = cut ? runs.find { |r| r['name'] == cut['device'] } : runs.first
     return lead['session'] unless shots
 
@@ -1077,6 +1128,7 @@ module WalkthroughLive
       links = runs.flat_map { |r| Array(r['links']) }.uniq.map { |href| WalkthroughCompose.parse_link(href).merge('href' => href) }
       File.write(File.join(out_dir, 'links.json'), JSON.pretty_generate(@secrets.mask_deep(links)))
       PrototypeUxLint.write(out_dir, @secrets.mask_deep(report(runs)))
+      File.write(File.join(out_dir, WalkthroughLive::MISSES_FILE), JSON.pretty_generate(@secrets.mask_deep(runs.flat_map { |r| Array(r['misses']) }.uniq)))
       File.write(File.join(out_dir, 'end-state.json'), "null\n")
     end
 

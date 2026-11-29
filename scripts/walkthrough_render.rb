@@ -413,7 +413,10 @@ module WalkthroughRender
         nxt = WalkthroughLive.pair_next(@board, scene)
         halves = [ scene, nxt ].compact
         next unless halves.any? { |s| capture_target?(s) }
-        next if halves.all? { |s| captured?(s, prep(s, memo)) && !recapture?(s, memo) }
+        if halves.all? { |s| captured?(s, prep(s, memo)) && !recapture?(s, memo) }
+          halves.each { |s| WalkthroughLive.recheck_misses!(prep(s, memo)[:out_dir], s['id']) }
+          next
+        end
 
         say("#{scene['id']}: capturing #{scene_frames(scene)} live frames#{" with #{nxt['id']} as one navigate run" if nxt}")
         start = start_session(session, scene, sessions)
@@ -488,7 +491,12 @@ module WalkthroughRender
         next if broll?(scene) || live?(scene)
 
         prep = prep(scene, memo)
-        next if captured?(scene, prep) || !capture_target?(scene)
+        next unless capture_target?(scene)
+
+        if captured?(scene, prep)
+          PrototypeCapture.recheck_misses!(prep[:out_dir], scene['id'])
+          next
+        end
 
         warn_unmatched_remap(scene, prep)
         duration = PrototypeCapture.scene_duration(scene)
