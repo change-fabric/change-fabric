@@ -188,10 +188,18 @@ module PrototypeCapture
       // last look's state comes back either way.
       const poll = async (sel, want, ms) => {
         const until = Date.now() + ms;
-        for (;;) {
-          const got = await seen(sel);
-          if (got >= want || Date.now() >= until) return got;
-          await new Promise((r) => setTimeout(r, 50));
+        let released = false;
+        try {
+          for (;;) {
+            const got = await seen(sel);
+            if (got >= want || Date.now() >= until) return got;
+            if (!released && io.release) { released = true; await io.release(); }
+            const slept = Date.now();
+            await new Promise((r) => setTimeout(r, 50));
+            st.waited = (st.waited || 0) + (Date.now() - slept);
+          }
+        } finally {
+          if (released && io.hold) await io.hold();
         }
       };
       const present = async (sel) => (await poll(sel, 1, lazy)) > 0;
@@ -917,6 +925,12 @@ module PrototypeCapture
 
   # One line per missing move, hover or wait target: the scene, the op and
   # its t_ms, and the selector.
+  # Misses ready to report and keep: a census's raw tag and text become the
+  # display label (after masking), so the page text is never stored.
+  def display_misses(misses)
+    Array(misses).map { |m| m.key?('tag') ? m.except('tag', 'text').merge('label' => miss_label(m)) : m }.uniq
+  end
+
   # The element a census names, shaped for display only after masking: the
   # raw text is what a secret is matched against, so it is neither escaped
   # nor truncated in the page. A miss from an older capture carries `label`.
@@ -1030,6 +1044,7 @@ module PrototypeCapture
       measured = result['frames'].sum(&:bytesize) / [ result['frames'].size, 1 ].max
       size = batch_size(viewport, bytes_per_frame: measured)
     end
+    misses = display_misses(misses)
     File.write(File.join(out_dir, MISSES_FILE), JSON.pretty_generate(misses))
     report_misses!(misses, "scene #{label}")
     File.write(File.join(out_dir, 'cursor.json'), JSON.pretty_generate(cursor_path(positions)))

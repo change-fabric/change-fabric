@@ -616,10 +616,12 @@ module WalkthroughLive
   # screencast keeps the latest frame; each tick, at a fixed fps from the
   # moment the page is ready, samples it. Unique frames travel once and
   # `ticks` maps each frame to one.
-  # Note on the capture loop: a selector wait or a lazy target poll takes real
-  # time, so the recording clock shifts by it and later frames and inputs keep
-  # their authored spacing; a wait also releases a frame-clock page's held
-  # requestAnimationFrame callbacks, or an element rendered in one could never
+  # Note on the capture loop: any target poll that has to sleep (a selector
+  # wait, or a lazy scroll, glide, move or hover target) adds the time it slept
+  # to st.waited, and the recording clock shifts by it so later frames and
+  # inputs keep their authored spacing. A sleeping poll also releases a
+  # frame-clock page's held requestAnimationFrame callbacks (io.release) and
+  # holds them again after (io.hold), or an element rendered in one could never
   # appear within the wait.
   def run_device_js(board, scene)
     wait = DEFAULT_WAIT.merge(scene['wait'] || {})
@@ -708,7 +710,8 @@ module WalkthroughLive
         const linkFrames = [];
         const st = { pos: { x: dev.w / 2, y: dev.h / 2 }, from: null, down: false, resting: null };
         st.from = st.pos;
-        const dispatch = (#{PrototypeCapture::DISPATCH_JS})(page, { aim, mobile: !!dev.mobile, st, lazyMs: #{LAZY_TARGET_MS}, miss: (ev) => misses.push(ev) });
+        const dispatch = (#{PrototypeCapture::DISPATCH_JS})(page, { aim, mobile: !!dev.mobile, st, lazyMs: #{LAZY_TARGET_MS}, miss: (ev) => misses.push(ev),
+          release: () => frameCall("__cfFrameRelease"), hold: () => frameCall("__cfFrameHold") });
         const frameCall = (name, ms) => (frameClock ? safe(() => page.evaluate((n, v) => window[n] && window[n](v), name, ms), null) : null);
         await frameCall("__cfFrameHold");
         let t0 = Date.now();
@@ -718,11 +721,9 @@ module WalkthroughLive
             // The navigate tap must land on its target: when both scenes share
             // a url, the url check alone passes on a tap that hit nothing.
             if (ev.kind === "release" && ev.navigate) tapLanded = await landsOn(ev.target);
-            const began = Date.now();
-            if (ev.kind === "wait_for") await frameCall("__cfFrameRelease");
             await dispatch(ev);
-            if (ev.kind === "wait_for") await frameCall("__cfFrameHold");
-            if (ev.kind === "wait_for" || ev.kind === "scroll") t0 += Date.now() - began;
+            t0 += st.waited || 0;
+            st.waited = 0;
           }
           // The cut: the incoming scene's first frame must show the painted
           // destination, never a blank page mid-load. Recording pauses (the
@@ -890,11 +891,15 @@ module WalkthroughLive
     [ ChangeDocker::Browserless::FUNCTION_TIMEOUT_MS, run + CAPTURE_MARGIN_MS ].max
   end
 
-  # The most real time a scene's selector waits can take: each wait's
-  # timeout, summed over every device's ops (a conservative bound).
+  # The most real time a scene's target polls can take, summed over every
+  # device's ops (a conservative bound): each selector wait's timeout, and the
+  # lazy-target poll of each scroll, move or hover.
   def wait_allowance_ms(scene)
     all_interactions(scene).sum do |op|
-      op['op'] == 'wait' && op['selector'] ? (op['timeout_ms'] || PrototypeCapture::WAIT_FOR_MS) : 0
+      if op['op'] == 'wait' then op['selector'] ? (op['timeout_ms'] || PrototypeCapture::WAIT_FOR_MS) : 0
+      elsif %w[scroll move hover].include?(op['op']) && op['target'] then LAZY_TARGET_MS
+      else 0
+      end
     end
   end
 
@@ -981,7 +986,10 @@ module WalkthroughLive
     result = guard(secrets) { PrototypeCapture.run_with_retry(session, code, retries: retries_for(jobs), launch_args: launch, timeout_ms: timeout) }
     runs = result['devices']
     # Target diagnostics quote page text, which can echo an env-sourced value.
-    runs.each { |r| PrototypeCapture.report_misses!(secrets.mask_deep(r['misses']), "scene #{scene['id']} (#{r['name']})") }
+    runs.each do |r|
+      r['misses'] = PrototypeCapture.display_misses(secrets.mask_deep(r['misses']))
+      PrototypeCapture.report_misses!(r['misses'], "scene #{scene['id']} (#{r['name']})")
+    end
     lead = cut ? runs.find { |r| r['name'] == cut['device'] } : runs.first
     return lead['session'] unless shots
 
@@ -1120,7 +1128,7 @@ module WalkthroughLive
       links = runs.flat_map { |r| Array(r['links']) }.uniq.map { |href| WalkthroughCompose.parse_link(href).merge('href' => href) }
       File.write(File.join(out_dir, 'links.json'), JSON.pretty_generate(@secrets.mask_deep(links)))
       PrototypeUxLint.write(out_dir, @secrets.mask_deep(report(runs)))
-      File.write(File.join(out_dir, WalkthroughLive::MISSES_FILE), JSON.pretty_generate(@secrets.mask_deep(runs.flat_map { |r| Array(r['misses']) })))
+      File.write(File.join(out_dir, WalkthroughLive::MISSES_FILE), JSON.pretty_generate(@secrets.mask_deep(runs.flat_map { |r| Array(r['misses']) }.uniq)))
       File.write(File.join(out_dir, 'end-state.json'), "null\n")
     end
 

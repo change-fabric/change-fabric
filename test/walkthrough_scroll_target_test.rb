@@ -100,12 +100,13 @@ class WalkthroughScrollTargetTest < Minitest::Test
     assert_includes PrototypeCapture::DISPATCH_JS, "scroll target not found after"
   end
 
-  # A selector wait or lazy poll takes real time: the recording clock shifts
-  # by it so later frames and inputs keep their authored spacing.
-  def test_live_capture_shifts_the_clock_by_a_selector_wait
+  # A poll that has to sleep adds that time to st.waited, which shifts the
+  # recording clock, so later frames and inputs keep their authored spacing.
+  def test_live_capture_shifts_the_clock_by_the_time_a_poll_slept
     scene = { "id" => "s", "screen" => { "url" => "https://app.localhost/" } }
     js = WalkthroughLive.run_device_js({ "viewport" => { "w" => 1280, "h" => 720 } }, scene)
-    assert_includes js, 'if (ev.kind === "wait_for" || ev.kind === "scroll") t0 += Date.now() - began;'
+    assert_includes js, "t0 += st.waited || 0;"
+    assert_includes PrototypeCapture::DISPATCH_JS, "st.waited = (st.waited || 0) + (Date.now() - slept);"
   end
 
   # Ambiguous-selector diagnostics quote page text, so an env value echoed by
@@ -147,14 +148,28 @@ class WalkthroughScrollTargetTest < Minitest::Test
     assert_equal %w[wait_for scroll], t.events_by_frame[frame].map { |e| e["kind"] }
   end
 
-  def test_wait_release_the_frame_clock_and_selector_waits_extend_the_capture_budget
+  def test_a_sleeping_poll_releases_the_frame_clock_and_lazy_polls_extend_the_capture_budget
     scene = { "id" => "s", "screen" => { "url" => "https://app.localhost/" }, "frame_clock" => true }
     js = WalkthroughLive.run_device_js({ "viewport" => { "w" => 1280, "h" => 720 } }, scene)
-    assert_includes js, 'if (ev.kind === "wait_for") await frameCall("__cfFrameRelease");'
-    assert_includes js, 'if (ev.kind === "wait_for") await frameCall("__cfFrameHold");'
+    assert_includes js, 'release: () => frameCall("__cfFrameRelease"), hold: () => frameCall("__cfFrameHold")'
+    assert_includes PrototypeCapture::DISPATCH_JS, "if (!released && io.release) { released = true; await io.release(); }"
+    assert_includes PrototypeCapture::DISPATCH_JS, "if (released && io.hold) await io.hold();"
     board = { "viewport" => { "w" => 1280, "h" => 720 } }
     waits = scene.merge("interactions" => Array.new(4) { |i| { "t_ms" => i * 100, "op" => "wait", "selector" => "#x#{i}", "timeout_ms" => 30_000 } })
     assert_operator WalkthroughLive.capture_timeout_ms(board, waits), :>=, 120_000 + WalkthroughLive::CAPTURE_MARGIN_MS
+    lazy = scene.merge("interactions" => Array.new(100) { |i| { "t_ms" => i * 10, "op" => "hover", "target" => "#h#{i}" } })
+    assert_operator WalkthroughLive.capture_timeout_ms(board, lazy), :>=, 100 * WalkthroughLive::LAZY_TARGET_MS + WalkthroughLive::CAPTURE_MARGIN_MS
+  end
+
+  # What is reported and kept is the display label, never the raw page text,
+  # and one miss seen by several devices is kept once.
+  def test_display_misses_drop_raw_text_and_dedupe
+    raw = { "kind" => "click", "target" => "b", "op" => 0, "t_ms" => 0, "count" => 2, "tag" => "button", "text" => "Hi " + ("z" * 100) }
+    shown = PrototypeCapture.display_misses([ raw, raw.dup ])
+    assert_equal 1, shown.size
+    refute shown.first.key?("text")
+    refute shown.first.key?("tag")
+    assert_operator shown.first["label"].length, :<, 70
   end
 
   # The census returns the element's raw text: a secret with a quote or
