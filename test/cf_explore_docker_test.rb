@@ -22,6 +22,8 @@ class CfExploreDockerTest < Minitest::Test
     <button id="toggle" onclick="this.textContent = 'Toggled'">Toggle</button>
     <button id="save" onclick="fetch('/api/save', { method: 'POST', body: 'x' }).then(() => { this.textContent = 'Saved' }).catch(() => { this.textContent = 'Save failed' })">Save</button>
     <label>Name <input id="name"></label>
+    <a href="/popup" target="_blank">Open in new tab</a>
+    <button onclick="window.open('/popup')">Pop out</button>
   HTML
   TWO = "<!doctype html><title>Two</title><h1>Page two</h1><button>Delete account</button>"
 
@@ -72,6 +74,7 @@ class CfExploreDockerTest < Minitest::Test
     @posts << path if method == "POST"
     body = case path
     when "/two" then TWO
+    when "/popup" then "<!doctype html><title>Popup</title><h1>Popup page</h1>"
     when "/api/save" then "ok"
     else PAGE
     end
@@ -160,6 +163,33 @@ class CfExploreDockerTest < Minitest::Test
     blocked = steps(dir).select { |row| row["op"] == "blocked" }
     assert_equal [ "origin_not_allowed" ], blocked.map { |row| row["reason"] }
     assert_match(/Fixture/, CfExplore.observe(dir)["title"])
+  end
+
+  def test_popups_open_in_place_so_the_guard_still_covers_them
+    dir = begin_session
+    CfExplore.act(dir, op: "click", ref: ref_for(CfExplore.observe(dir), "link", "Open in new tab"))
+    assert_equal "Popup", CfExplore.observe(dir)["title"]
+    CfExplore.act(dir, op: "back")
+    CfExplore.act(dir, op: "click", ref: ref_for(CfExplore.observe(dir), "button", "Pop out"))
+    sleep 0.5
+    assert_equal "Popup", CfExplore.observe(dir)["title"]
+    assert_empty steps(dir).select { |row| row["op"] == "popup_blocked" }
+  end
+
+  def test_secret_query_values_never_reach_the_step_log
+    dir = begin_session("start_url" => "http://localhost:#{@port}/?token=startsecret")
+    CfExplore.act(dir, op: "goto", value: "http://localhost:#{@port}/two?token=gotosecret&page=2")
+    log = File.read(File.join(dir, "steps.jsonl"))
+    refute_includes log, "startsecret"
+    refute_includes log, "gotosecret"
+    assert_includes log, "token=redacted"
+    assert_includes log, "page=2"
+  end
+
+  def test_the_session_is_on_its_start_page_when_start_returns
+    dir = begin_session
+    assert_equal "Fixture", CfExplore.observe(dir)["title"]
+    assert_equal [ true ], steps(dir).select { |row| row["op"] == "goto" }.map { |row| row["start"] }
   end
 
   def test_a_risky_action_needs_approval_and_the_step_budget_is_enforced

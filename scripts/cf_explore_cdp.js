@@ -152,12 +152,14 @@ class Cdp {
       this.ws.send(JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) }))
     })
   }
-  on(handler) { this.handlers.push(handler) }
+  on(handler) { this.handlers.push(handler); return handler }
+  off(handler) { this.handlers = this.handlers.filter((h) => h !== handler) }
   close() { try { this.ws.close() } catch { /* already gone */ } }
 }
 
 const cdp = new Cdp(WS_URL)
 let sid = null
+let mainTargetId = null
 const page = (method, params) => cdp.send(method, params, sid)
 
 // ---- session state --------------------------------------------------------
@@ -206,12 +208,44 @@ function wireEvents() {
     } else if (method === 'Page.frameNavigated' && !params.frame?.parentId) {
       generation += 1
       refs = new Map()
+    } else if (method === 'Target.attachedToTarget') {
+      onNewTarget(params)
     } else if (method === 'Page.javascriptDialogOpening') {
       appendStep({ op: 'dialog', dialog: params.type, text: clip(params.message) })
       page('Page.handleJavaScriptDialog', { accept: params.type === 'alert' }).catch(() => {})
     }
   })
 }
+
+// A new top-level target (a popup, a worker) is a second browser the guard has
+// not seen. It arrives paused; close a page before it runs a single request,
+// and put the same interception on anything else before letting it start.
+async function onNewTarget(params) {
+  const info = params.targetInfo || {}
+  if (info.targetId === mainTargetId) return
+  const child = params.sessionId
+  try {
+    if (info.type === 'page') {
+      if (info.openerId) appendStep({ op: 'popup_blocked', reason: 'new_target', url: redactUrl(info.url || '') })
+      await cdp.send('Target.closeTarget', { targetId: info.targetId })
+      return
+    }
+    await cdp.send('Fetch.enable', { patterns: [{ urlPattern: '*' }] }, child).catch(() => {})
+    await cdp.send('Runtime.runIfWaitingForDebugger', {}, child)
+  } catch { /* the target went away */ }
+}
+
+// Pages are made to open in place, so a click on target=_blank or a
+// window.open stays in the one guarded page instead of spawning another.
+const IN_PLACE = `(() => {
+  window.open = function (url) { if (url) location.href = url; return null }
+  const strip = (event) => {
+    const el = event.target && event.target.closest ? event.target.closest('a[target], form[target]') : null
+    if (el) el.removeAttribute('target')
+  }
+  addEventListener('click', strip, true)
+  addEventListener('submit', strip, true)
+})()`
 
 async function onPaused(params) {
   const { requestId, request } = params
@@ -228,8 +262,9 @@ async function onPaused(params) {
 
 function waitEvent(name, ms) {
   return new Promise((resolve) => {
-    const timer = setTimeout(() => resolve(false), ms)
-    cdp.on((method) => { if (method === name) { clearTimeout(timer); resolve(true) } })
+    const done = (hit) => { clearTimeout(timer); cdp.off(handler); resolve(hit) }
+    const timer = setTimeout(() => done(false), ms)
+    const handler = cdp.on((method) => { if (method === name) done(true) })
   })
 }
 
@@ -374,6 +409,12 @@ async function navigate(raw, how) {
   refs = new Map()
 }
 
+function stepValue(op, entry, value) {
+  if (op === 'goto' && value) return redactUrl(value)
+  if (op === 'fill') return /(pass|secret|token|card|ssn)/i.test(entry.name) ? '[redacted]' : String(value)
+  return value
+}
+
 async function act(args, reqGeneration) {
   const elapsedMin = (Date.now() - startedAt) / 60000
   if (acts >= charter.step_budget) throw new OpError('budget_exhausted', `step budget of ${charter.step_budget} is spent`)
@@ -426,7 +467,7 @@ async function act(args, reqGeneration) {
   acts += 1
   const url = await evalPage('location.href')
   const row = appendStep({ op, ref: args.ref, target: entry ? { role: entry.role, name: entry.name } : undefined,
-    value: op === 'fill' ? (/(pass|secret|token|card|ssn)/i.test(entry.name) ? '[redacted]' : String(value)) : value,
+    value: stepValue(op, entry, value),
     url: redactUrl(url), generation, ...detail })
   return { n: row.n, acts, remaining: charter.step_budget - acts, url: redactUrl(url), generation }
 }
@@ -537,21 +578,26 @@ async function boot() {
   cdp.onclose = () => { if (!finalizing) finalize('browser_lost', 'failed') }
   wireEvents()
   const { targetId } = await cdp.send('Target.createTarget', { url: 'about:blank' })
+  mainTargetId = targetId
   const attached = await cdp.send('Target.attachToTarget', { targetId, flatten: true })
   sid = attached.sessionId
+  await cdp.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true })
   for (const domain of ['Page', 'Runtime', 'Network', 'Log', 'DOM', 'Accessibility']) await page(`${domain}.enable`)
   await page('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false })
   await page('Fetch.enable', { patterns: [{ urlPattern: '*' }] })
+  await page('Page.addScriptToEvaluateOnNewDocument', { source: IN_PLACE })
+  // The first page is loaded before the session reports ready, so the caller's
+  // first observe never sees about:blank or races a pending navigation.
+  if (charter.start_url) {
+    try {
+      await navigate(charter.start_url, 'goto')
+      appendStep({ op: 'goto', value: redactUrl(charter.start_url), url: redactUrl(containerize(charter.start_url)), start: true })
+    } catch (err) { appendStep({ op: 'goto', ok: false, error: clip(err.message), url: redactUrl(charter.start_url), start: true }) }
+  }
   serve()
   patchSession({ state: 'ready', pid: process.pid, socket: sockPath, ready_at: now() })
   setTimeout(() => finalize('watchdog'), WATCHDOG_MS).unref()
   setInterval(() => { if (Date.now() - lastRequestAt >= IDLE_MS) finalize('idle') }, Math.min(5000, Math.max(100, IDLE_MS / 4))).unref()
-  if (charter.start_url) {
-    try {
-      await navigate(charter.start_url, 'goto')
-      appendStep({ op: 'goto', value: charter.start_url, url: redactUrl(containerize(charter.start_url)), start: true })
-    } catch (err) { appendStep({ op: 'goto', ok: false, error: clip(err.message), url: charter.start_url }) }
-  }
 }
 
 for (const signal of ['SIGTERM', 'SIGINT']) process.on(signal, () => { finalize(signal.toLowerCase()) })

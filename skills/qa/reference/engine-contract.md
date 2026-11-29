@@ -60,6 +60,9 @@ Safety, enforced by the daemon on the page's own requests:
   is blocked and recorded as a `blocked` step. `localhost`, `127.0.0.1` and
   `[::1]` are rewritten to `host.docker.internal`, the route the container uses
   to reach the host, in both the list and `goto` values.
+- One page. Links with `target` and `window.open` open in place, so the guard
+  covers them; any other new browser target is auto-attached paused and closed
+  (a popup) or given the same interception (a worker) before it runs.
 - Environment. `local`, `preview`, `staging` or `production`. `production` is
   refused at `start` unless `--allow-production` is passed, which the skill
   does only after the human confirms it with `AskUserQuestion`.
@@ -135,8 +138,8 @@ short) carrying newline-delimited JSON:
 - Every `observe` returns a `generation`; a ref is `<generation>.<n>`. A ref from
   an older generation, or one whose node is gone, is rejected with `stale_ref`
   and the caller observes again. Navigation starts a new generation.
-- `start` returns only after the daemon writes `ready` and its pid to
-  `session.json`. `stop` sends `shutdown`; the daemon replies `closing`,
+- `start` returns only after the daemon has loaded `start_url` and written
+  `ready` and its pid to `session.json`. `stop` sends `shutdown`; the daemon replies `closing`,
   finalizes, and exits.
 - A missing socket or dead pid is `dead_session` with the session dir, and a
   silent daemon is `timeout`; nothing hangs.
