@@ -111,11 +111,11 @@ class WalkthroughScrollTargetTest < Minitest::Test
   # Ambiguous-selector diagnostics quote page text, so an env value echoed by
   # the app is masked before the warning reaches stderr.
   def test_target_diagnostics_are_masked_before_they_are_reported
-    secret = "hunter2-token-value"
+    secret = "pa\"ss\\word-" + ("x" * 60)
     scene = { "id" => "s", "screen" => { "url" => "https://app.localhost/" } }
     board = { "viewport" => { "w" => 1280, "h" => 720 }, "scenes" => [ scene ] }
     secrets = WalkthroughLive::Secrets.new([ "CF_TEST_SECRET" ], env: { "CF_TEST_SECRET" => secret })
-    miss = { "kind" => "click", "target" => "button", "op" => 0, "t_ms" => 0, "count" => 2, "label" => "<button> \"#{secret}\"" }
+    miss = { "kind" => "click", "target" => "button", "op" => 0, "t_ms" => 0, "count" => 2, "tag" => "button", "text" => "Sign in #{secret} now" }
     result = { "devices" => [ { "name" => "desktop", "misses" => [ miss ], "session" => { "url" => "https://app.localhost/" } } ] }
     original = PrototypeCapture.method(:run_with_retry)
     PrototypeCapture.define_singleton_method(:run_with_retry) { |*, **| result }
@@ -155,5 +155,25 @@ class WalkthroughScrollTargetTest < Minitest::Test
     board = { "viewport" => { "w" => 1280, "h" => 720 } }
     waits = scene.merge("interactions" => Array.new(4) { |i| { "t_ms" => i * 100, "op" => "wait", "selector" => "#x#{i}", "timeout_ms" => 30_000 } })
     assert_operator WalkthroughLive.capture_timeout_ms(board, waits), :>=, 120_000 + WalkthroughLive::CAPTURE_MARGIN_MS
+  end
+
+  # The census returns the element's raw text: a secret with a quote or
+  # backslash, or one longer than the display limit, is masked before any
+  # escaping or truncation shapes it for display.
+  def test_the_census_names_the_element_from_raw_text_after_masking
+    assert_includes PrototypeCapture::DISPATCH_JS, 'text: els.length ? (els[0].getAttribute("aria-label") || els[0].textContent || "").slice(0, 2000) : ""'
+    refute_includes PrototypeCapture::DISPATCH_JS, "JSON.stringify((els[0]"
+    miss = { "kind" => "click", "target" => "b", "op" => 0, "t_ms" => 0, "count" => 2, "tag" => "summary", "text" => "  Bill\n  ing " + ("y" * 80) }
+    line = PrototypeCapture.miss_lines([ miss ], "s").first
+    assert_includes line, '<summary> "Bill ing yyyyyyyy'
+    assert_operator line[/"[^"]*"/].length, :<=, 42
+  end
+
+  def test_prototype_misses_are_kept_and_rechecked_under_strict_targets
+    Dir.mktmpdir do |dir|
+      File.write(File.join(dir, PrototypeCapture::MISSES_FILE), JSON.generate([ { "kind" => "hover", "target" => "#gone", "op" => 1, "t_ms" => 500 } ]))
+      assert_raises(PrototypeCapture::TargetMissError) { PrototypeCapture.recheck_misses!(dir, "p1", strict: true) }
+      assert_nil PrototypeCapture.recheck_misses!(dir, "p1", strict: false)
+    end
   end
 end

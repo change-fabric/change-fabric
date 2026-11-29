@@ -491,7 +491,12 @@ module WalkthroughRender
         next if broll?(scene) || live?(scene)
 
         prep = prep(scene, memo)
-        next if captured?(scene, prep) || !capture_target?(scene)
+        next unless capture_target?(scene)
+
+        if captured?(scene, prep)
+          PrototypeCapture.recheck_misses!(prep[:out_dir], scene['id'])
+          next
+        end
 
         warn_unmatched_remap(scene, prep)
         duration = PrototypeCapture.scene_duration(scene)

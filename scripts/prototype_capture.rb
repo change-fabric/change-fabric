@@ -208,9 +208,10 @@ module PrototypeCapture
         if (ev.first === false || !ev.target) return;
         const c = await page.$$eval(ev.target, (els) => ({
           count: els.length,
-          label: els.length ? `<${els[0].tagName.toLowerCase()}> ${JSON.stringify((els[0].getAttribute("aria-label") || els[0].textContent || "").trim().replace(/\\s+/g, " ").slice(0, 40))}` : ""
+          tag: els.length ? els[0].tagName.toLowerCase() : "",
+          text: els.length ? (els[0].getAttribute("aria-label") || els[0].textContent || "").slice(0, 2000) : ""
         })).catch(() => ({ count: 0 }));
-        if (c.count > 1) miss(ev, { count: c.count, label: c.label });
+        if (c.count > 1) miss(ev, { count: c.count, tag: c.tag, text: c.text });
       };
       const reach = async (ev) => {
         if ((ev.first !== false) && !(await present(ev.target))) { miss(ev); return null; }
@@ -916,11 +917,20 @@ module PrototypeCapture
 
   # One line per missing move, hover or wait target: the scene, the op and
   # its t_ms, and the selector.
+  # The element a census names, shaped for display only after masking: the
+  # raw text is what a secret is matched against, so it is neither escaped
+  # nor truncated in the page. A miss from an older capture carries `label`.
+  def miss_label(miss)
+    return miss['label'].to_s unless miss['tag']
+
+    "<#{miss['tag']}> #{JSON.generate(miss['text'].to_s.gsub(/\s+/, ' ').strip[0, 40])}"
+  end
+
   def miss_lines(misses, label)
     Array(misses).map do |m|
       op = "#{m['kind'] == 'wait_for' ? 'wait' : m['kind'].to_s.delete_suffix('_step')} op #{m['op']} at t_ms #{m['t_ms']}"
       if m['count']
-        "#{label}: #{op} selector matches #{m['count']} elements, acted on index 0 #{m['label']}: #{m['target']}"
+        "#{label}: #{op} selector matches #{m['count']} elements, acted on index 0 #{miss_label(m)}: #{m['target']}"
       elsif m['kind'] == 'wait_for'
         "#{label}: #{op} never saw its selector visible within #{m['timeout_ms']}ms: #{m['target']}"
       elsif m['kind'] == 'wait'
@@ -929,6 +939,22 @@ module PrototypeCapture
         "#{label}: #{m['kind'].delete_suffix('_step')} op #{m['op']} at t_ms #{m['t_ms']} matched nothing: #{m['target']}"
       end
     end
+  end
+
+  # The target diagnostics a capture ran with, kept beside its frames.
+  MISSES_FILE = 'target-misses.json'
+
+  # A cached capture is reused without filming, so strict targets re-read the
+  # diagnostics it was filmed with: footage known to have missed a target
+  # never passes a strict render. Without strict mode it stays silent (the
+  # warning was printed when the scene was filmed).
+  def recheck_misses!(out_dir, scene_id, strict: strict_targets?)
+    path = File.join(out_dir, MISSES_FILE)
+    return unless strict && File.file?(path)
+
+    report_misses!(Array(JSON.parse(File.read(path))), "scene #{scene_id} (cached capture)", strict: true)
+  rescue JSON::ParserError
+    nil
   end
 
   # Prints each miss to stderr, then raises under strict targets, so a
@@ -1004,6 +1030,7 @@ module PrototypeCapture
       measured = result['frames'].sum(&:bytesize) / [ result['frames'].size, 1 ].max
       size = batch_size(viewport, bytes_per_frame: measured)
     end
+    File.write(File.join(out_dir, MISSES_FILE), JSON.pretty_generate(misses))
     report_misses!(misses, "scene #{label}")
     File.write(File.join(out_dir, 'cursor.json'), JSON.pretty_generate(cursor_path(positions)))
     write_boxes(out_dir, boxes, viewport)
