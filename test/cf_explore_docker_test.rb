@@ -28,6 +28,10 @@ class CfExploreDockerTest < Minitest::Test
   def setup
     skip "docker not available" unless ChangeDocker.available?
     skip "node not available" unless system("node", "--version", out: File::NULL, err: File::NULL)
+    # The engine refuses under CI; these tests stand in for a local session, so
+    # the daemon and the bundle writer it spawns must not see the CI variables.
+    @ci_env = ENV.to_h.slice("CI", "GITHUB_ACTIONS")
+    @ci_env.each_key { |name| ENV.delete(name) }
     @root = Dir.mktmpdir("cf-explore-docker")
     @old_root = ENV["CF_QA_SESSIONS_DIR"]
     ENV["CF_QA_SESSIONS_DIR"] = @root
@@ -48,6 +52,7 @@ class CfExploreDockerTest < Minitest::Test
     @server&.close
     ENV["CF_QA_SESSIONS_DIR"] = @old_root
     ENV.delete("CF_EXPLORE_IDLE_MS")
+    (@ci_env || {}).each { |name, value| ENV[name] = value }
     FileUtils.rm_rf(@root) if @root
   end
 
