@@ -17,7 +17,7 @@ import { spawn } from 'node:child_process'
 
 const argv = process.argv.slice(2)
 const flag = (name) => { const i = argv.indexOf(name); return i >= 0 ? argv[i + 1] : undefined }
-const DIR = flag('--session-dir')
+const DIR = flag('--session-dir') ? path.resolve(flag('--session-dir')) : undefined
 const HANDOFF = flag('--handoff')
 const RUBY = flag('--ruby') || 'ruby'
 const WS_URL = process.env.CF_EXPLORE_WS

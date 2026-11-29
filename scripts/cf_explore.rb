@@ -69,7 +69,7 @@ module CfExplore
   module_function
 
   def sessions_root
-    ENV['CF_QA_SESSIONS_DIR'] || File.join(Dir.home, '.claude', 'cf', 'qa-sessions')
+    File.expand_path(ENV['CF_QA_SESSIONS_DIR'] || File.join(Dir.home, '.claude', 'cf', 'qa-sessions'))
   end
 
   def in_ci?
@@ -385,12 +385,22 @@ module CfExplore
     errors = validate_finding(finding)
     raise Error.new('bad_finding', errors.join('; '), errors: errors) unless errors.empty?
 
-    file = File.join(dir, 'findings.jsonl')
-    count = File.file?(file) ? File.readlines(file).size : 0
-    record = finding.merge('id' => format('F-%03d', count + 1), 'created_at' => Time.now.utc.iso8601)
-    File.open(file, 'a', 0o600) { |io| io.puts(JSON.generate(record)) }
+    record = append_finding(File.join(dir, 'findings.jsonl'), finding)
     refresh_bundle(dir, wait)
     record
+  end
+
+  # Id allocation and the append are one step under an exclusive lock on the
+  # file, so concurrent callers never share an id.
+  def append_finding(file, finding)
+    File.open(file, 'a+', 0o600) do |io|
+      io.flock(File::LOCK_EX)
+      io.rewind
+      record = finding.merge('id' => format('F-%03d', io.each_line.count + 1), 'created_at' => Time.now.utc.iso8601)
+      io.puts(JSON.generate(record))
+      io.flush
+      record
+    end
   end
 
   # A finding accepted while a session is finalizing, or after it ended (the

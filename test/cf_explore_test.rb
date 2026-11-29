@@ -218,6 +218,24 @@ class CfExploreTest < Minitest::Test
     assert_includes File.read(File.join(dir, "handoff.md")), "Mid flight"
   end
 
+  def test_concurrent_findings_never_share_an_id
+    dir = make_session
+    threads = Array.new(8) do |t|
+      Thread.new { 5.times { |i| CfExplore.add_finding(dir, { "title" => "t#{t}-#{i}", "triage" => "bug", "repro_steps" => [ "x" ] }) } }
+    end
+    threads.each(&:join)
+    ids = CfExploreHandoff.read_jsonl(File.join(dir, "findings.jsonl")).map { |row| row["id"] }
+    assert_equal 40, ids.size
+    assert_equal ids.size, ids.uniq.size
+    assert_equal (1..40).map { |n| format("F-%03d", n) }, ids.sort
+  end
+
+  def test_a_relative_session_store_override_is_made_absolute
+    ENV["CF_QA_SESSIONS_DIR"] = "./qa-sessions"
+    assert_equal File.expand_path("./qa-sessions"), CfExplore.sessions_root
+    assert CfExplore.sessions_root.start_with?("/")
+  end
+
   def test_only_a_bug_gets_a_spec_stub_and_it_lands_in_the_session_dir
     steps = [ { "n" => 1, "op" => "goto", "value" => "http://localhost:3000/cart", "url" => "x" },
               { "n" => 2, "op" => "fill", "target" => { "role" => "textbox", "name" => "Coupon" }, "value" => "ZZZ" },

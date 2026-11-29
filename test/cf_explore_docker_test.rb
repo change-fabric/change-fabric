@@ -210,6 +210,15 @@ class CfExploreDockerTest < Minitest::Test
     CfExplore.act(guarded, op: "press", value: "Tab")
   end
 
+  def test_a_relative_session_store_override_still_starts_a_session
+    Dir.chdir(@root) do
+      ENV["CF_QA_SESSIONS_DIR"] = "./relative-store"
+      dir = begin_session
+      assert dir.start_with?("/")
+      assert_equal "Fixture", CfExplore.observe(dir)["title"]
+    end
+  end
+
   def test_secret_query_values_never_reach_the_step_log
     dir = begin_session("start_url" => "http://localhost:#{@port}/?token=startsecret")
     CfExplore.act(dir, op: "goto", value: "http://localhost:#{@port}/two?token=gotosecret&page=2")
