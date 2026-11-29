@@ -45,28 +45,46 @@ class ProdApprovalGuard
     return unless @event['tool_name'] == 'Bash'
 
     input = @event['tool_input']
-    command = input.is_a?(Hash) ? input['command'].to_s : ''
-    list = words(command)
+    raw = input.is_a?(Hash) ? input['command'].to_s : ''
+    command, bodies = strip_heredocs(raw)
+    list = words(command) + bodies.flat_map(&:split)
     stream = stream_denial(list)
     return stream if stream
 
-    queued = queue_denial(list, command)
+    queued = queue_denial(list, raw)
     return queued if queued
-    return unless MARKERS.any? { |marker| command.include?(marker) }
+    return unless MARKERS.any? { |marker| raw.include?(marker) }
 
-    inspect_words(list, command)
+    inspect_words(list, raw)
   rescue ArgumentError
-    # Unbalanced quotes (an apostrophe in a heredoc body, say) only matter when
-    # the text names a guarded path; otherwise nothing here applies. Fail closed
-    # for any command that does.
-    return nil unless names_guarded_path?(command)
-
     'an unparseable shell command naming a prod approval path'
   end
 
   private
 
-  def names_guarded_path?(command) = MARKERS.any? { |marker| command.include?(marker) } || command.include?('manual/queue')
+  HEREDOC_TAG = /(?<!<)<<(?!<)-?\s*(?:'([^'\n]+)'|"([^"\n]+)"|\\?([A-Za-z_]\w*))/
+
+  # The command with every heredoc body removed (a body is data, and an
+  # apostrophe in it would make the rest unparseable), and the bodies. Every
+  # check then runs on the stripped command, and the bodies are still scanned
+  # as plain words and substrings. A command still unparseable after stripping
+  # is denied.
+  def strip_heredocs(raw)
+    kept = []
+    bodies = []
+    tags = []
+    raw.each_line do |line|
+      if tags.empty?
+        kept << line
+        tags = line.scan(HEREDOC_TAG).map { |groups| groups.compact.first }
+        bodies << +'' unless tags.empty?
+      else
+        tags.shift if line.strip == tags.first
+        bodies.last << line
+      end
+    end
+    [ kept.join, bodies ]
+  end
 
   # Shell words, plus the words inside any quoted argument (`bash -c '...'`).
   def words(command)

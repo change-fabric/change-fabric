@@ -173,7 +173,20 @@ class ProdApprovalGuardTest < Minitest::Test
   def test_a_heredoc_that_names_an_approval_path_stays_denied
     assert_denied "cat > run.sh <<'EOF'\nruby change_prod_approve.rb 1 # it's\nEOF\ngit push origin topic"
     assert_denied "cat > n.md <<'EOF'\ndon't touch refs/cf-prod/claims\nEOF\ngit push origin refs/cf-prod/claims"
-    assert_denied "cat > n.md <<'EOF'\ndon't run ~/.claude/cf/manual/queue/0016-x.sh\nEOF\ngit push origin topic"
+    assert_denied "bash <<'EOF'\necho don't; ~/.claude/cf/manual/queue/0016-x.sh\nEOF"
+  end
+
+  def test_an_unparseable_command_keeps_the_context_based_guards
+    body = "cat > n.md <<'EOF'\ndon't\nEOF\n"
+    queue = File.join(Dir.mktmpdir, "cf/manual/queue")
+    FileUtils.mkdir_p(queue)
+    assert_equal "deny", decide("#{body}bash custom-name.sh", cwd: queue)
+    Dir.mktmpdir do |repo|
+      FileUtils.mkdir_p(File.join(repo, ".github/workflows"))
+      FileUtils.touch(File.join(repo, ".github/workflows/cf-prod.yml"))
+      assert_equal "deny", decide("#{body}git update-ref --stdin < cmds", cwd: repo)
+      assert_nil decide("#{body}git push origin topic", cwd: repo)
+    end
   end
 
   def test_a_quoted_mention_in_a_commit_message_is_not_an_invocation
