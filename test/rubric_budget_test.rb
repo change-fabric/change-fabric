@@ -22,6 +22,9 @@ class RubricBudgetTest < Minitest::Test
   # Target is about 5000 once the unread backend rubrics are audited; this
   # ceiling only stops growth until then.
   WHOLE_SET_BUDGET = 9000
+  # Roast-only lenses (no auto key) are read only when a roast names them, so
+  # they never reach a session and get their own ceiling.
+  LENS_ONLY_BUDGET = 9500
   MAX_DESCRIPTION_CHARS = 450
   EMPHASIS = /\b(CRITICAL|MUST|IMPORTANT)\b/
 
@@ -50,8 +53,12 @@ class RubricBudgetTest < Minitest::Test
     assert_operator tokens(*surfaced), :<=, TYPICAL_TS_NEXT_BUDGET
   end
 
-  def test_whole_rubric_set_stays_under_the_ceiling
-    assert_operator rubrics.sum { |r| r[:tokens] }, :<=, WHOLE_SET_BUDGET
+  def test_session_loadable_rubrics_stay_under_the_ceiling
+    assert_operator rubrics.select { |r| r[:meta].key?("auto") }.sum { |r| r[:tokens] }, :<=, WHOLE_SET_BUDGET
+  end
+
+  def test_roast_only_lenses_stay_under_their_own_ceiling
+    assert_operator rubrics.reject { |r| r[:meta].key?("auto") }.sum { |r| r[:tokens] }, :<=, LENS_ONLY_BUDGET
   end
 
   def test_review_time_rubrics_are_not_surfaced_while_authoring_below_strict
