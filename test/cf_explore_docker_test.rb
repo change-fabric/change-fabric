@@ -24,6 +24,7 @@ class CfExploreDockerTest < Minitest::Test
     <label>Name <input id="name"></label>
     <a href="/popup" target="_blank">Open in new tab</a>
     <button onclick="window.open('/popup')">Pop out</button>
+    <button onclick="try { new WebSocket('ws://evil.example.com/x'); this.textContent = 'Socket opened' } catch (e) { this.textContent = 'Socket blocked' }">Open socket</button>
   HTML
   TWO = "<!doctype html><title>Two</title><h1>Page two</h1><button>Delete account</button>"
 
@@ -146,7 +147,7 @@ class CfExploreDockerTest < Minitest::Test
     result = CfExplore.stop(dir)
     assert_equal "closed", result["state"]
     assert_equal "stop", result.dig("terminal", "reason")
-    assert_equal %w[stop_accepting flush terminal_status bundle teardown], result.dig("finalize", "stages")
+    assert_equal %w[stop_accepting drain flush terminal_status bundle teardown], result.dig("finalize", "stages")
     handoff = File.read(File.join(dir, "handoff.md"))
     assert_includes handoff, "## Gaps and risks for the human"
     assert_includes handoff, "F-001"
@@ -174,6 +175,23 @@ class CfExploreDockerTest < Minitest::Test
     sleep 0.5
     assert_equal "Popup", CfExplore.observe(dir)["title"]
     assert_empty steps(dir).select { |row| row["op"] == "popup_blocked" }
+  end
+
+  def test_stop_waits_for_an_action_already_running_before_building_the_bundle
+    dir = begin_session
+    CfExplore.observe(dir)
+    worker = Thread.new { CfExplore.act(dir, op: "reload") }
+    sleep 0.15
+    result = CfExplore.stop(dir)
+    assert_equal "closed", result["state"]
+    assert_equal "reload", worker.value.then { steps(dir).find { |row| row["op"] == "reload" }&.fetch("op") }
+    assert_includes File.read(File.join(dir, "handoff.md")), "| reload |"
+  end
+
+  def test_a_websocket_to_an_origin_outside_the_charter_is_refused_in_the_page
+    dir = begin_session
+    CfExplore.act(dir, op: "click", ref: ref_for(CfExplore.observe(dir), "button", "Open socket"))
+    ref_for(CfExplore.observe(dir), "button", "Socket blocked")
   end
 
   def test_secret_query_values_never_reach_the_step_log

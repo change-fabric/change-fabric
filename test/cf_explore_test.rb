@@ -98,6 +98,15 @@ class CfExploreTest < Minitest::Test
     assert(outside.any? { |error| error.include?("start_url") })
   end
 
+  def test_origins_keep_their_brackets_for_ipv6_hosts
+    assert_equal "http://[::1]:3000", CfExplore.origin_of("http://[::1]:3000/path")
+    assert_equal "https://app.example.com", CfExplore.origin_of("https://app.example.com/x")
+    assert_empty CfExplore.validate_charter(charter("allowed_origins" => [ "http://[::1]:3000" ]))
+    draft = CfExplore.draft_charter("Try http://[::1]:3000/home")
+    assert_equal [ "http://[::1]:3000" ], draft["allowed_origins"]
+    assert_equal "local", draft["environment"]
+  end
+
   def test_the_api_backend_needs_a_ceiling_and_the_others_take_none
     assert_raises(CfExplore::Error) { CfExplore.backend_settings("api", nil) }
     assert_raises(CfExplore::Error) { CfExplore.backend_settings("api", 0) }

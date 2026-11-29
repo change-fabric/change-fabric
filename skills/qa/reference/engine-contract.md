@@ -63,6 +63,8 @@ Safety, enforced by the daemon on the page's own requests:
 - One page. Links with `target` and `window.open` open in place, so the guard
   covers them; any other new browser target is auto-attached paused and closed
   (a popup) or given the same interception (a worker) before it runs.
+- WebSockets. Interception does not see them, so the page's `WebSocket` constructor
+  refuses origins outside the list (best effort, inside the page).
 - Environment. `local`, `preview`, `staging` or `production`. `production` is
   refused at `start` unless `--allow-production` is passed, which the skill
   does only after the human confirms it with `AskUserQuestion`.
@@ -150,7 +152,7 @@ States in `session.json`: `starting`, `ready`, `finalizing`, `closed`, `failed`,
 ## Finalization and supervision
 
 The daemon owns finalization, idempotent and recorded stage by stage in
-`session.json`: stop accepting actions (`finalizing`), flush evidence, persist
+`session.json`: stop accepting actions (`finalizing`), drain the action already running (a queued one is refused), flush evidence, persist
 the terminal status, build the bundle through `scripts/cf_explore_handoff.rb`,
 then remove the container. Deadlines: a watchdog finalizes at `timebox_min`
 plus 5 minutes; an idle reaper finalizes after 15 minutes without a request.

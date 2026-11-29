@@ -39,6 +39,7 @@ const charter = JSON.parse(fs.readFileSync(path.join(DIR, 'charter.json'), 'utf8
 const IDLE_MS = Number(process.env.CF_EXPLORE_IDLE_MS) || 15 * 60 * 1000
 const WATCHDOG_MS = Number(process.env.CF_EXPLORE_WATCHDOG_MS) || (charter.timebox_min + 5) * 60 * 1000
 const NAV_WAIT_MS = 15000
+const DRAIN_MS = 30000
 const TEXT_LIMIT = 512
 const NODE_LIMIT = 200
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS'])
@@ -176,6 +177,7 @@ let failedRequests = []
 const seenBlocks = new Set()
 let throttleProfile = 'none'
 let finalizing = null
+let closing = false
 
 function appendStep(row) {
   stepN += 1
@@ -193,8 +195,8 @@ function recordBlock(reason, method, raw) {
 }
 
 function wireEvents() {
-  cdp.on((method, params) => {
-    if (method === 'Fetch.requestPaused') return onPaused(params)
+  cdp.on((method, params, fromSession) => {
+    if (method === 'Fetch.requestPaused') return onPaused(params, fromSession)
     if (method === 'Runtime.exceptionThrown') {
       consoleErrors.push({ kind: 'exception', text: clip(params.exceptionDetails?.exception?.description || params.exceptionDetails?.text) })
     } else if (method === 'Runtime.consoleAPICalled' && params.type === 'error') {
@@ -245,17 +247,28 @@ const IN_PLACE = `(() => {
   }
   addEventListener('click', strip, true)
   addEventListener('submit', strip, true)
+  // Fetch interception does not see WebSocket traffic, so the constructor
+  // refuses origins outside the charter (best effort, in the page itself).
+  const allowed = ${JSON.stringify([...allowedOrigins])}
+  const Native = window.WebSocket
+  window.WebSocket = function (url, protocols) {
+    const origin = new URL(url, location.href).origin.replace(/^ws/, 'http')
+    if (!allowed.includes(origin)) throw new DOMException('blocked by the exploratory charter', 'SecurityError')
+    return protocols === undefined ? new Native(url) : new Native(url, protocols)
+  }
+  window.WebSocket.prototype = Native.prototype
+  Object.assign(window.WebSocket, { CONNECTING: 0, OPEN: 1, CLOSING: 2, CLOSED: 3 })
 })()`
 
-async function onPaused(params) {
+async function onPaused(params, fromSession) {
   const { requestId, request } = params
   const reason = verdict(request.url, request.method)
   try {
     if (reason) {
       recordBlock(reason, request.method, request.url)
-      await page('Fetch.failRequest', { requestId, errorReason: 'BlockedByClient' })
+      await cdp.send('Fetch.failRequest', { requestId, errorReason: 'BlockedByClient' }, fromSession)
     } else {
-      await page('Fetch.continueRequest', { requestId })
+      await cdp.send('Fetch.continueRequest', { requestId }, fromSession)
     }
   } catch { /* the request died while paused */ }
 }
@@ -488,13 +501,18 @@ function run(cmd, cmdArgs, ms) {
 // the terminal status, build the bundle, tear the container down.
 function finalize(reason, finalState = 'closed') {
   if (finalizing) return finalizing
+  closing = true
   finalizing = (async () => {
-    const hard = setTimeout(() => process.exit(1), 150000)
+    const hard = setTimeout(() => process.exit(1), 180000)
     hard.unref()
     const done = []
     const mark = (stage) => { done.push(stage); patchSession({ finalize: { reason, stages: done } }) }
     patchSession({ state: 'finalizing', finalize: { reason, stages: done } })
     mark('stop_accepting')
+    // An action already running finishes and lands in steps.jsonl before the
+    // bundle reads it; one still queued is refused (see serialize).
+    await Promise.race([queue, sleep(DRAIN_MS)])
+    mark('drain')
     mark('flush')
     const findingsFile = path.join(DIR, 'findings.jsonl')
     const findings = fs.existsSync(findingsFile) ? fs.readFileSync(findingsFile, 'utf8').split('\n').filter(Boolean).length : 0
@@ -517,20 +535,28 @@ function finalize(reason, finalState = 'closed') {
 // ---- IPC ------------------------------------------------------------------
 
 let queue = Promise.resolve()
-const serialize = (fn) => { const run = queue.then(fn, fn); queue = run.catch(() => {}); return run }
+const serialize = (fn) => {
+  const guarded = () => {
+    if (closing) throw new OpError('session_closing', 'the session is finalizing; this action was not run')
+    return fn()
+  }
+  const run = queue.then(guarded, guarded)
+  queue = run.catch(() => {})
+  return run
+}
 
 async function handle(req) {
   lastRequestAt = Date.now()
   const { op, args = {}, generation: reqGeneration } = req
   if (op === 'ping') {
-    return { pid: process.pid, state: finalizing ? 'finalizing' : 'ready', generation, acts, steps: stepN,
+    return { pid: process.pid, state: closing ? 'finalizing' : 'ready', generation, acts, steps: stepN,
       step_budget: charter.step_budget, elapsed_s: Math.round((Date.now() - startedAt) / 1000) }
   }
   if (op === 'shutdown') {
     finalize(args.reason || 'stop')
     return { closing: true }
   }
-  if (finalizing) throw new OpError('session_closing', 'the session is finalizing; no more actions')
+  if (closing) throw new OpError('session_closing', 'the session is finalizing; no more actions')
   if (op === 'observe') return serialize(() => observe())
   if (op === 'act') return serialize(() => act(args, reqGeneration))
   throw new OpError('bad_op', `unknown op "${op}"`)

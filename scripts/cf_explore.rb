@@ -62,7 +62,7 @@ module CfExplore
       stub <session> --finding <id>
       stop|status|kill|recover <session>
   TEXT
-  URL_PATTERN = %r{https?://[^\s)>\]"']+}
+  URL_PATTERN = %r{https?://(?:\[[0-9A-Fa-f:.]+\])?[^\s)>\]\["']*}
 
   module_function
 
@@ -96,7 +96,7 @@ module CfExplore
     uri = URI.parse(url)
     return nil unless uri.is_a?(URI::HTTP) && uri.host
 
-    "#{uri.scheme}://#{uri.host.include?(':') ? "[#{uri.host}]" : uri.host}#{uri.port == uri.default_port ? '' : ":#{uri.port}"}"
+    "#{uri.scheme}://#{uri.host}#{uri.port == uri.default_port ? '' : ":#{uri.port}"}"
   rescue URI::InvalidURIError
     nil
   end
@@ -105,6 +105,13 @@ module CfExplore
     LOCAL_HOSTS.include?(URI.parse(origin).host)
   rescue URI::InvalidURIError
     false
+  end
+
+  def area_of(url)
+    path = URI.parse(url).path.to_s
+    path.empty? ? '/' : path
+  rescue URI::InvalidURIError
+    'unspecified'
   end
 
   def guess_environment(text, origins)
@@ -124,7 +131,7 @@ module CfExplore
     env = guess_environment(text, origins)
     uat = lens == 'uat'
     charter = { 'lens' => lens, 'mission' => text.strip, 'persona' => uat ? 'the real user this story is for' : 'an engineer probing edge cases near the change',
-                'area' => urls.first ? URI.parse(urls.first).path.then { |p| p.empty? ? '/' : p } : 'unspecified',
+                'area' => urls.first ? area_of(urls.first) : 'unspecified',
                 'timebox_min' => uat ? 30 : 20, 'step_budget' => uat ? 80 : 60, 'off_limits' => [],
                 'allowed_origins' => origins, 'environment' => env, 'allow_writes' => false }
     charter['start_url'] = urls.first if urls.first
