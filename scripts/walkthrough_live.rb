@@ -616,6 +616,11 @@ module WalkthroughLive
   # screencast keeps the latest frame; each tick, at a fixed fps from the
   # moment the page is ready, samples it. Unique frames travel once and
   # `ticks` maps each frame to one.
+  # Note on the capture loop: a selector wait or a lazy target poll takes real
+  # time, so the recording clock shifts by it and later frames and inputs keep
+  # their authored spacing; a wait also releases a frame-clock page's held
+  # requestAnimationFrame callbacks, or an element rendered in one could never
+  # appear within the wait.
   def run_device_js(board, scene)
     wait = DEFAULT_WAIT.merge(scene['wait'] || {})
     <<~JS.chomp
@@ -713,10 +718,10 @@ module WalkthroughLive
             // The navigate tap must land on its target: when both scenes share
             // a url, the url check alone passes on a tap that hit nothing.
             if (ev.kind === "release" && ev.navigate) tapLanded = await landsOn(ev.target);
-            // A selector wait or a lazy target poll takes real time: shift the
-            // clock by it so later frames and inputs keep their authored spacing.
             const began = Date.now();
+            if (ev.kind === "wait_for") await frameCall("__cfFrameRelease");
             await dispatch(ev);
+            if (ev.kind === "wait_for") await frameCall("__cfFrameHold");
             if (ev.kind === "wait_for" || ev.kind === "scroll") t0 += Date.now() - began;
           }
           // The cut: the incoming scene's first frame must show the painted
@@ -880,7 +885,17 @@ module WalkthroughLive
   def capture_timeout_ms(board, scene, next_scene = nil)
     run = duration_ms(board, scene) + (next_scene ? duration_ms(board, next_scene) : 0)
     run = (run / PrototypeCapture.frame_ms(fps_for(board)) * FRAME_SHOT_MS).ceil if frame_clock?(scene)
+    # Selector waits run in real time on top of the filmed duration.
+    run += wait_allowance_ms(scene) + (next_scene ? wait_allowance_ms(next_scene) : 0)
     [ ChangeDocker::Browserless::FUNCTION_TIMEOUT_MS, run + CAPTURE_MARGIN_MS ].max
+  end
+
+  # The most real time a scene's selector waits can take: each wait's
+  # timeout, summed over every device's ops (a conservative bound).
+  def wait_allowance_ms(scene)
+    all_interactions(scene).sum do |op|
+      op['op'] == 'wait' && op['selector'] ? (op['timeout_ms'] || PrototypeCapture::WAIT_FOR_MS) : 0
+    end
   end
 
   def retries_for(jobs) = jobs.any? { |j| j['html'].nil? } ? 0 : PrototypeCapture::BATCH_RETRIES

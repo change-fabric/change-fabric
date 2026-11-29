@@ -139,4 +139,21 @@ class WalkthroughScrollTargetTest < Minitest::Test
       assert_nil WalkthroughLive.recheck_misses!(File.join(dir, "none"), "s1", strict: true)
     end
   end
+
+  def test_a_selector_wait_runs_before_a_same_frame_scroll_whatever_the_authored_order
+    ops = [ { "t_ms" => 600, "op" => "scroll", "target" => "#late" }, { "t_ms" => 600, "op" => "wait", "selector" => "#late" } ]
+    t = WalkthroughTimeline.build(ops, fps: 30, frames: 30)
+    frame = PrototypeCapture.frame_at(600, 30)
+    assert_equal %w[wait_for scroll], t.events_by_frame[frame].map { |e| e["kind"] }
+  end
+
+  def test_wait_release_the_frame_clock_and_selector_waits_extend_the_capture_budget
+    scene = { "id" => "s", "screen" => { "url" => "https://app.localhost/" }, "frame_clock" => true }
+    js = WalkthroughLive.run_device_js({ "viewport" => { "w" => 1280, "h" => 720 } }, scene)
+    assert_includes js, 'if (ev.kind === "wait_for") await frameCall("__cfFrameRelease");'
+    assert_includes js, 'if (ev.kind === "wait_for") await frameCall("__cfFrameHold");'
+    board = { "viewport" => { "w" => 1280, "h" => 720 } }
+    waits = scene.merge("interactions" => Array.new(4) { |i| { "t_ms" => i * 100, "op" => "wait", "selector" => "#x#{i}", "timeout_ms" => 30_000 } })
+    assert_operator WalkthroughLive.capture_timeout_ms(board, waits), :>=, 120_000 + WalkthroughLive::CAPTURE_MARGIN_MS
+  end
 end

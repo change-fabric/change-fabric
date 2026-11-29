@@ -21,10 +21,11 @@ module WalkthroughTimeline
   # the op behind a missing target), and an instant scroll carries offset_px.
   VERSION = 2
 
-  # Same-frame order: scrolls land first so every later aim reads the
-  # scrolled page, then the pointer moves, hovers and presses, then input
+  # Same-frame order: a selector wait runs before everything (the page it
+  # waits for must exist before a scroll or aim reads it), then scrolls land
+  # so every later aim reads the scrolled page, then the pointer moves, hovers and presses, then input
   # that acts on the page, then a tap's release, and a navigate last.
-  SEQ = { 'wait_for' => 0, 'scroll' => 0, 'glide_step' => 0, 'move_step' => 1, 'hover' => 2, 'press' => 3,
+  SEQ = { 'wait_for' => -1, 'scroll' => 0, 'glide_step' => 0, 'move_step' => 1, 'hover' => 2, 'press' => 3,
           'type_char' => 4, 'key' => 4, 'click' => 4, 'dblclick' => 4, 'release' => 5, 'navigate' => 6 }.freeze
   KINDS = SEQ.keys.freeze
 
