@@ -17,6 +17,7 @@ require_relative 'approval_console/route'
 require_relative 'approval_console/sync'
 require_relative 'approval_console/totp'
 require_relative 'change_approval_store'
+require_relative 'change_autopilot'
 require_relative 'change_override_store'
 require_relative 'change_policy'
 require_relative 'change_pr_facts'
@@ -356,7 +357,7 @@ module ApprovalConsoleCli
     expected = ApprovalConsole::Remote.expected_from_body(body)
     waited = ApprovalConsole::Remote.wait(body, expected: expected, store: ctx.store, client: ctx.client,
                                                 sleeper: ctx.sleeper, clock: ctx.clock)
-    return refuse(ctx.stderr, 'record', waited.error, code: wait_code(waited)) unless waited.ok?
+    return refuse(ctx.stderr, 'record', expired_message(waited, body, root, ctx), code: wait_code(waited)) unless waited.ok?
 
     publisher = ctx.io[:autopilot_publisher] || ChangeProdAutopilotRef.publisher(root)
     result = ApprovalConsole::Recorder.new(authority: authority, store: ctx.store, clock: ctx.clock, autopilot_publisher: publisher)
@@ -369,6 +370,32 @@ module ApprovalConsoleCli
     refuse(ctx.stderr, 'record', "cannot read the authoritative approval policy (#{e.message})")
   rescue OptionParser::ParseError
     usage(ctx.stderr)
+  end
+
+  # The request type's autopilot gate (a type with no gate has none).
+  GATE_FOR_TYPE = { 'carve-out' => 'carve_out', 'release' => 'release', 'run-script' => 'run_script', 'prod-op' => 'prod' }.freeze
+
+  # An expired wait says what to do next: an active autopilot receipt that
+  # covers the request's gate already waives it, else ask again.
+  def expired_message(waited, body, root, ctx)
+    return waited.error unless waited.outcome == :expired
+
+    type = ApprovalConsole::Canonical.parse(body)['type']
+    gate = GATE_FOR_TYPE[type]
+    cover = gate && autopilot_cover(gate, root, ctx)
+    if cover
+      "#{waited.error}, but the #{gate} gate is already waived by autopilot receipt #{cover.id[0, 12]} until " \
+        "#{cover.expires_at.utc.iso8601}; no phone approval is needed while it is active"
+    else
+      "#{waited.error}; request it again (approval_console.rb request --type #{type} ... --no-wait) and record the new id"
+    end
+  rescue StandardError
+    waited.error
+  end
+
+  def autopilot_cover(gate, root, ctx)
+    lookup = ctx.io[:autopilot_cover] || ->(g, r, now) { ChangeAutopilot.new(project: r, now: now).active_for(g) }
+    lookup.call(gate, root, ctx.clock.call)
   end
 
   def finish(result, ctx)
