@@ -464,7 +464,7 @@ class ApprovalConsoleRecordVerbTest < Minitest::Test
 
   def carve_out_attrs
     { "type" => "carve-out", "repo" => REPO, "sha" => SHA, "profile" => nil, "summary" => "merge", "pr_url" => "https://github.com/acme/widgets/pull/7",
-      "pr_title" => "Add a thing", "base" => "main", "files" => [ "scripts/a.rb" ] }
+      "pr_title" => "Add a thing", "base" => "main", "files" => [ "scripts/prod_approval_guard.rb" ] }
   end
 
   def record_expired(rid, cover)
@@ -477,17 +477,33 @@ class ApprovalConsoleRecordVerbTest < Minitest::Test
   end
 
   def test_an_expired_record_names_the_autopilot_receipt_that_waives_the_gate
-    cover = Struct.new(:id, :expires_at).new("ab12" * 16, Time.utc(2026, 11, 30, 15))
+    cover = Struct.new(:id, :expires_at, :repo).new("ab12" * 16, Time.utc(2026, 11, 30, 15), REPO)
     status, err = record_expired(submit(carve_out_attrs), cover)
     assert_equal 4, status
     assert_match(/carve_out gate is already waived by autopilot receipt ab12ab12ab12 until 2026-11-30T15:00:00Z/, err)
-    assert_match(/policy file outside the autopilot locked paths/, err)
   end
 
   def test_an_expired_image_release_is_never_called_waived_by_an_autopilot
-    cover = Struct.new(:id, :expires_at).new("ab12" * 16, Time.utc(2026, 11, 30, 15))
+    cover = Struct.new(:id, :expires_at, :repo).new("ab12" * 16, Time.utc(2026, 11, 30, 15), REPO)
     attrs = { "type" => "release", "repo" => REPO, "sha" => SHA, "profile" => nil, "tag" => "image/v1.2.3", "commit" => SHA }
     status, err = record_expired(submit(attrs), cover)
+    assert_equal 4, status
+    assert_match(/expired; request it again/, err)
+    refute_match(/waived/, err)
+  end
+
+  def test_an_expired_carve_out_with_a_file_outside_the_locked_paths_is_not_called_waived
+    cover = Struct.new(:id, :expires_at, :repo).new("ab12" * 16, Time.utc(2026, 11, 30, 15), REPO)
+    attrs = carve_out_attrs.merge("files" => [ "apps/web/CHANGE.app.yml", "scripts/prod_approval_guard.rb" ])
+    status, err = record_expired(submit(attrs), cover)
+    assert_equal 4, status
+    assert_match(/expired; request it again/, err)
+    refute_match(/waived/, err)
+  end
+
+  def test_an_autopilot_for_another_repo_is_not_called_a_waiver
+    cover = Struct.new(:id, :expires_at, :repo).new("ab12" * 16, Time.utc(2026, 11, 30, 15), "repo:github.com/acme/other")
+    status, err = record_expired(submit(carve_out_attrs), cover)
     assert_equal 4, status
     assert_match(/expired; request it again/, err)
     refute_match(/waived/, err)

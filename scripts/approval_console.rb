@@ -375,9 +375,6 @@ module ApprovalConsoleCli
   # The request type's autopilot gate (a type with no gate has none).
   GATE_FOR_TYPE = { 'carve-out' => 'carve_out', 'release' => 'release', 'run-script' => 'run_script', 'prod-op' => 'prod' }.freeze
 
-  # The merge guard still wants a tap for a policy file outside the locked paths.
-  POLICY_FILE_CAVEAT = ', except for a PR that changes a policy file outside the autopilot locked paths (that still needs a tap)'
-
   # An expired wait says what to do next: an active autopilot receipt that
   # covers the request's gate already waives it, else ask again.
   def expired_message(waited, body, root, ctx)
@@ -387,10 +384,10 @@ module ApprovalConsoleCli
     type = parsed['type']
     gate = GATE_FOR_TYPE[type]
     # image/v* is never waived by an autopilot: it needs its own phone approval.
-    cover = gate && !parsed['tag'].to_s.start_with?('image/') && autopilot_cover(gate, root, ctx)
+    cover = gate && waivable?(parsed, gate) && autopilot_cover(gate, root, ctx, parsed['repo'])
     if cover
       "#{waited.error}, but the #{gate} gate is already waived by autopilot receipt #{cover.id[0, 12]} until " \
-        "#{cover.expires_at.utc.iso8601}; no phone approval is needed while it is active#{POLICY_FILE_CAVEAT if gate == 'carve_out'}"
+        "#{cover.expires_at.utc.iso8601}; no phone approval is needed while it is active"
     else
       "#{waited.error}; request it again (approval_console.rb request --type #{type} ... --no-wait) and record the new id"
     end
@@ -398,9 +395,22 @@ module ApprovalConsoleCli
     waited.error
   end
 
-  def autopilot_cover(gate, root, ctx)
+  # Only what the merge and tag guards would waive: never image/v*, and a
+  # carve-out only when every file is an autopilot locked path (a policy file
+  # outside them still needs its own tap).
+  def waivable?(parsed, gate)
+    return false if parsed['tag'].to_s.start_with?('image/')
+    return true unless gate == 'carve_out'
+
+    files = parsed['files']
+    files.is_a?(Array) && !files.empty? && files.all? { |file| ChangeAutopilot.locked_path?(file) }
+  end
+
+  # The covering autopilot, only when it is for the request's own repo.
+  def autopilot_cover(gate, root, ctx, repo)
     lookup = ctx.io[:autopilot_cover] || ->(g, r, now) { ChangeAutopilot.new(project: r, now: now).active_for(g) }
-    lookup.call(gate, root, ctx.clock.call)
+    cover = lookup.call(gate, root, ctx.clock.call)
+    cover if cover && cover.repo == repo
   end
 
   def finish(result, ctx)
