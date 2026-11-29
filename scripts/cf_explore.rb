@@ -381,7 +381,7 @@ module CfExplore
     errors
   end
 
-  def add_finding(dir, finding)
+  def add_finding(dir, finding, wait: 180)
     errors = validate_finding(finding)
     raise Error.new('bad_finding', errors.join('; '), errors: errors) unless errors.empty?
 
@@ -389,7 +389,18 @@ module CfExplore
     count = File.file?(file) ? File.readlines(file).size : 0
     record = finding.merge('id' => format('F-%03d', count + 1), 'created_at' => Time.now.utc.iso8601)
     File.open(file, 'a', 0o600) { |io| io.puts(JSON.generate(record)) }
+    refresh_bundle(dir, wait)
     record
+  end
+
+  # A finding accepted while a session is finalizing, or after it ended (the
+  # watchdog or idle reaper can close one while the caller is still writing
+  # up), must still reach the bundle the human reads: wait out finalization,
+  # then rebuild from disk.
+  def refresh_bundle(dir, wait)
+    deadline = Time.now + wait
+    sleep 0.25 while read_session(dir)['state'] == 'finalizing' && Time.now < deadline
+    CfExploreHandoff.build(dir) if TERMINAL_STATES.include?(read_session(dir)['state'])
   end
 
   # ---- stub ---------------------------------------------------------------

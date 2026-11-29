@@ -125,7 +125,9 @@ The evidence directory is the session dir: `screenshots/` plus `steps.jsonl`.
 
 `triage` is one of `bug`, `by-design`, `cant-reproduce`, `needs-info`.
 `title`, `triage` and a non-empty `repro_steps` are required; `id` and
-`created_at` are assigned on append. Only a `bug` can be stubbed.
+`created_at` are assigned on append. Only a `bug` can be stubbed. A finding
+accepted while the session is finalizing waits for it, and one accepted after
+it ended rebuilds `handoff.md`, so the bundle never omits a recorded finding.
 
 ## Session daemon protocol
 

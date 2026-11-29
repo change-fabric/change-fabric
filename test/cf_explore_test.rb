@@ -197,6 +197,27 @@ class CfExploreTest < Minitest::Test
     assert_equal "bad_finding", assert_raises(CfExplore::Error) { CfExplore.add_finding(dir, {}) }.code
   end
 
+  def test_a_finding_added_after_the_session_ended_is_rebuilt_into_the_handoff
+    dir = make_session(state: "closed")
+    File.write(File.join(dir, "session.json"), JSON.generate(CfExplore.read_session(dir).merge("terminal" => { "reason" => "idle" })))
+    CfExploreHandoff.build(dir)
+    assert_includes File.read(File.join(dir, "handoff.md")), "No findings were recorded."
+    CfExplore.add_finding(dir, { "title" => "Late catch", "triage" => "bug", "repro_steps" => [ "x" ] })
+    assert_includes File.read(File.join(dir, "handoff.md")), "Late catch"
+  end
+
+  def test_a_finding_added_mid_finalization_waits_for_the_bundle_then_rebuilds
+    dir = make_session(state: "finalizing")
+    closer = Thread.new do
+      sleep 0.4
+      File.write(File.join(dir, "session.json"), JSON.generate(CfExplore.read_session(dir).merge("state" => "closed")))
+      CfExploreHandoff.build(dir)
+    end
+    CfExplore.add_finding(dir, { "title" => "Mid flight", "triage" => "bug", "repro_steps" => [ "x" ] })
+    closer.join
+    assert_includes File.read(File.join(dir, "handoff.md")), "Mid flight"
+  end
+
   def test_only_a_bug_gets_a_spec_stub_and_it_lands_in_the_session_dir
     steps = [ { "n" => 1, "op" => "goto", "value" => "http://localhost:3000/cart", "url" => "x" },
               { "n" => 2, "op" => "fill", "target" => { "role" => "textbox", "name" => "Coupon" }, "value" => "ZZZ" },

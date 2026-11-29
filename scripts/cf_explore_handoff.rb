@@ -44,8 +44,9 @@ module CfExploreHandoff
     shots = Dir.glob(File.join(dir, 'screenshots', '*.png')).map { |path| File.basename(path) }.sort
     text = render(charter: charter, session: session, steps: steps, findings: findings, shots: shots)
     path = File.join(dir, 'handoff.md')
-    File.write(path, text, perm: 0o600)
-    File.chmod(0o600, path)
+    tmp = "#{path}.tmp#{Process.pid}"
+    File.write(tmp, text, perm: 0o600)
+    File.rename(tmp, path)
     path
   end
 
