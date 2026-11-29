@@ -380,9 +380,11 @@ module ApprovalConsoleCli
   def expired_message(waited, body, root, ctx)
     return waited.error unless waited.outcome == :expired
 
-    type = ApprovalConsole::Canonical.parse(body)['type']
+    parsed = ApprovalConsole::Canonical.parse(body)
+    type = parsed['type']
     gate = GATE_FOR_TYPE[type]
-    cover = gate && autopilot_cover(gate, root, ctx)
+    # image/v* is never waived by an autopilot: it needs its own phone approval.
+    cover = gate && !parsed['tag'].to_s.start_with?('image/') && autopilot_cover(gate, root, ctx)
     if cover
       "#{waited.error}, but the #{gate} gate is already waived by autopilot receipt #{cover.id[0, 12]} until " \
         "#{cover.expires_at.utc.iso8601}; no phone approval is needed while it is active"

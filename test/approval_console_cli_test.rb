@@ -483,6 +483,15 @@ class ApprovalConsoleRecordVerbTest < Minitest::Test
     assert_match(/carve_out gate is already waived by autopilot receipt ab12ab12ab12 until 2026-11-30T15:00:00Z/, err)
   end
 
+  def test_an_expired_image_release_is_never_called_waived_by_an_autopilot
+    cover = Struct.new(:id, :expires_at).new("ab12" * 16, Time.utc(2026, 11, 30, 15))
+    attrs = { "type" => "release", "repo" => REPO, "sha" => SHA, "profile" => nil, "tag" => "image/v1.2.3", "commit" => SHA }
+    status, err = record_expired(submit(attrs), cover)
+    assert_equal 4, status
+    assert_match(/expired; request it again/, err)
+    refute_match(/waived/, err)
+  end
+
   def test_an_expired_record_without_a_covering_autopilot_suggests_re_requesting
     status, err = record_expired(submit(carve_out_attrs), nil)
     assert_equal 4, status
