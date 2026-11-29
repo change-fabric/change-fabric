@@ -481,6 +481,7 @@ class ApprovalConsoleRecordVerbTest < Minitest::Test
     status, err = record_expired(submit(carve_out_attrs), cover)
     assert_equal 4, status
     assert_match(/carve_out gate is already waived by autopilot receipt ab12ab12ab12 until 2026-11-30T15:00:00Z/, err)
+    assert_match(/policy file outside the autopilot locked paths/, err)
   end
 
   def test_an_expired_image_release_is_never_called_waived_by_an_autopilot

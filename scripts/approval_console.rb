@@ -375,6 +375,9 @@ module ApprovalConsoleCli
   # The request type's autopilot gate (a type with no gate has none).
   GATE_FOR_TYPE = { 'carve-out' => 'carve_out', 'release' => 'release', 'run-script' => 'run_script', 'prod-op' => 'prod' }.freeze
 
+  # The merge guard still wants a tap for a policy file outside the locked paths.
+  POLICY_FILE_CAVEAT = ', except for a PR that changes a policy file outside the autopilot locked paths (that still needs a tap)'
+
   # An expired wait says what to do next: an active autopilot receipt that
   # covers the request's gate already waives it, else ask again.
   def expired_message(waited, body, root, ctx)
@@ -387,7 +390,7 @@ module ApprovalConsoleCli
     cover = gate && !parsed['tag'].to_s.start_with?('image/') && autopilot_cover(gate, root, ctx)
     if cover
       "#{waited.error}, but the #{gate} gate is already waived by autopilot receipt #{cover.id[0, 12]} until " \
-        "#{cover.expires_at.utc.iso8601}; no phone approval is needed while it is active"
+        "#{cover.expires_at.utc.iso8601}; no phone approval is needed while it is active#{POLICY_FILE_CAVEAT if gate == 'carve_out'}"
     else
       "#{waited.error}; request it again (approval_console.rb request --type #{type} ... --no-wait) and record the new id"
     end
