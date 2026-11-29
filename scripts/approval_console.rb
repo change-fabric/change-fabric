@@ -357,7 +357,7 @@ module ApprovalConsoleCli
     expected = ApprovalConsole::Remote.expected_from_body(body)
     waited = ApprovalConsole::Remote.wait(body, expected: expected, store: ctx.store, client: ctx.client,
                                                 sleeper: ctx.sleeper, clock: ctx.clock)
-    return refuse(ctx.stderr, 'record', expired_message(waited, body, root, ctx), code: wait_code(waited)) unless waited.ok?
+    return refuse(ctx.stderr, 'record', expired_message(waited, body, root, ctx, authority), code: wait_code(waited)) unless waited.ok?
 
     publisher = ctx.io[:autopilot_publisher] || ChangeProdAutopilotRef.publisher(root)
     result = ApprovalConsole::Recorder.new(authority: authority, store: ctx.store, clock: ctx.clock, autopilot_publisher: publisher)
@@ -377,14 +377,14 @@ module ApprovalConsoleCli
 
   # An expired wait says what to do next: an active autopilot receipt that
   # covers the request's gate already waives it, else ask again.
-  def expired_message(waited, body, root, ctx)
+  def expired_message(waited, body, root, ctx, authority)
     return waited.error unless waited.outcome == :expired
 
     parsed = ApprovalConsole::Canonical.parse(body)
     type = parsed['type']
     gate = GATE_FOR_TYPE[type]
     # image/v* is never waived by an autopilot: it needs its own phone approval.
-    cover = gate && waivable?(parsed, gate) && autopilot_cover(gate, root, ctx, parsed['repo'])
+    cover = gate && waivable?(parsed, gate, authority) && autopilot_cover(gate, root, ctx, parsed['repo'])
     if cover
       "#{waited.error}, but the #{gate} gate is already waived by autopilot receipt #{cover.id[0, 12]} until " \
         "#{cover.expires_at.utc.iso8601}; no phone approval is needed while it is active"
@@ -396,14 +396,17 @@ module ApprovalConsoleCli
   end
 
   # Only what the merge and tag guards would waive: never image/v*, and a
-  # carve-out only when every file is an autopilot locked path (a policy file
-  # outside them still needs its own tap).
-  def waivable?(parsed, gate)
+  # carve-out unless it changes a policy file outside the autopilot locked paths
+  # (the authoritative policy decides; with no policy to ask, nothing is claimed).
+  def waivable?(parsed, gate, authority)
     return false if parsed['tag'].to_s.start_with?('image/')
     return true unless gate == 'carve_out'
 
+    policy = authority.respond_to?(:policy) ? authority.policy : nil
     files = parsed['files']
-    files.is_a?(Array) && !files.empty? && files.all? { |file| ChangeAutopilot.locked_path?(file) }
+    return false unless policy.respond_to?(:policy_file?) && files.is_a?(Array) && !files.empty?
+
+    files.none? { |file| policy.policy_file?(file) && !ChangeAutopilot.locked_path?(file) }
   end
 
   # The covering autopilot, only when it is for the request's own repo.

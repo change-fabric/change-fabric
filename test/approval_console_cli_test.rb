@@ -467,10 +467,16 @@ class ApprovalConsoleRecordVerbTest < Minitest::Test
       "pr_title" => "Add a thing", "base" => "main", "files" => [ "scripts/prod_approval_guard.rb" ] }
   end
 
+  def policy_authority
+    auth = authority
+    auth.policy.define_singleton_method(:policy_file?) { |path| [ "CHANGE.md", "apps/web/CHANGE.app.yml" ].include?(path) }
+    auth
+  end
+
   def record_expired(rid, cover)
     out = StringIO.new
     err = StringIO.new
-    io = remote_io.merge(client: client, authority: authority, sleeper: ->(_s) { @now += 1000 }, autopilot_cover: ->(_gate, _root, _now) { cover })
+    io = remote_io.merge(client: client, authority: policy_authority, sleeper: ->(_s) { @now += 1000 }, autopilot_cover: ->(_gate, _root, _now) { cover })
     status = ApprovalConsoleCli.run([ "record", rid ], stdin: NoTty.new(false), stdout: out, stderr: err, env: { "CLAUDECODE" => "1" },
                                                       store: @store, tty_open: -> { }, parents: -> { [ "claude" ] }, io: io)
     [ status, err.string ]
@@ -499,6 +505,14 @@ class ApprovalConsoleRecordVerbTest < Minitest::Test
     assert_equal 4, status
     assert_match(/expired; request it again/, err)
     refute_match(/waived/, err)
+  end
+
+  def test_an_expired_carve_out_mixing_a_locked_path_with_an_ordinary_file_is_waived
+    cover = Struct.new(:id, :expires_at, :repo).new("ab12" * 16, Time.utc(2026, 11, 30, 15), REPO)
+    attrs = carve_out_attrs.merge("files" => [ "CHANGE.md", "scripts/x.rb" ])
+    status, err = record_expired(submit(attrs), cover)
+    assert_equal 4, status
+    assert_match(/already waived by autopilot receipt/, err)
   end
 
   def test_an_autopilot_for_another_repo_is_not_called_a_waiver
