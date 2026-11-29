@@ -474,10 +474,10 @@ async function act(args, reqGeneration) {
     await page('DOM.focus', { backendNodeId: entry.backend })
     await call(entry.objectId, `function(){ this.focus(); if (this.select) this.select(); else { const r = document.createRange(); r.selectNodeContents(this); const s = getSelection(); s.removeAllRanges(); s.addRange(r) } }`)
     if (String(value) === '') {
-      await call(entry.objectId, `function(){
-        if ('value' in this) this.value = ''; else this.textContent = ''
-        this.dispatchEvent(new Event('input', { bubbles: true }))
-      }`)
+      // Real input: the field is already selected, so Backspace clears it the
+      // way a user would and fires the events a framework's tracker expects.
+      // Assigning the value would bypass a controlled input's own setter.
+      await key('Backspace')
     } else {
       await page('Input.insertText', { text: String(value) })
     }

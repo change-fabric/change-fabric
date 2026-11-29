@@ -24,6 +24,19 @@ class CfExploreDockerTest < Minitest::Test
     <label>Name <input id="name"></label>
     <div contenteditable="true" role="textbox" aria-label="Notes" oninput="document.getElementById('echo').textContent = 'len:' + this.textContent.length"></div>
     <button id="echo">len:0</button>
+    <input id="ctl" aria-label="Controlled">
+    <button id="ctlecho">ctl:</button>
+    <script>
+      // A framework-style controlled input: a programmatic value assignment
+      // updates its tracker, so the input event that follows looks like no change.
+      const ctl = document.getElementById('ctl'); let tracked = ''
+      const desc = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')
+      Object.defineProperty(ctl, 'value', { configurable: true, get() { return desc.get.call(this) }, set(v) { tracked = String(v); desc.set.call(this, v) } })
+      ctl.addEventListener('input', () => {
+        const cur = desc.get.call(ctl)
+        if (cur !== tracked) { tracked = cur; document.getElementById('ctlecho').textContent = 'ctl:' + cur }
+      })
+    </script>
     <a href="/popup" target="_blank">Open in new tab</a>
     <button onclick="window.open('/popup')">Pop out</button>
     <button onclick="try { new WebSocket('ws://evil.example.com/x'); this.textContent = 'Socket opened' } catch (e) { this.textContent = 'Socket blocked' }">Open socket</button>
@@ -220,6 +233,16 @@ class CfExploreDockerTest < Minitest::Test
     ref_for(snap, "button", "len:3")
     CfExplore.act(dir, op: "fill", ref: ref_for(snap, "textbox", "Notes"), value: "")
     ref_for(CfExplore.observe(dir), "button", "len:0")
+  end
+
+  def test_clearing_a_controlled_input_goes_through_real_input
+    dir = begin_session
+    snap = CfExplore.observe(dir)
+    CfExplore.act(dir, op: "fill", ref: ref_for(snap, "textbox", "Controlled"), value: "abc")
+    snap = CfExplore.observe(dir)
+    ref_for(snap, "button", "ctl:abc")
+    CfExplore.act(dir, op: "fill", ref: ref_for(snap, "textbox", "Controlled"), value: "")
+    ref_for(CfExplore.observe(dir), "button", "ctl:")
   end
 
   def test_a_relative_session_store_override_still_starts_a_session
