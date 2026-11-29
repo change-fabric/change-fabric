@@ -713,7 +713,11 @@ module WalkthroughLive
             // The navigate tap must land on its target: when both scenes share
             // a url, the url check alone passes on a tap that hit nothing.
             if (ev.kind === "release" && ev.navigate) tapLanded = await landsOn(ev.target);
+            // A selector wait or a lazy target poll takes real time: shift the
+            // clock by it so later frames and inputs keep their authored spacing.
+            const began = Date.now();
             await dispatch(ev);
+            if (ev.kind === "wait_for" || ev.kind === "scroll") t0 += Date.now() - began;
           }
           // The cut: the incoming scene's first frame must show the painted
           // destination, never a blank page mid-load. Recording pauses (the
@@ -954,7 +958,8 @@ module WalkthroughLive
     secrets = secrets.with(headers(board, scene).values)
     result = guard(secrets) { PrototypeCapture.run_with_retry(session, code, retries: retries_for(jobs), launch_args: launch, timeout_ms: timeout) }
     runs = result['devices']
-    runs.each { |r| PrototypeCapture.report_misses!(r['misses'], "scene #{scene['id']} (#{r['name']})") }
+    # Target diagnostics quote page text, which can echo an env-sourced value.
+    runs.each { |r| PrototypeCapture.report_misses!(secrets.mask_deep(r['misses']), "scene #{scene['id']} (#{r['name']})") }
     lead = cut ? runs.find { |r| r['name'] == cut['device'] } : runs.first
     return lead['session'] unless shots
 

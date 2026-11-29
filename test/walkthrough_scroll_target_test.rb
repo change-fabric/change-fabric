@@ -98,4 +98,31 @@ class WalkthroughScrollTargetTest < Minitest::Test
     assert_includes js, 'kind: "wait"'
     assert_includes PrototypeCapture::DISPATCH_JS, "scroll target not found after"
   end
+
+  # A selector wait or lazy poll takes real time: the recording clock shifts
+  # by it so later frames and inputs keep their authored spacing.
+  def test_live_capture_shifts_the_clock_by_a_selector_wait
+    scene = { "id" => "s", "screen" => { "url" => "https://app.localhost/" } }
+    js = WalkthroughLive.run_device_js({ "viewport" => { "w" => 1280, "h" => 720 } }, scene)
+    assert_includes js, 'if (ev.kind === "wait_for" || ev.kind === "scroll") t0 += Date.now() - began;'
+  end
+
+  # Ambiguous-selector diagnostics quote page text, so an env value echoed by
+  # the app is masked before the warning reaches stderr.
+  def test_target_diagnostics_are_masked_before_they_are_reported
+    secret = "hunter2-token-value"
+    scene = { "id" => "s", "screen" => { "url" => "https://app.localhost/" } }
+    board = { "viewport" => { "w" => 1280, "h" => 720 }, "scenes" => [ scene ] }
+    secrets = WalkthroughLive::Secrets.new([ "CF_TEST_SECRET" ], env: { "CF_TEST_SECRET" => secret })
+    miss = { "kind" => "click", "target" => "button", "op" => 0, "t_ms" => 0, "count" => 2, "label" => "<button> \"#{secret}\"" }
+    result = { "devices" => [ { "name" => "desktop", "misses" => [ miss ], "session" => { "url" => "https://app.localhost/" } } ] }
+    original = PrototypeCapture.method(:run_with_retry)
+    PrototypeCapture.define_singleton_method(:run_with_retry) { |*, **| result }
+    _out, err = capture_io do
+      WalkthroughLive.capture(session: nil, board: board, scene: scene, out_dir: nil, secrets: secrets, shots: false)
+    end
+    PrototypeCapture.define_singleton_method(:run_with_retry, original)
+    assert_includes err, "selector matches 2 elements"
+    refute_includes err, secret
+  end
 end
