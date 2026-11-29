@@ -46,8 +46,8 @@ class ProdApprovalGuard
 
     input = @event['tool_input']
     raw = input.is_a?(Hash) ? input['command'].to_s : ''
-    command, bodies = strip_heredocs(raw)
-    list = words(command) + bodies.flat_map(&:split)
+    command = strip_data_heredocs(raw)
+    list = words(command)
     stream = stream_denial(list)
     return stream if stream
 
@@ -62,28 +62,112 @@ class ProdApprovalGuard
 
   private
 
-  HEREDOC_TAG = /(?<!<)<<(?!<)-?\s*(?:'([^'\n]+)'|"([^"\n]+)"|\\?([A-Za-z_]\w*))/
+  # Heredocs whose body is only ever data: the command that owns the `<<` is
+  # an allowlisted data sink (`cat` or `tee` writing a file, `gh ... --body-file -`,
+  # `git commit -F -`). Such a body is dropped before parsing, because a quote in
+  # prose (an apostrophe) would otherwise make the whole command unparseable.
+  # Every other heredoc (bash, sh, ruby, python, node, eval, xargs, unknown) is
+  # code or may be, stays in the command, and keeps the old behavior: an
+  # unparseable command is denied. A sink body is also kept when it is
+  # unterminated, names a guarded path, or is unquoted and expands `$` or backticks.
+  def strip_data_heredocs(raw)
+    return raw if raw.match?(REDEFINED)
 
-  # The command with every heredoc body removed (a body is data, and an
-  # apostrophe in it would make the rest unparseable), and the bodies. Every
-  # check then runs on the stripped command, and the bodies are still scanned
-  # as plain words and substrings. A command still unparseable after stripping
-  # is denied.
-  def strip_heredocs(raw)
+    lines = raw.lines
     kept = []
-    bodies = []
-    tags = []
-    raw.each_line do |line|
-      if tags.empty?
-        kept << line
-        tags = line.scan(HEREDOC_TAG).map { |groups| groups.compact.first }
-        bodies << +'' unless tags.empty?
-      else
-        tags.shift if line.strip == tags.first
-        bodies.last << line
+    index = 0
+    quote = nil
+    continued = false
+    while index < lines.size
+      line = lines[index]
+      kept << line
+      index += 1
+      tags, after = heredoc_tags(line, quote)
+      sink = tags.size == 1 && quote.nil? && !continued && data_sink?(line, tags.first)
+      quote = after
+      continued = line.end_with?("\\\n")
+      tags.each do |tag|
+        body = []
+        while index < lines.size
+          body << lines[index]
+          index += 1
+          break if body.last.strip == tag[:name]
+        end
+        kept.concat(body) unless sink && strippable?(body, tag)
+        continued = false
       end
     end
-    [ kept.join, bodies ]
+    kept.join
+  end
+
+  # A command that redefines the sink names can make a sink read as code.
+  REDEFINED = /\balias\b|\bfunction\b|\b(?:cat|tee|gh|git)\s*\(\s*\)/
+
+  # Every `<<TAG`, `<<'TAG'`, `<<"TAG"`, `<<-TAG` on a line that is outside
+  # quotes (a `<<` inside quotes is text); `<<<` is a here-string, not a heredoc.
+  # `quote` is the quote still open from earlier lines; returns the tags and the
+  # quote open at the end of the line.
+  def heredoc_tags(line, quote = nil)
+    tags = []
+    index = 0
+    while index < line.size
+      char = line[index]
+      if quote
+        index += 1 if char == '\\' && quote == '"'
+        quote = nil if char == quote
+      elsif char == '\\'
+        index += 1
+      elsif char == "'" || char == '"'
+        quote = char
+      elsif line[index, 2] == '<<' && line[index + 2] != '<' && (index.zero? || line[index - 1] != '<')
+        match = line[index..].match(/\A<<-?[ \t]*(?:'([^'\n]+)'|"([^"\n]+)"|(\\?)([A-Za-z_]\w*))/)
+        if match
+          quoted = [ match[1], match[2] ].any? || match[3] == '\\'
+          tags << { name: match[1] || match[2] || match[4], quoted: quoted,
+                    pos: index, len: match[0].size }
+          index += match[0].size - 1
+        end
+      end
+      index += 1
+    end
+    [ tags, quote ]
+  end
+
+  def strippable?(body, tag)
+    text = body.join
+    return false unless body.last.to_s.strip == tag[:name]
+    return false if MARKERS.any? { |marker| text.include?(marker) } || text.include?('manual/queue')
+
+    tag[:quoted] || !text.match?(/[$`]/)
+  end
+
+  CHAIN_CHARS = /[;&|`()]/
+
+  # The owning line is one simple command with no chaining, substitution or
+  # here-string, and it is cat/tee writing a file, or gh/git reading stdin as a message.
+  def data_sink?(line, tag)
+    rest = line.chomp
+    rest[tag[:pos], tag[:len]] = ' '
+    return false if rest.match?(CHAIN_CHARS) || rest.include?('<<<') || rest.end_with?('\\')
+
+    args = Shellwords.split(rest)
+    sink_args?(args.first, args.drop(1))
+  rescue ArgumentError
+    false
+  end
+
+  def sink_args?(command, args)
+    case command
+    when 'cat' then args.size == 2 && args[0].match?(/\A>>?\z/) || args.size == 1 && args[0].match?(/\A>>?[^>&]/)
+    when 'tee' then args.reject { |arg| arg == '-a' }.then { |files| files.size == 1 && !files[0].start_with?('-') }
+    when 'gh' then %w[pr issue release gist].include?(args.first) && stdin_flag?(args, %w[--body-file -F])
+    when 'git' then args.first == 'commit' && stdin_flag?(args, %w[-F --file])
+    else false
+    end
+  end
+
+  def stdin_flag?(args, flags)
+    args.each_cons(2).any? { |flag, value| flags.include?(flag) && value == '-' } || flags.any? { |flag| args.include?("#{flag}=-") }
   end
 
   # Shell words, plus the words inside any quoted argument (`bash -c '...'`).
