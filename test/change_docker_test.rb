@@ -334,7 +334,8 @@ class ChangeDockerTest < Minitest::Test
     end
 
     refute_empty seen
-    assert seen.all? { |cmd| cmd.include?("name=#{ChangeDocker::RESOURCE_PREFIX}") }
+    swept = seen.reject { |cmd| cmd.include?("label=#{ChangeDocker::EXPLORE_SESSION_LABEL}") }
+    assert swept.all? { |cmd| cmd.include?("name=#{ChangeDocker::RESOURCE_PREFIX}") }
   end
 
   private

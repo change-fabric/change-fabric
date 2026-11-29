@@ -218,6 +218,31 @@ module ChangeDocker
     end
   end
 
+  # The longest a session may live (240 minute timebox plus grace), in ms, as
+  # browserless's own TIMEOUT: -1 is read as 1 ms, so "unbounded" is a number.
+  EXPLORE_TIMEOUT_MS = 15_000_000
+
+  # One browserless container that outlives this process: the exploratory
+  # engine's per-session browser, held by a detached daemon across many CLI
+  # turns. It carries no owner-pid label (the starter exits at once) and an
+  # unbounded browserless TIMEOUT (a CDP session would otherwise be cut at the
+  # per-call limit); its own labels carry the deadline the sweeps act on.
+  # Returns the Browserless handle once the container answers.
+  def start_persistent_browserless(name:, labels:)
+    token = SecureRandom.hex(8)
+    port = free_port
+    argv = browserless_command(name, nil, port, token, [], {}, labels: labels, owner_pid: nil,
+                                                               limits: browserless_limits.merge('TIMEOUT' => EXPLORE_TIMEOUT_MS))
+    out, status = Open3.capture2e({ 'TOKEN' => token }, *argv)
+    raise "failed to start browserless container: #{out.strip}" unless status.success?
+
+    handle = Browserless.new(port: port, token: token)
+    return handle if handle.wait_ready
+
+    Open3.capture2e('docker', 'rm', '-f', name)
+    raise 'browserless did not become ready'
+  end
+
   def start_browserless(name, network, port, token, add_hosts = [], mounts = {}, allow_file_protocol = false)
     argv = browserless_command(name, network, port, token, add_hosts, mounts, allow_file_protocol: allow_file_protocol)
     out, status = Open3.capture2e({ 'TOKEN' => token.to_s }, *argv)
@@ -227,15 +252,16 @@ module ChangeDocker
   # The browser container's argv, split out for the same reason as
   # run_command: the host alias is asserted in a test, not in a docker run.
   def browserless_command(name, network, port, _token, add_hosts = [], mounts = {}, allow_file_protocol: false,
-                          memory: browser_memory)
-    cmd = [ 'docker', 'run', '-d', '--rm', '--name', name, '--label', "#{OWNER_LABEL}=#{Process.pid}",
-            '--memory', memory ]
+                          memory: browser_memory, labels: {}, owner_pid: Process.pid, limits: browserless_limits)
+    cmd = [ 'docker', 'run', '-d', '--rm', '--name', name, '--memory', memory ]
+    cmd += [ '--label', "#{OWNER_LABEL}=#{owner_pid}" ] if owner_pid
+    labels.each { |key, value| cmd += [ '--label', "#{key}=#{value}" ] }
     cmd += [ '--network', network ] if network
     cmd += host_gateway_args
     Array(add_hosts).each { |entry| cmd += [ '--add-host', entry ] }
     mounts.to_h.each { |host, target| cmd += mount_arg(host, target) }
     cmd += [ '-p', "127.0.0.1:#{port}:3000", '-e', 'TOKEN' ]
-    browserless_limits.each { |key, value| cmd += [ '-e', "#{key}=#{value}" ] }
+    limits.each { |key, value| cmd += [ '-e', "#{key}=#{value}" ] }
     cmd += [ '-e', 'ALLOW_FILE_PROTOCOL=true' ] if allow_file_protocol
     cmd + [ BROWSERLESS_IMAGE ]
   end
@@ -310,6 +336,31 @@ module ChangeDocker
   # can tell a live run's container from an orphan.
   OWNER_LABEL = 'cf.owner_pid'
 
+  # Labels on a persistent exploratory-session container: its session id and
+  # the unix epoch after which no live session can own it.
+  EXPLORE_SESSION_LABEL = 'cf.explore.session'
+  EXPLORE_DEADLINE_LABEL = 'cf.explore.deadline'
+  EXPLORE_DIR_LABEL = 'cf.explore.dir'
+
+  # Persistent-session containers as [name, session id, deadline epoch, session
+  # dir] rows. The dir label lets a sweep tell a session whose directory is gone
+  # from one whose directory lives in a store this process is not looking at.
+  def explore_containers
+    fmt = [ '{{.Names}}', *[ EXPLORE_SESSION_LABEL, EXPLORE_DEADLINE_LABEL, EXPLORE_DIR_LABEL ].map { |l| "{{.Label \"#{l}\"}}" } ].join("\t")
+    matching_names('docker', 'ps', '-a', '--filter', "label=#{EXPLORE_SESSION_LABEL}", '--format', fmt)
+      .map { |row| row.split("\t", -1) }.select { |cols| cols.size == 4 }
+      .map { |name, id, deadline, dir| [ name, id, deadline.to_i, dir ] }
+  end
+
+  # Force-removes persistent-session containers whose deadline has passed, the
+  # label-based supervisor that does not depend on the session's own daemon.
+  # Returns [name, session id] pairs removed.
+  def sweep_expired_explore(now: Time.now)
+    explore_containers.select { |_name, _id, deadline, _dir| deadline.positive? && deadline < now.to_i }
+                      .each { |name, *| Open3.capture2e('docker', 'rm', '-f', name) }
+                      .map { |name, id, *| [ name, id ] }
+  end
+
   # Force-removes containers carrying `prefix` (default `cf-change-`) whose
   # owner process is gone, and networks carrying it. A container labelled with a
   # live owner pid belongs to a run in progress and is left alone; one with no
@@ -317,6 +368,7 @@ module ChangeDocker
   # pass their own prefix so they never touch another run's resources.
   # Returns the names removed.
   def sweep(prefix: RESOURCE_PREFIX)
+    sweep_expired_explore
     containers = orphaned_containers(prefix)
     containers.each { |name| Open3.capture2e('docker', 'rm', '-f', name) }
     networks = matching_names('docker', 'network', 'ls', '--filter', "name=#{prefix}", '--format', '{{.Name}}')

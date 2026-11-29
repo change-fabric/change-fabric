@@ -10,28 +10,19 @@ Enforcer: scripts/hook_event.rb, scripts/resource_gate.rb
 
 ## Containers, not host daemons
 
-Project services (datastores, proxies, runtimes) run in dedicated Docker
-containers, never as Homebrew or host daemons. Escape hatch:
-`CF_ALLOW_HOSTDAEMON=1`. The full rubric is `skills/docker/SKILL.md`.
+Project services (datastores, proxies, runtimes) run in dedicated Docker containers, never as Homebrew or host daemons. Escape hatch: `CF_ALLOW_HOSTDAEMON=1`. The full rubric is `skills/docker/SKILL.md`.
 
 Enforcer: scripts/docker_doctrine_guard.rb
 
 ## No slop glyphs in authored prose
 
-Commits, PRs, comments, and docs carry no em-dash, bullet glyph, ellipsis, or
-smart quotes. `scripts/glyph_guard.rb` denies them in commit messages, PR
-titles and bodies, and .md writes; the glyph set is `PlanCheck::GLYPHS`, which
-also fails plans and the living docs. Product copy in a downstream repo follows
-that repo's own rules (`CF_ALLOW_GLYPH=1`).
+Commits, PRs, comments, and docs carry no em-dash, bullet glyph, ellipsis, or smart quotes. `scripts/glyph_guard.rb` denies them in commit messages, PR titles and bodies, and .md writes; the glyph set is `PlanCheck::GLYPHS`, which also fails plans and the living docs. Product copy in a downstream repo follows that repo's own rules (`CF_ALLOW_GLYPH=1`).
 
 Enforcer: scripts/glyph_guard.rb, scripts/plan_check.rb, scripts/docs_check.rb
 
 ## Short PRs
 
-PR titles are at most 60 characters. Descriptions are at most 640 characters
-unless a code snippet or test-plan checklist needs more, and the core
-description still fits in 640. `scripts/glyph_guard.rb` denies a title over 60
-and advises on a body over 640.
+PR titles are at most 60 characters. Descriptions are at most 640 characters unless a code snippet or test-plan checklist needs more, and the core description still fits in 640. `scripts/glyph_guard.rb` denies a title over 60 and advises on a body over 640.
 
 Enforcer: scripts/glyph_guard.rb
 
@@ -184,19 +175,13 @@ Enforcer: .github/workflows/deploy-site.yml
 
 ## A host is supported only when tested on that host
 
-Copying a skill into a host's directory is not support. Each host needs its
-own discovery, invocation, and lifecycle contract, with tests, before any doc
-claims it works. A fixture pass is never reported as a live model pass, and
-`not-run` is not a pass.
+Copying a skill into a host's directory is not support. Each host needs its own discovery, invocation, and lifecycle contract, with tests, before any doc claims it works. A fixture pass is never reported as a live model pass, and `not-run` is not a pass.
 
 Enforcer: test/install_test.rb, test/agent_contract_test.rb
 
 ## Media and fixes are proven in a real browser
 
-A 200 on a media URL does not prove playback, and a mocked unit test does not
-prove a UI fix. A click-to-load media element starts `play()` inside the user's
-gesture, and a UI fix ships with a Playwright spec that fails on the base and
-passes on the head.
+A 200 on a media URL does not prove playback, and a mocked unit test does not prove a UI fix. A click-to-load media element starts `play()` inside the user's gesture, and a UI fix ships with a Playwright spec that fails on the base and passes on the head.
 
 Enforcer: site/test/media-slot.test.ts, test/change_lane_testcases_playwright_docker_test.rb
 
@@ -210,20 +195,13 @@ Enforcer: scripts/change_autopilot.rb, scripts/change_tag_guard.rb, scripts/forc
 
 ## Skills name roles, not tiers
 
-Skills write `{{model:<role>}}` in prose and `model: {{model-js:<role>}}` in
-Workflow JS, never a tier name, and every Workflow `agent()` call carries a
-model option. An exception needs a `model-roles: allow <reason>` marker listed
-in `MARKER_EXCEPTIONS`. A tagged spawn that misses its role warns at run time.
+Skills write `{{model:<role>}}` in prose and `model: {{model-js:<role>}}` in Workflow JS, never a tier name, and every Workflow `agent()` call carries a model option. An exception needs a `model-roles: allow <reason>` marker listed in `MARKER_EXCEPTIONS`. A tagged spawn that misses its role warns at run time.
 
 Enforcer: test/model_roles_lint_test.rb, scripts/model_role_guard.rb
 
 ## Docs are the living set only
 
-Architecture lives in `ARCHITECTURE.md`, rules here, agent instructions in
-`AGENTS.md`, the release runbook in `RELEASING.md`. A new markdown file outside
-the allowlist in `scripts/docs_check.rb` fails `rake test`. Decision records,
-RCAs, and review logs go in the PR and git history, and any lasting lesson
-becomes a principle here with an enforcer. Incident RCAs live outside git. A client incident report is drafted, scanned and roasted, and only a human sends it.
+Architecture lives in `ARCHITECTURE.md`, rules here, agent instructions in `AGENTS.md`, the release runbook in `RELEASING.md`. A new markdown file outside the allowlist in `scripts/docs_check.rb` fails `rake test`. Decision records, RCAs, and review logs go in the PR and git history, and any lasting lesson becomes a principle here with an enforcer. Incident RCAs live outside git. A client incident report is drafted, scanned and roasted, and only a human sends it.
 
 Enforcer: scripts/docs_check.rb, test/docs_check_test.rb, scripts/incident_store.rb, scripts/incident_report.rb, test/incident_report_test.rb
 
@@ -238,3 +216,9 @@ Enforcer: scripts/walkthrough_story.rb, scripts/walkthrough_render.rb, scripts/e
 A long run is checked for a pass that proves nothing, not only for a worker that is alive. Deterministic checks flag a zero-row PASS, skipped counted as pass, a narrowed run called comprehensive, and a gate not bound to the head SHA, with no model call. A P0 integrity finding interrupts the human; everything else is queued. Pulse acts alone only inside the `pulse-allow:` line of the plan.
 
 Enforcer: test/pulse_integrity_test.rb, scripts/pulse_integrity.rb
+
+## Exploratory QA never gates
+
+The exploratory engine is non-deterministic advice for a human. It refuses to run when `CI` or `GITHUB_ACTIONS` is set (exit 2), is never referenced from the gate path, `ChangeConfig::LANES` or a workflow, and never writes a gate record.
+
+Enforcer: test/cf_explore_never_in_ci_test.rb
