@@ -239,7 +239,9 @@ class CfExploreTest < Minitest::Test
   def test_only_a_bug_gets_a_spec_stub_and_it_lands_in_the_session_dir
     steps = [ { "n" => 1, "op" => "goto", "value" => "http://localhost:3000/cart", "url" => "x" },
               { "n" => 2, "op" => "fill", "target" => { "role" => "textbox", "name" => "Coupon" }, "value" => "ZZZ" },
-              { "n" => 3, "op" => "click", "target" => { "role" => "button", "name" => "Apply" } } ]
+              { "n" => 3, "op" => "click", "target" => { "role" => "button", "name" => "Apply" } },
+              { "n" => 4, "op" => "press", "target" => { "role" => "textbox", "name" => "Coupon" }, "value" => "Enter" },
+              { "n" => 5, "op" => "press", "value" => "Tab" } ]
     dir = make_session(steps: steps)
     CfExplore.add_finding(dir, { "title" => "Coupon crashes", "triage" => "bug", "repro_steps" => [ "x" ], "expected" => "an error message" })
     CfExplore.add_finding(dir, { "title" => "Copy", "triage" => "needs-info", "repro_steps" => [ "x" ] })
@@ -249,6 +251,8 @@ class CfExploreTest < Minitest::Test
     assert_includes text, "page.goto(\"http://localhost:3000/cart\")"
     assert_includes text, "getByRole(\"textbox\", { name: \"Coupon\" }).fill(\"ZZZ\")"
     assert_includes text, "getByRole(\"button\", { name: \"Apply\" }).click()"
+    assert_includes text, "getByRole(\"textbox\", { name: \"Coupon\" }).press(\"Enter\")"
+    assert_includes text, "page.keyboard.press(\"Tab\")"
     assert_includes text, "TODO assert: an error message"
     assert_equal "not_a_bug", assert_raises(CfExplore::Error) { CfExplore.stub(dir, "F-002") }.code
     assert_equal "no_finding", assert_raises(CfExplore::Error) { CfExplore.stub(dir, "F-009") }.code

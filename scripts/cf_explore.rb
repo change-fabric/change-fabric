@@ -436,7 +436,9 @@ module CfExplore
     when 'goto' then [ "  await page.goto(#{JSON.generate(row['value'] || row['url'])})" ]
     when 'click' then locator ? [ "  await #{locator}.click()" ] : []
     when 'fill' then locator ? [ "  await #{locator}.fill(#{JSON.generate(row['value'].to_s)})" ] : []
-    when 'press' then [ "  await page.keyboard.press(#{JSON.generate(row['value'].to_s)})" ]
+    when 'press'
+      key = JSON.generate(row['value'].to_s)
+      [ locator ? "  await #{locator}.press(#{key})" : "  await page.keyboard.press(#{key})" ]
     when 'back' then [ '  await page.goBack()' ]
     when 'reload' then [ '  await page.reload()' ]
     else []
