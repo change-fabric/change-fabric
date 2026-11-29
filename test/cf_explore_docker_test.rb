@@ -194,6 +194,22 @@ class CfExploreDockerTest < Minitest::Test
     ref_for(CfExplore.observe(dir), "button", "Socket blocked")
   end
 
+  def test_enter_on_the_focused_element_passes_the_same_guards_as_a_click
+    dir = begin_session("start_url" => "http://localhost:#{@port}/two")
+    CfExplore.act(dir, op: "press", value: "Tab")
+    error = assert_raises(CfExplore::Error) { CfExplore.act(dir, op: "press", value: "Enter") }
+    assert_equal "needs_approval", error.code
+    CfExplore.act(dir, op: "press", value: "Enter", approved: true)
+
+    guarded = begin_session("start_url" => "http://localhost:#{@port}/two", "off_limits" => [ "selector:button" ])
+    CfExplore.act(guarded, op: "press", value: "Tab")
+    error = assert_raises(CfExplore::Error) { CfExplore.act(guarded, op: "press", value: "Enter") }
+    assert_equal "off_limits", error.code
+    error = assert_raises(CfExplore::Error) { CfExplore.act(guarded, op: "press", value: "x") }
+    assert_equal "off_limits", error.code
+    CfExplore.act(guarded, op: "press", value: "Tab")
+  end
+
   def test_secret_query_values_never_reach_the_step_log
     dir = begin_session("start_url" => "http://localhost:#{@port}/?token=startsecret")
     CfExplore.act(dir, op: "goto", value: "http://localhost:#{@port}/two?token=gotosecret&page=2")

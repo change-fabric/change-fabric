@@ -74,7 +74,9 @@ Safety, enforced by the daemon on the page's own requests:
   `allow_writes`), a `click` on an element whose accessible name matches
   delete, remove, pay, purchase, buy, send, invite or publish is refused with
   `needs_approval` until the caller repeats it with `--approved` after the
-  human agrees. The verb list is an extra prompt, not the boundary.
+  human agrees. A `press` with no ref is guarded the same way against the
+  focused element (Enter and Space for the prompt, every key but Tab, Escape,
+  arrows, Home, End and paging for off-limits selectors). The verb list is an extra prompt, not the boundary.
 - Off limits. `url:<glob>` entries block matching requests; `selector:<css>`
   entries refuse an act on a matching element or its descendants; while the
   page matches a `url:` entry `observe` returns no snapshot and no screenshot.

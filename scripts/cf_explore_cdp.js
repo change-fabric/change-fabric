@@ -382,6 +382,23 @@ async function guardElement(entry, objectId, approved) {
   }
 }
 
+// A key that acts on whatever has focus must pass the same guards as a click,
+// even when the caller named no ref. Navigation keys stay free, so a guarded
+// element can still be left; the destructive-label prompt applies only to the
+// keys that activate (Enter, Space).
+const ACTIVATION_KEYS = new Set(['Enter', 'Space'])
+const FREE_KEYS = new Set(['Tab', 'Escape', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End', 'PageUp', 'PageDown'])
+async function guardFocused(spec, approved) {
+  const last = String(spec).split('+').pop()
+  if (FREE_KEYS.has(last)) return
+  const { result } = await page('Runtime.evaluate', { expression: 'document.activeElement' })
+  if (!result?.objectId) return
+  const label = await call(result.objectId, `function () {
+    return (this.getAttribute && (this.getAttribute('aria-label') || this.getAttribute('title'))) || this.innerText || this.value || ''
+  }`)
+  await guardElement({ name: String(label).trim().slice(0, 200) }, result.objectId, ACTIVATION_KEYS.has(last) ? approved : true)
+}
+
 async function center(entry) {
   await page('DOM.scrollIntoViewIfNeeded', { backendNodeId: entry.backend }).catch(() => {})
   const { model } = await page('DOM.getBoxModel', { backendNodeId: entry.backend })
@@ -464,6 +481,7 @@ async function act(args, reqGeneration) {
   } else if (op === 'press') {
     if (value === undefined) throw new OpError('bad_args', 'press needs --value (a key such as Enter or Shift+Tab)')
     if (entry) await page('DOM.focus', { backendNodeId: entry.backend })
+    else await guardFocused(value, args.approved === true)
     await key(value)
     await sleep(250)
   } else if (op === 'goto' || op === 'back' || op === 'reload') {
