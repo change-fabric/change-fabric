@@ -305,20 +305,8 @@ class RoastLensPlanRoutingTest < Minitest::Test
     assert_equal %w[cf:ai-slop cf:terraform], RoastLens.suggest(diff, SKILLS_DIR)
   end
 
-  def test_cloud_rubrics_are_listed_and_detected
+  def test_cloud_rubrics_are_listed
     assert_empty %w[aws azure gcp] - RoastLens.rubrics(SKILLS_DIR).keys
-    { "gcp" => %w[cloudbuild.yaml cloudbuild.yml .gcloudignore app.yaml],
-      "azure" => %w[azure.yaml main.bicep host.json] }.each do |name, markers|
-      skill = SkillRegistry.load(SKILLS_DIR).find { |s| s.name == "cf:#{name}" }
-      markers.each do |marker|
-        Dir.mktmpdir do |repo|
-          File.write(File.join(repo, marker), "")
-          assert skill.detected?(repo), "#{name} #{marker}"
-          assert_includes RoastLens.suggest_with_reasons([], SKILLS_DIR, repo: repo).keys, "cf:#{name}", marker
-        end
-      end
-      Dir.mktmpdir { |empty| refute skill.detected?(empty), name }
-    end
   end
 
   def test_lens_key_is_not_seen_by_registry_matching

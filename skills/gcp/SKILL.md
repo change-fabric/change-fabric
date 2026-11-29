@@ -1,10 +1,7 @@
 ---
 name: cf:gcp
 group: rubrics
-description: Google Cloud Well-Architected Framework rubric. Auto-applied by the cf shim in Google Cloud projects (App Engine, Cloud Build); also invocable directly.
-auto:
-  basenames: [app.yaml, cloudbuild.yaml, cloudbuild.yml, .gcloudignore]
-  detect: [cloudbuild.yaml, cloudbuild.yml, .gcloudignore, app.yaml]
+description: Google Cloud Well-Architected Framework rubric. A cf:roast lens only (--lens cf:gcp); never auto-applied.
 lens:
   keywords: [Cloud Run, GKE, Google Kubernetes Engine, BigQuery, Cloud Storage, Pub/Sub, Cloud SQL, Firestore, Cloud Functions, Spanner, Compute Engine, App Engine, Cloud Build]
 ---

@@ -1,11 +1,7 @@
 ---
 name: cf:azure
 group: rubrics
-description: Azure Well-Architected Framework rubric. Auto-applied by the cf shim in Azure projects (Bicep, azd, Functions); also invocable directly.
-auto:
-  extensions: [bicep]
-  basenames: [azure.yaml, host.json, azuredeploy.json]
-  detect: [azure.yaml, "*.bicep", host.json]
+description: Azure Well-Architected Framework rubric. A cf:roast lens only (--lens cf:azure); never auto-applied.
 lens:
   keywords: [Azure Functions, AKS, Azure Kubernetes Service, Cosmos DB, App Service, Blob Storage, Service Bus, Entra ID, Key Vault, Azure SQL, Bicep, Container Apps, Event Grid]
 ---

@@ -106,9 +106,11 @@ class RubricBudgetTest < Minitest::Test
     CULLED.each { |name| refute Dir.exist?(File.join(REPO_SKILLS, name)), "skills/#{name} was culled" }
   end
 
-  def test_aws_stays_a_roast_lens_only
-    meta = YAML.safe_load(SkillRegistry::Frontmatter.split(File.read(File.join(REPO_SKILLS, "aws", "SKILL.md"))).first)
-    refute meta.key?("auto")
+  def test_cloud_rubrics_stay_roast_lenses_only
+    %w[aws gcp azure].each do |name|
+      meta = YAML.safe_load(SkillRegistry::Frontmatter.split(File.read(File.join(REPO_SKILLS, name, "SKILL.md"))).first)
+      refute meta.key?("auto"), name
+    end
   end
 
   def test_no_emphasis_words_or_long_descriptions_in_skills
