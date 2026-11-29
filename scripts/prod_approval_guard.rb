@@ -25,7 +25,8 @@ class ProdApprovalGuard
   # Deleted once the agent token is non-admin (plan Phase B).
   PENDING = %r{repos/[^/\s]+/[^/\s]+/actions/runs/[^/\s]+/pending_deployments}
   ENVIRONMENTS = %r{repos/[^/\s]+/[^/\s]+/environments(?:/|\b)}
-  ENV_WRITE = /(?:-X|--method)[\s=]*['"]?(?:PUT|POST|PATCH|DELETE)\b|\s(?:-f|-F|--field|--raw-field|--input)(?:\s|=)/
+  METHOD_WRITE = /(?:-X|--method)[\s=]*['"]?(?:PUT|POST|PATCH|DELETE)\b/
+  FIELD_FLAG = /\s(?:-f|-F|--field|--raw-field|--input)(?:\s|=)/
   EXPLICIT_GET = /(?:-X|--method)[\s=]*['"]?GET\b/
 
   def initialize(event) = @event = event
@@ -61,9 +62,12 @@ class ProdApprovalGuard
     first == 'ruby' && QUEUE_TOOLS.include?(File.basename(second.to_s))
   end
 
-  # An explicit GET turns -f/-F into query parameters: a read.
+  # An explicit GET turns -f/-F into query parameters: a read. It never
+  # exempts a write method named anywhere else in the same command.
   def env_write?(command)
-    command.match?(ENVIRONMENTS) && command.match?(ENV_WRITE) && !command.match?(EXPLICIT_GET)
+    return false unless command.match?(ENVIRONMENTS)
+
+    command.match?(METHOD_WRITE) || (command.match?(FIELD_FLAG) && !command.match?(EXPLICIT_GET))
   end
 
   def deny(reason)

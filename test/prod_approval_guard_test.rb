@@ -58,6 +58,10 @@ class ProdApprovalGuardTest < Minitest::Test
     assert_allowed "gh api --method GET repos/o/r/environments -f per_page=10"
   end
 
+  def test_unrelated_get_does_not_exempt_an_environment_write
+    assert_denied "gh api repos/o/r/environments/prod -X PUT --input p.json; gh api repos/o/r -X GET"
+  end
+
   def test_heredoc_commit_mentioning_cf_prod_is_allowed
     assert_allowed "git commit -F - <<EOF\nfix refs/cf-prod/claims docs\nEOF"
     assert_allowed "gh pr create --body \"$(cat <<'EOF'\nrefs/cf-prod notes\nEOF\n)\""
