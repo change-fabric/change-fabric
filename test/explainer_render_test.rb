@@ -288,6 +288,30 @@ class ExplainerRenderTest < Minitest::Test
     end
   end
 
+  RecordingGh = Struct.new(:argv) do
+    def run(*args)
+      self.argv = args
+      [ "aaa\n", true ]
+    end
+  end
+
+  def test_the_manifest_keeps_the_pr_repo_and_check_asks_that_repo
+    Dir.mktmpdir do |dir|
+      file = File.join(dir, "explainer.json")
+      explainer = { "slides" => [ { "id" => "s1", "kind" => "sources", "heading" => "Sources" } ] }
+      File.write(file, JSON.generate(explainer))
+      source = { "kind" => "pr", "repo" => "acme/widgets", "root" => "~/src/widgets", "number" => 7, "base" => "b0", "head" => "aaa" }
+      manifest = ExplainerRender.new(explainer, { "source" => source }).manifest(file, pdf: true)
+      assert_equal [ "acme/widgets", "~/src/widgets" ], manifest["source"].values_at("repo", "root")
+      File.write(File.join(dir, "manifest.json"), JSON.generate(manifest))
+      gh = RecordingGh.new
+      assert_empty ExplainerRender.stale_reasons(dir, gh:)
+      assert_equal [ "--repo", "acme/widgets" ], gh.argv.last(2)
+      ExplainerRender.stale_reasons(dir, gh:, repo: "other/fork")
+      assert_equal [ "--repo", "other/fork" ], gh.argv.last(2)
+    end
+  end
+
   def test_check_without_a_manifest_is_a_usage_error
     Dir.mktmpdir { |dir| assert_equal 2, ExplainerRender.check_main([ dir ], io: StringIO.new) }
   end

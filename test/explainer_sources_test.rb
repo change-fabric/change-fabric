@@ -140,6 +140,12 @@ class ExplainerSourcesTest < Minitest::Test
     assert_raises(ExplainerSources::Error) { ExplainerSources.for_pr(1, repo: "/tmp/r", runner: failing) }
   end
 
+  def test_range_endpoints_may_contain_dots
+    range = ExplainerSources.for_range("v1.0.0..v2.0.0", repo: "/tmp/r", runner: Stub.new)
+    assert_equal [ "range", BASE, HEAD ], range["source"].values_at("kind", "base", "head")
+    assert_raises(ExplainerSources::Error) { ExplainerSources.for_range("v1.0.0...v2.0.0", repo: "/tmp/r", runner: Stub.new) }
+  end
+
   def test_cli_pr_and_range_write_into_the_out_dir
     Dir.mktmpdir do |out|
       assert_output(/sources\.json/) { assert_equal 0, ExplainerSources.main([ "--pr", "12", "--repo", "/tmp", "--out", out ], runner: Stub.new) }

@@ -75,7 +75,7 @@ module ExplainerSources
   def for_range(range, repo: Dir.pwd, runner: RUNNER)
     repo = File.expand_path(repo)
     first, last = range.to_s.split('..', 2)
-    raise Error, "range must look like A..B, got #{range.inspect}" if first.to_s.empty? || last.to_s.empty? || last.include?('.')
+    raise Error, "range must look like A..B, got #{range.inspect}" if first.to_s.empty? || last.to_s.empty? || range.include?('...')
 
     base, head = [ first, last ].map { |ref| run(runner, repo, %W[git rev-parse --verify #{ref}^{commit}]).strip }
     code_sources('range', repo, base, head, runner)
