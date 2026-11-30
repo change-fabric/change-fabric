@@ -119,13 +119,34 @@ class ExplainerCheckTest < Minitest::Test
 
   def test_quiz_when_present_cites_decisions_or_phases
     explainer = deck
-    good = { "q" => "Q?", "answer" => "A", "source" => "plan.md#decisions-settled-do-not-re-litigate:L8" }
+    good = { "q" => "Q?", "answer" => "A", "source" => "plan.md#decisions-settled-do-not-re-litigate:L8",
+             "explain" => "Settled.", "slide" => "s3" }
     explainer["quiz"] = [ good ] * 5
     assert_empty findings(explainer)
     explainer["quiz"][4] = good.merge("source" => "plan.md#context:L13")
     assert_includes findings(explainer), "deck: quiz 5 must cite Decisions or Phases"
     explainer["quiz"] = [ good ]
     assert_includes findings(explainer), "deck: quiz must have 5 questions"
+  end
+
+  def test_quiz_items_trace_answer_and_explain_to_a_slide
+    explainer = deck
+    good = { "q" => "Q?", "answer" => "A", "source" => "plan.md#decisions-settled-do-not-re-litigate:L8",
+             "explain" => "Settled.", "slide" => "s3" }
+    explainer["quiz"] = [ good ] * 5
+    explainer["quiz"][0] = good.merge("slide" => "s2")
+    explainer["quiz"][1] = good.merge("slide" => "s6")
+    explainer["quiz"][2] = good.merge("explain" => "")
+    explainer["quiz"][3] = good.merge("choices" => [ "B", "C" ])
+    explainer["quiz"][4] = good.merge("answer" => " ")
+    found = findings(explainer)
+    assert_includes found, "deck: quiz 1: slide s2 does not cite plan.md#decisions-settled-do-not-re-litigate:L8"
+    assert_includes found, "deck: quiz 2 slide must name a content slide"
+    assert_includes found, "deck: quiz 3 explain must be one line"
+    assert_includes found, "deck: quiz 4 choices must be 2 to 4 distinct options including the answer"
+    assert_includes found, "deck: quiz 5 answer is missing"
+    explainer["quiz"] = [ good.merge("choices" => %w[A B]) ] * 5
+    assert_empty findings(explainer)
   end
 
   HEAD = "b" * 40

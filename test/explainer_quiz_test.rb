@@ -45,7 +45,7 @@ class ExplainerQuizTest < Minitest::Test
     sources = ExplainerSources.for_plan(PLAN)
     ExplainerSources.write(sources, out)
     explainer = JSON.parse(File.read(File.join(FIXTURES, "explainer.json")))
-    explainer["quiz"] = QUESTIONS.map { |q, a| { "q" => q, "answer" => a, "source" => "plan.md#decisions-settled-do-not-re-litigate:L7" } } if quiz
+    explainer["quiz"] = QUESTIONS.map { |q, a| { "q" => q, "answer" => a, "source" => "plan.md#decisions-settled-do-not-re-litigate:L7", "explain" => "Settled in Decisions.", "slide" => "s3" } } if quiz
     explainer["source"] = { "kind" => source_kind, "number" => 1 } unless source_kind == "plan"
     File.write(File.join(out, "explainer.json"), JSON.generate(explainer))
     out

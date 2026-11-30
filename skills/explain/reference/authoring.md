@@ -19,7 +19,7 @@ You write claims. The scripts write everything else.
       "visual": "diagrams/architecture.svg"
     }
   ],
-  "quiz": [ { "q": "...", "answer": "...", "source": "plan.md#decisions:L20" } ]
+  "quiz": [ { "q": "...", "answer": "...", "source": "plan.md#decisions:L20", "explain": "...", "slide": "s3" } ]
 }
 ```
 
@@ -54,3 +54,5 @@ At most 10 slides, at most 600 visible words across headings, claim text and SVG
 ## Quiz (plan sources only)
 
 Five questions, each keyed to a line in the Decisions or Phases section. Scenario questions are allowed within the five ("if phase 4 lands before phase 2, what breaks"), each still keyed to a Decisions or Phases line. A deck with no quiz is valid.
+
+Each item also needs `explain`, one line on why the answer holds, and `slide`, the id of a content slide that cites the item's `source` trace; the check fails either one missing or a slide that does not cite the trace. The self-check offers the answer plus up to three other quiz answers as choices; set `choices` (2 to 4 options, the answer among them) for sharper distractors.

@@ -315,4 +315,46 @@ class ExplainerRenderTest < Minitest::Test
   def test_check_without_a_manifest_is_a_usage_error
     Dir.mktmpdir { |dir| assert_equal 2, ExplainerRender.check_main([ dir ], io: StringIO.new) }
   end
+
+  QUIZ = [
+    [ "How long does an entry live?", "300 seconds", "plan.md#decisions-settled-do-not-re-litigate:L8", "s3" ],
+    [ "How many Redis containers per environment?", "One", "plan.md#decisions-settled-do-not-re-litigate:L7", "s3" ],
+    [ "What does a miss do?", "Reads the database and fills the cache", "plan.md#decisions-settled-do-not-re-litigate:L9", "s3" ],
+    [ "What does phase 1 add?", "A pinned Redis container", "plan.md#phase-1-cache-container:L18-L20", "s5" ],
+    [ "What does phase 3 count?", "Hits and misses", "plan.md#phase-3-expiry-and-metrics:L26-L28", "s5" ]
+  ].map { |q, a, src, slide| { "q" => q, "answer" => a, "source" => src, "explain" => "The plan settles it.", "slide" => slide } }.freeze
+
+  def quiz_deck = deck.merge("quiz" => QUIZ)
+
+  def test_no_quiz_no_selfcheck
+    refute_includes html, "selfcheck"
+  end
+
+  def test_quiz_adds_a_selfcheck_after_the_slides_hidden_in_print
+    page = ExplainerRender.new(quiz_deck, sources).html
+    assert_empty ExplainerCheck.findings(quiz_deck, sources)
+    check = page[/<section class="selfcheck".*?<\/section>/m]
+    assert_operator page.index(check), :>, page.rindex('<section class="slide')
+    assert_equal 5, check.scan('<li class="q"').size
+    assert_equal 4, check.scan(' hidden><p class="ask">').size
+    assert_includes check, '<button type="button" class="choice" data-right="true">300 seconds</button>'
+    assert_includes check, '<a href="#s3">See the slide</a>'
+    assert_match(/@media print \{.*\.selfcheck \{ display: none; \}/m, page)
+    assert_includes page, 'addEventListener("click"'
+    refute_match(%r{https?://}, page.gsub(/data:image\/svg\+xml;base64,[A-Za-z0-9+\/=]+/, ""))
+  end
+
+  def test_cards_csv_only_when_asked
+    with_plan_copy do |_root, out|
+      file = File.join(out, "explainer.json")
+      File.write(file, JSON.generate(quiz_deck))
+      session = FakeSession.new({ "pdf" => Base64.strict_encode64("%PDF"), "images" => { "total" => 1, "broken" => 0 } })
+      assert_equal 0, ExplainerRender.run(file, out:, session:, io: StringIO.new)
+      refute File.exist?(File.join(out, "cards.csv"))
+      assert_equal 0, ExplainerRender.run(file, out:, cards: true, html_only: true, io: StringIO.new)
+      rows = CSV.read(File.join(out, "cards.csv"))
+      assert_equal %w[front back source], rows.first
+      assert_equal [ "How long does an entry live?", "300 seconds. The plan settles it.", QUIZ[0]["source"] ], rows[1]
+    end
+  end
 end

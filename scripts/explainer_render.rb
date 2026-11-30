@@ -3,6 +3,7 @@
 
 require 'base64'
 require 'cgi'
+require 'csv'
 require 'digest'
 require 'fileutils'
 require 'json'
@@ -32,6 +33,7 @@ class ExplainerRender
   ].freeze
 
   MANIFEST = 'manifest.json'
+  CARDS = 'cards.csv'
   Error = Class.new(StandardError)
   Unknown = Class.new(Error)
 
@@ -54,13 +56,13 @@ class ExplainerRender
       <meta name="viewport" content="width=device-width, initial-scale=1">
       <title>#{esc(@explainer['title'])}</title>
       <style>
-      #{css}
+      #{css}#{selfcheck_css if quiz.any?}
       </style>
       </head>
       <body>
-      #{slides.join("\n")}
+      #{slides.join("\n")}#{"\n#{selfcheck_html}" if quiz.any?}
       <script>
-      #{ready_js}
+      #{ready_js}#{selfcheck_js if quiz.any?}
       </script>
       </body>
       </html>
@@ -74,7 +76,77 @@ class ExplainerRender
     path
   end
 
+  # Anki-style rows (front, back, source), one per quiz item.
+  def cards_csv
+    CSV.generate do |csv|
+      csv << %w[front back source]
+      quiz.each { |item| csv << [ item['q'], "#{item['answer']}. #{item['explain']}", item['source'] ] }
+    end
+  end
+
+  def quiz = Array(@explainer['quiz'])
+
   private
+
+  # The interactive self-check after the slides: one question at a time, the
+  # reader picks, sees right or wrong, the one-line explain and a link to the
+  # slide that cites it. Hidden in print, so the PDF is the slides alone.
+  def selfcheck_html
+    items = quiz.each_with_index.map do |item, at|
+      buttons = choices(item, at).map do |choice|
+        %(<button type="button" class="choice" data-right="#{choice == item['answer']}">#{esc(choice)}</button>)
+      end
+      %(<li class="q" id="q#{at + 1}"#{' hidden' unless at.zero?}><p class="ask">#{at + 1} of #{quiz.size}. #{esc(item['q'])}</p>) +
+        %(<div class="choices" role="group" aria-label="Answers">#{buttons.join}</div>) +
+        %(<p class="verdict" aria-live="polite" hidden><strong></strong> #{esc(item['explain'])} ) +
+        %(<a href="##{esc(item['slide'])}">See the slide</a></p>) +
+        %(<button type="button" class="next" hidden>#{at + 1 == quiz.size ? 'Show score' : 'Next question'}</button></li>)
+    end
+    %(<section class="selfcheck" aria-labelledby="selfcheck-h"><h2 id="selfcheck-h">Check yourself</h2>) +
+      %(<ol class="quiz">#{items.join}</ol><p class="score" tabindex="-1" aria-live="polite" hidden></p></section>)
+  end
+
+  # The answer plus up to three other answers from the quiz, unless the item
+  # lists its own choices; ordered by digest so the answer moves around.
+  def choices(item, at)
+    list = item['choices'] || ([ item['answer'] ] + quiz.map { |other| other['answer'] }.reject { |a| a == item['answer'] }.uniq.first(3))
+    list.sort_by { |choice| Digest::SHA256.hexdigest("#{at}:#{choice}") }
+  end
+
+  def selfcheck_js
+    <<~JS
+      (function () {
+        var right = 0, items = document.querySelectorAll(".selfcheck .q");
+        items.forEach(function (item, at) {
+          var verdict = item.querySelector(".verdict"), next = item.querySelector(".next");
+          item.querySelectorAll(".choice").forEach(function (button) {
+            button.addEventListener("click", function () {
+              var ok = button.getAttribute("data-right") === "true";
+              if (ok) right += 1;
+              item.querySelectorAll(".choice").forEach(function (b) {
+                b.disabled = true;
+                if (b.getAttribute("data-right") === "true") b.classList.add("right");
+              });
+              if (!ok) button.classList.add("wrong");
+              verdict.querySelector("strong").textContent = ok ? "Right." : "Not quite.";
+              verdict.hidden = false;
+              next.hidden = false;
+              next.focus();
+            });
+          });
+          next.addEventListener("click", function () {
+            item.hidden = true;
+            var following = items[at + 1];
+            if (following) { following.hidden = false; following.querySelector(".choice").focus(); return; }
+            var score = document.querySelector(".selfcheck .score");
+            score.textContent = right + " of " + items.length + " right.";
+            score.hidden = false;
+            score.focus();
+          });
+        });
+      })();
+    JS
+  end
 
   def slide_html(slide)
     body = case slide['kind']
@@ -172,6 +244,27 @@ class ExplainerRender
     CSS
   end
 
+  # Only a deck with a quiz carries these, so a quiz-free deck is unchanged.
+  def selfcheck_css
+    <<~CSS
+      .selfcheck { width: 1280px; max-width: 100%; margin: 0 auto 24px; padding: 40px 72px; background: var(--bg); }
+      .quiz { list-style: none; margin: 0; padding: 0; }
+      .ask { margin: 0 0 20px; }
+      .choices { display: flex; flex-direction: column; gap: 12px; align-items: flex-start; }
+      .choice, .next { font: inherit; color: var(--ink); background: var(--bg); border: 2px solid var(--muted);
+        border-radius: 8px; padding: 10px 18px; cursor: pointer; text-align: left; }
+      .choice:focus-visible, .next:focus-visible, .score:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+      .choice.right { border-color: var(--accent); font-weight: 600; }
+      .choice.wrong { text-decoration: line-through; color: var(--muted); }
+      .choice:disabled { cursor: default; }
+      .verdict { margin: 20px 0; }
+      .verdict a { color: var(--link); }
+      .next { margin-top: 4px; }
+      [hidden] { display: none !important; }
+      @media print { .selfcheck { display: none; } }
+    CSS
+  end
+
   def vars(roles) = roles.map { |name, hex| "#{name}: #{hex};" }.join(' ')
 
   # Marks every slide whose content is taller or wider than its box, then
@@ -199,12 +292,13 @@ class ExplainerRender
   public
 
   # Checks, builds a generation in a sibling <out>.next (explainer.json,
-  # sources.json, explainer.html, the PDF unless html_only, manifest.json),
+  # sources.json, explainer.html, cards.csv when asked, the PDF unless
+  # html_only, manifest.json),
   # then swaps it in so a crash never leaves a half-written deck. Only the
   # deck inputs are carried over, so quiz.json and roast results taken against
   # the old deck are dropped. Returns the process exit code: 0 done, 1 check
   # findings, 5 HTML published but no PDF.
-  def self.run(file, out:, repo: nil, html_only: false, session: nil, io: $stdout)
+  def self.run(file, out:, repo: nil, html_only: false, cards: false, session: nil, io: $stdout)
     explainer, sources = ExplainerCheck.load(file)
     found = ExplainerCheck.findings(explainer, sources)
     unless found.empty?
@@ -216,6 +310,7 @@ class ExplainerRender
     carry_inputs(file, stage)
     renderer = new(explainer, sources, repo:)
     renderer.write_html(stage)
+    File.write(File.join(stage, CARDS), renderer.cards_csv) if cards && renderer.quiz.any?
     pdf = html_only || render_pdf(stage, session, io)
     File.write(File.join(stage, MANIFEST), "#{JSON.pretty_generate(renderer.manifest(File.join(stage, 'explainer.json'), pdf: pdf == true))}\n")
     publish(stage, out)
@@ -340,12 +435,14 @@ class ExplainerRender
       o.on('--repo DIR') { |v| opts[:repo] = v }
       o.on('--html-only') { opts[:html_only] = true }
       o.on('--pdf', 'the default, stated explicitly') { opts[:pdf] = true }
+      o.on('--cards') { opts[:cards] = true }
     end.parse!(argv)
     unless argv.size == 1 && File.file?(argv.first) && !(opts[:pdf] && opts[:html_only])
-      warn 'usage: explainer_render.rb explainer.json [--out DIR] [--repo DIR] [--pdf | --html-only]'
+      warn 'usage: explainer_render.rb explainer.json [--out DIR] [--repo DIR] [--pdf | --html-only] [--cards]'
       return 2
     end
-    run(argv.first, out: opts[:out] || File.dirname(File.expand_path(argv.first)), repo: opts[:repo], html_only: opts[:html_only])
+    run(argv.first, out: opts[:out] || File.dirname(File.expand_path(argv.first)), repo: opts[:repo], html_only: opts[:html_only],
+                    cards: opts[:cards])
   rescue Error, ExplainerSources::Error, OptionParser::ParseError => e
     warn e.message
     2
