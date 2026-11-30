@@ -112,28 +112,39 @@ module ChangeTestcasesMigrate
   # env-named credentials the lane config declares.
   def personas(lane, set)
     declared = lane['personas'].is_a?(Hash) ? lane['personas'] : {}
-    set.named_personas.sort.map do |name|
+    # `default` is the implicit persona backed by lanes.testcases.auth; it gets
+    # a setup entry when a case uses it and a login is configured.
+    declared = declared.merge('default' => lane['auth']) if default_login?(lane, set)
+    names = set.named_personas.sort
+    names.unshift('default') if default_login?(lane, set)
+    names.map do |name|
       cfg = declared[name].is_a?(Hash) ? declared[name] : {}
       { 'name' => name, 'storage_state' => "#{SPEC_DIR}/.auth/#{name}.json", 'login_url' => cfg['login_url'],
         'email_env' => cfg['email_env'], 'password_env' => cfg['password_env'], 'declared' => !cfg.empty? }
     end
   end
 
+  def default_login?(lane, set)
+    lane['auth'].is_a?(Hash) && !lane['auth'].empty? &&
+      set.suites.any? { |suite| suite.cases.any? { |item| item.persona_name == 'default' } }
+  end
+
   # --- reading generated specs --------------------------------------------------
 
-  Block = Struct.new(:file, :title, :cases, :expects, :body, keyword_init: true)
+  Block = Struct.new(:file, :title, :cases, :expects, :body, :from, :to, keyword_init: true)
 
   # Splits a spec file at each `test(` call. The heuristic is deliberately
   # plain text: it is a floor on what the agent wrote, and a spec it cannot
   # attribute fails parity rather than passing it.
   def spec_blocks(file, text = File.read(file))
-    code = text.gsub(%r{/\*.*?\*/}m, '').gsub(%r{^[ \t]*//.*$}, '')
+    # Comments are blanked, not removed, so offsets in `code` are offsets in `text`.
+    code = text.gsub(%r{/\*.*?\*/}m) { |c| c.gsub(/[^\n]/, ' ') }.gsub(%r{^[ \t]*//.*$}) { |c| ' ' * c.length }
     starts = code.enum_for(:scan, TEST_START).map { Regexp.last_match.begin(0) }
     starts.each_with_index.map do |from, index|
       body = call_text(code, from) || code[from...(starts[index + 1] || code.length)]
       title = body[TEST_START, 2].to_s
       Block.new(file: file, title: title, cases: body.scan(CASE_TAG).map { |_, id| id },
-                expects: body.scan(EXPECT_CALL).size, body: body)
+                expects: body.scan(EXPECT_CALL).size, body: body, from: from, to: starts[index + 1] || code.length)
     end
   end
 
@@ -352,9 +363,10 @@ module ChangeTestcasesMigrate
     block = spec_blocks(file, text).find { |item| item.cases == [ case_key ] }
     raise Error, "no test annotated #{case_key} in #{file}" unless block
 
-    start = text.index(block.title)
-    region_from = text.rindex(TEST_START, start) || 0
-    region_to = (text.index(TEST_START, start + 1) || text.length)
+    # Located by the block's own position, so two tests with one title in
+    # different describes are told apart.
+    region_from = block.from
+    region_to = block.to
     region = text[region_from...region_to]
     found = region.match(SELECTOR_CALL)
     return [ nil, nil ] unless found

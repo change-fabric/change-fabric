@@ -94,6 +94,43 @@ class ChangeTestcasesMigrateTest < Minitest::Test
     assert persona["declared"]
   end
 
+  def test_manifest_includes_the_default_persona_when_a_case_uses_the_default_login
+    lane = ChangeConfig::LaneConfig.new("testcases", { "suites" => [ "*.cf-testcases.yml" ],
+                                                        "auth" => { "login_url" => "/signin", "email_env" => "D_EMAIL", "password_env" => "D_PASS" },
+                                                        "personas" => { "admin" => { "login_url" => "/login" } } }, @dir)
+    personas = M.manifest(@set, lane)["personas"]
+    default = personas.find { |p| p["name"] == "default" }
+    refute_nil default, "default-auth cases need a storageState setup entry"
+    assert_equal "e2e/cf/.auth/default.json", default["storage_state"]
+    assert_equal "D_EMAIL", default["email_env"]
+    assert default["declared"]
+    assert_equal %w[default admin], personas.map { |p| p["name"] }
+    assert_equal %w[admin], manifest["personas"].map { |p| p["name"] }, "no lane auth, no default entry"
+  end
+
+  def test_mutate_spec_finds_the_second_of_two_tests_with_the_same_title
+    text = <<~TS
+      test.describe('guest', () => {
+        test('Loads', { annotation: [{ type: 'cf-case', description: 'checkout#happy' }] }, async ({ page }) => {
+          await page.locator('.same').click()
+        })
+      })
+      test.describe('admin', () => {
+        // test('Loads', in a comment
+        test('Loads', { annotation: [{ type: 'cf-case', description: 'checkout#admin' }] }, async ({ page }) => {
+          await page.locator('.same').click()
+        })
+      })
+    TS
+    path = write_spec(text)
+    mutated, selector = M.mutate_spec(path, "checkout#admin")
+    assert_equal ".same", selector
+    assert_equal 1, mutated.scan("cf-mutant-absent").size
+    assert_operator mutated.index("cf-mutant-absent"), :>, mutated.index("checkout#admin"), "the admin test is the one mutated"
+    first, = M.mutate_spec(path, "checkout#happy")
+    assert_operator first.index("cf-mutant-absent"), :<, first.index("checkout#admin")
+  end
+
   # --- spec map and assertion floor ----------------------------------------------
 
   def test_a_complete_one_to_one_map_with_enough_assertions_passes
