@@ -1,0 +1,96 @@
+# frozen_string_literal: true
+
+require "minitest/autorun"
+require "stringio"
+require "tmpdir"
+require "yaml"
+require "json"
+require_relative "../scripts/ci_local"
+
+class CiLocalTest < Minitest::Test
+  ROOT = File.expand_path("..", __dir__)
+  WORKFLOW = YAML.safe_load_file(File.join(ROOT, ".github/workflows/ci.yml"))
+
+  # The parity guard: a ci.yml job or step with no local equivalent fails here.
+  def test_every_ci_job_and_step_is_mapped
+    WORKFLOW.fetch("jobs").each do |job, spec|
+      mapped = CiLocal::JOBS[job]
+      refute_nil mapped, "ci.yml job #{job.inspect} has no entry in CiLocal::JOBS"
+      spec.fetch("steps").each do |step|
+        label = CiLocal.step_label(step)
+        assert mapped[:steps].key?(label), "ci.yml job #{job} step #{label.inspect} has no local equivalent in CiLocal::JOBS"
+      end
+    end
+  end
+
+  def test_no_mapped_job_or_step_is_missing_from_ci
+    assert_empty CiLocal::JOBS.keys - WORKFLOW.fetch("jobs").keys, "CiLocal::JOBS names jobs ci.yml no longer has"
+    WORKFLOW.fetch("jobs").each do |job, spec|
+      labels = spec.fetch("steps").map { |s| CiLocal.step_label(s) }
+      assert_empty CiLocal::JOBS.fetch(job)[:steps].keys - labels, "stale steps mapped for #{job}"
+    end
+  end
+
+  def test_path_filters
+    refute CiLocal.applies?("platform", %w[scripts/a.rb README.md])
+    assert CiLocal.applies?("platform", %w[platform/api/src/x.ts])
+    assert CiLocal.applies?("platform-web", %w[.github/workflows/ci.yml])
+    refute CiLocal.applies?("platform-web", %w[platform/api/src/x.ts])
+    assert CiLocal.applies?("platform", [], all: true)
+    assert CiLocal.applies?("checks", [])
+  end
+
+  def with_run(changed:, failing: [])
+    Dir.mktmpdir("ci-local") do |state|
+      ran = []
+      sh = lambda do |cmd, _dir, _label, **|
+        ran << cmd
+        failing.none? { |f| cmd.include?(f) }
+      end
+      out = StringIO.new
+      status = CiLocal.run(root: ROOT, state_dir: state, out: out, sh: sh, changed: changed)
+      sha = CiLocal.git(ROOT, "rev-parse", "HEAD")
+      yield status, out.string, ran, JSON.parse(File.read(File.join(state, "#{sha}.json")))
+    end
+  end
+
+  def test_pass_skips_unchanged_platform_and_writes_receipt
+    ENV["CF_SUITE_PASS_DIR"] = Dir.mktmpdir("spc")
+    with_run(changed: %w[README.md]) do |status, out, ran, receipt|
+      assert_equal 0, status
+      assert_match(/^SKIP platform\s/, out)
+      assert_match(/^PASS checks\s/, out)
+      assert_match(/^PASS ci\s/, out)
+      assert_equal "SKIP", receipt.dig("jobs", "platform-web", "status")
+      assert receipt["pass"]
+      assert_equal 40, receipt["sha"].size
+      refute ran.any? { |c| c.include?("drizzle-kit") }
+    end
+  ensure
+    FileUtils.rm_rf(ENV.delete("CF_SUITE_PASS_DIR"))
+  end
+
+  def test_a_failing_step_fails_its_job_and_the_run
+    ENV["CF_SUITE_PASS_DIR"] = Dir.mktmpdir("spc")
+    with_run(changed: %w[platform/api/src/x.ts], failing: [ "drizzle-kit" ]) do |status, out, ran, receipt|
+      assert_equal 1, status
+      assert_match(/^FAIL platform\s.*migrations match the schema/, out)
+      assert_equal "FAIL", receipt.dig("jobs", "platform", "steps", "migrations match the schema")
+      assert_equal "PASS", receipt.dig("jobs", "platform", "steps", "typecheck")
+      assert ran.any? { |c| c.include?("npm run build") }, "later steps still run after a failure"
+      refute receipt["pass"]
+    end
+  ensure
+    FileUtils.rm_rf(ENV.delete("CF_SUITE_PASS_DIR"))
+  end
+
+  def test_failed_checks_fail_the_ci_job
+    ENV["CF_SUITE_PASS_DIR"] = Dir.mktmpdir("spc")
+    with_run(changed: [], failing: [ "rubocop" ]) do |status, out, _ran, _receipt|
+      assert_equal 1, status
+      assert_match(/^FAIL ci\s/, out)
+    end
+  ensure
+    FileUtils.rm_rf(ENV.delete("CF_SUITE_PASS_DIR"))
+  end
+end

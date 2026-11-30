@@ -269,6 +269,9 @@ escalation cases go to the maintainer, who merges them by hand.
   in admin-bypass mode, once the PR is rebased on `main`, CI is green,
   `mergeStateStatus` is `CLEAN`, it has 0 unresolved review threads, and a
   passing comprehensive `cf:change` run is recorded for the exact head SHA.
+  "CI is green" may be satisfied by a `scripts/ci_local.rb` PASS at the head
+  SHA (it mirrors every `ci.yml` job; receipt under the cf state dir). CI still
+  runs after merge, and a red `main` gets an immediate revert-or-fix PR.
   The agent reports one line per merge (PR URL, SHA, why it met the bar, top
   adversarial gap) and asks no question.
 - **Escalate to the maintainer, never agent-merged**: any PR touching

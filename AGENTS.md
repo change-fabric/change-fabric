@@ -16,7 +16,8 @@ Read first:
    pulling.
 2. Squash merge. In admin-bypass mode the agent squash-merges a PR at the
    ready bar in `CHANGE.md` (rebased, CI green, CLEAN, 0 open threads, cf:change
-   passed at head). Carve-out PRs and escalation triggers go to the maintainer.
+   passed at head). "CI green" may be a `scripts/ci_local.rb` PASS at head; CI
+   still runs after merge, and a red main gets an immediate revert-or-fix PR. Carve-out PRs and escalation triggers go to the maintainer.
    For `change_approve`, `change_override`, carve-outs and releases, only
    Patrick's phone approves: the agent starts the request (`--remote`, or
    `approval_console.rb request --no-wait`), posts the console link, then at
