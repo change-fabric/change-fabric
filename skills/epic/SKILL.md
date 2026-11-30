@@ -32,8 +32,10 @@ Trigger: `/cf:epic define <slug>`, `/cf:epic check <slug> [--order]`,
    EpicStore.write_atomic(EpicStore.path_for(ARGV[0]), $stdin.read)' <slug>`.
    Frontmatter keys: `goal`, `epic_rev: 1`, `repos`, `constraints`, `criteria`
    (`{id, text, owner: <area>/<slug>}`), `plans`, `edges` (`{from, to}`); the
-   body is free prose. Leave `digests` out.
-4. Run check and fix every problem it names before reporting the epic as
+   body is free prose. Leave `digests` out; step 4 records them.
+4. Run check and fix every problem it names, then record the baseline plan
+   digests with `ruby ~/.claude/cf/bin/epic_replan.rb baseline <slug>`, so
+   drift and replan can tell when a plan moves. Only then report the epic as
    defined.
 
 ## check
