@@ -112,7 +112,7 @@ class EpicCheckTest < Minitest::Test
     code, out, = cli("--order", "--plans-root", PLANS, File.join(FIXTURES, "defects/cycle.md"))
 
     assert_equal 1, code
-    assert_match(/\Acycle: P2#Phase 1, P2#Phase 2, P3#Phase 1/, out)
+    assert_match(/\Acycle: P2#Phase 1 -> P2#Phase 2 -> P3#Phase 1 -> P2#Phase 1 \(unresolved, not on this cycle: P3#Phase 2\)/, out)
   end
 
   def test_cli_order_on_structural_problems_reports_them

@@ -20,9 +20,21 @@ module EpicCheck
     phases = check_plan_files(epic, problems)
     check_edges(epic, plans, phases, problems)
     check_criteria(epic, problems)
-    order = EpicGraph.build(epic).order
-    problems << "cycle: #{order.cycle.join(', ')}" unless order.cycle.empty?
+    graph = EpicGraph.build(epic)
+    order = graph.order
+    problems << cycle_line(graph, order) unless order.cycle.empty?
     Result.new(problems:, order:)
+  end
+
+  # One real cycle path; residual nodes off that path are downstream of a
+  # cycle (or sit on another one) and are labeled unresolved, never members.
+  def self.cycle_line(graph, order)
+    path = graph.cycle_path(order.cycle)
+    return "cycle: #{order.cycle.join(', ')}" if path.empty?
+
+    rest = order.cycle - path
+    line = "cycle: #{path.join(' -> ')}"
+    rest.empty? ? line : "#{line} (unresolved, not on this cycle: #{rest.join(', ')})"
   end
 
   def self.index_plans(epic, problems)
@@ -85,8 +97,8 @@ module EpicCheck
     end
   end
 
-  def self.order_lines(order)
-    return [ "cycle: #{order.cycle.join(', ')}" ] unless order.cycle.empty?
+  def self.order_lines(order, graph)
+    return [ cycle_line(graph, order) ] unless order.cycle.empty?
 
     order.layers.each_with_index.map { |layer, index| "Layer #{index + 1}: #{layer.join(', ')}" }
   end
@@ -104,7 +116,7 @@ module EpicCheck
       result = EpicCheck.run(epic)
       # An order from an epic with problems would silently drop the bad edges,
       # so --order prints the problems instead and fails like validation.
-      lines = flags[:order] && result.ok? ? EpicCheck.order_lines(result.order) : result.problems
+      lines = flags[:order] && result.ok? ? EpicCheck.order_lines(result.order, EpicGraph.build(epic)) : result.problems
       lines.each { |line| out.puts(line) }
       out.puts('epic_check: clean') if !flags[:order] && result.ok?
       result.ok? ? 0 : 1
