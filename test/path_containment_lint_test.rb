@@ -23,6 +23,8 @@ class PathContainmentLintTest < Minitest::Test
       "maps a host path to its lexical in-container mount path; resolving symlinks would point outside the mount",
     "plan_paths.rb: str.start_with?(\"\#{home}/\") ? str.sub(home, '~') : str" =>
       "display only: collapses the home prefix to ~ in rendered text",
+    "explainer_sources.rb: path.start_with?(\"\#{home}/\") ? \"~\#{path.delete_prefix(home)}\" : path" =>
+      "display only: stores the plan dir in tilde form; check expands it before any read",
     "plan_visuals.rb: known = plan_text.include?(path) || files.any? { |f| f == path || f.end_with?(\"/\#{path}\") || f.start_with?(path) }" =>
       "matches a diagram label against the PR's changed-file names; nothing is read from disk",
     "simplicity_signals.rb: out.each_line.any? { |hit| !hit.start_with?(\"\#{range.head}:\#{path}:\#{line}:\") }" =>

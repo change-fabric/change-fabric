@@ -497,7 +497,12 @@ class ResourceProbeTest < Minitest::Test
   end
 
   def test_cli_nested_probe_relays_child_signal
-    code, = cli([ "probe", "t", "--", RbConfig.ruby, "-e", "Process.kill('HUP', Process.pid); sleep 5" ],
+    # DEFAULT first: the child dies by the kernel's own HUP action, whatever
+    # disposition it inherited (an ignored HUP from a detached suite runner
+    # would leave it sleeping out the 5s and exiting 0) and without depending on
+    # Ruby's deferred SignalException delivery.
+    child = "Signal.trap('HUP', 'DEFAULT'); Process.kill('HUP', Process.pid); sleep 5"
+    code, = cli([ "probe", "t", "--", RbConfig.ruby, "-e", child ],
                 env: { "CF_PROBE_ACTIVE" => "1" })
     assert_equal "killed:HUP", code
   end
