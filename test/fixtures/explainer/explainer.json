@@ -1,0 +1,57 @@
+{
+  "schema": 1,
+  "source": { "kind": "plan", "plan_digest": "sha256:2f3d10e8ac5b05fdcad2fc64c598c1ae8274b2f33319709bd81780e990225392" },
+  "audience": "technical",
+  "title": "lantern-cache in five slides",
+  "slides": [
+    {
+      "id": "s1",
+      "kind": "title",
+      "heading": "lantern-cache: a read-through cache for the demo catalog",
+      "sources": ["plan.md#lantern-cache-a-read-through-cache-for-the-demo-catalog:L1-L3"],
+      "claims": [
+        { "text": "Catalog reads check a cache before the database.", "kind": "fact", "sources": ["plan.md#decisions-settled-do-not-re-litigate:L9"] }
+      ]
+    },
+    {
+      "id": "s2",
+      "kind": "claims",
+      "heading": "Why a cache",
+      "claims": [
+        { "text": "The catalog serves about 40 reads for every write.", "kind": "fact", "sources": ["plan.md#context:L13"] },
+        { "text": "Every read reaches the database today.", "kind": "fact", "sources": ["plan.md#context:L14"] },
+        { "text": "Most reads should become cache hits.", "kind": "assumption", "sources": ["plan.md#context:L13-L14"] }
+      ]
+    },
+    {
+      "id": "s3",
+      "kind": "claims",
+      "heading": "What is settled",
+      "claims": [
+        { "text": "One Redis container per environment, no shared cluster.", "kind": "fact", "sources": ["plan.md#decisions-settled-do-not-re-litigate:L7"] },
+        { "text": "Every entry expires after 300 seconds.", "kind": "fact", "sources": ["plan.md#decisions-settled-do-not-re-litigate:L8"] },
+        { "text": "A miss reads the database and fills the cache.", "kind": "fact", "sources": ["plan.md#decisions-settled-do-not-re-litigate:L9"] }
+      ]
+    },
+    {
+      "id": "s4",
+      "kind": "diagram",
+      "heading": "How a read flows",
+      "visual": "diagrams/flow.svg",
+      "claims": [
+        { "text": "If the cache is down, reads fall through to the database.", "kind": "fact", "sources": ["plan.md#failure-modes:L32"] }
+      ]
+    },
+    {
+      "id": "s5",
+      "kind": "claims",
+      "heading": "Three phases, one PR each",
+      "claims": [
+        { "text": "Phase 1 adds a pinned Redis container.", "kind": "fact", "sources": ["plan.md#phase-1-cache-container:L18-L20"] },
+        { "text": "Phase 2 wraps catalog reads in a read-through client.", "kind": "fact", "sources": ["plan.md#phase-2-read-through-client:L22-L24"] },
+        { "text": "Phase 3 sets the TTL and counts hits and misses.", "kind": "fact", "sources": ["plan.md#phase-3-expiry-and-metrics:L26-L28"] }
+      ]
+    },
+    { "id": "s6", "kind": "sources", "heading": "Sources" }
+  ]
+}
