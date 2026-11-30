@@ -298,17 +298,30 @@ function inPageGuard(allowed) {
   const style = document.createElement('style')
   const nameParts = ['pass', 'secret', 'token', 'card', 'ssn', 'cvv', 'cvc']
   const namedSelectors = nameParts.flatMap((w) => ['name', 'id', 'aria-label', 'placeholder'].map((a) => `:is(input,textarea)[${a}*="${w}" i]`))
-  style.textContent = `input[type=password],input[autocomplete^="cc-"],input[autocomplete="one-time-code"],[data-cf-redact],${namedSelectors.join(',')}{filter:blur(8px)!important}`
+  style.textContent = `input[type=password],input[autocomplete^="cc-"],input[autocomplete="one-time-code"],input[autocomplete$="-password"],[data-cf-redact],${namedSelectors.join(',')}{filter:blur(8px)!important}`
   const addStyle = () => { if (document.documentElement) { document.documentElement.appendChild(style); return true } return false }
   if (!addStyle()) document.addEventListener('readystatechange', addStyle, { once: true })
   const named = /(pass|secret|token|card|ssn|cvv|cvc)/i
   const shaped = /\b\d{3}-\d{2}-\d{4}\b|\b\d(?:[ -]?\d){12,18}\b/
-  window.__cfMark = () => {
-    for (const el of document.querySelectorAll('input,textarea')) {
+  // The one sensitivity check: used by the marker, the snapshot, fill and the
+  // keystroke log. It reads the type, autocomplete hints, the full accessible
+  // name (for and wrapping labels, aria-label, aria-labelledby), name, id and
+  // the redact mark. When the node is not a field it cannot read, it is a secret.
+  window.__cfIsSensitive = (el) => {
+    try {
+      if (!el || !el.getAttribute) return true
+      if (el.hasAttribute('data-cf-redact')) return true
+      const ac = String(el.getAttribute('autocomplete') || '').toLowerCase()
+      if (String(el.type || '').toLowerCase() === 'password' || /^cc-/.test(ac) || ['current-password', 'new-password', 'one-time-code'].includes(ac)) return true
       const labelled = (el.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean).map((id) => document.getElementById(id)?.textContent || '')
       const labels = el.labels ? [...el.labels].map((l) => l.textContent || '') : []
       const hay = [el.name, el.id, el.getAttribute('aria-label'), el.getAttribute('placeholder'), ...labelled, ...labels].join(' ')
-      if (named.test(hay) || shaped.test(el.value || '')) el.setAttribute('data-cf-redact', '')
+      return named.test(hay)
+    } catch { return true }
+  }
+  window.__cfMark = () => {
+    for (const el of document.querySelectorAll('input,textarea')) {
+      if (window.__cfIsSensitive(el) || shaped.test(el.value || '')) el.setAttribute('data-cf-redact', '')
     }
   }
   addEventListener('input', () => window.__cfMark(), true)
@@ -388,7 +401,7 @@ async function observe() {
       refs.set(refs.size + 1, { backend: node.backendDOMNodeId, role, name: entry.name })
       entry.ref = ref
       if (node.value?.value !== undefined && node.value.value !== '') {
-        if (await sensitiveNode(node.backendDOMNodeId, entry.name)) { entry.value = '[redacted]'; entry.sensitive = true }
+        if (await sensitiveNode(node.backendDOMNodeId)) { entry.value = '[redacted]'; entry.sensitive = true }
         else entry.value = scrubText(node.value.value)
       }
       for (const key of ['disabled', 'checked', 'expanded', 'focused', 'required', 'invalid']) {
@@ -410,33 +423,30 @@ async function observe() {
     failed_requests: failedOut, screenshot: shot, guidance: offLimitsText, throttle: throttleProfile }
 }
 
-// True when the element holds a secret: a password, an autocomplete cc-* or
-// one-time-code field, or one whose name, id, label or placeholder says so.
+// Sensitivity is decided in the page by window.__cfIsSensitive, the one copy
+// the visual marker also uses. A page that cannot answer counts as sensitive.
 const SENSITIVE_FN = `function () {
-  const t = String(this.type || '').toLowerCase()
-  const ac = String((this.getAttribute && this.getAttribute('autocomplete')) || '').toLowerCase()
-  const hay = [this.name, this.id, this.getAttribute && this.getAttribute('aria-label'), this.getAttribute && this.getAttribute('placeholder')].join(' ')
-  return t === 'password' || /^cc-/.test(ac) || ac === 'one-time-code' || /(pass|secret|token|card|ssn|cvv|cvc)/i.test(hay)
+  if (!window.__cfIsSensitive) return true
+  if (window.__cfMark) window.__cfMark()
+  return window.__cfIsSensitive(this)
 }`
-const FIELD_NAME_RE = /(pass|secret|token|card|ssn|cvv|cvc)/i
 
 async function isSensitive(objectId) {
-  try { return Boolean(await call(objectId, SENSITIVE_FN)) } catch { return false }
+  try { return Boolean(await call(objectId, SENSITIVE_FN)) } catch { return true }
 }
 
-async function sensitiveNode(backendNodeId, name) {
-  if (FIELD_NAME_RE.test(name)) return true
+async function sensitiveNode(backendNodeId) {
   try {
     const { object } = await page('DOM.resolveNode', { backendNodeId })
     return await isSensitive(object.objectId)
-  } catch { return false }
+  } catch { return true }
 }
 
 async function focusedSensitive() {
   try {
     const { result } = await page('Runtime.evaluate', { expression: 'document.activeElement' })
-    return result?.objectId ? await isSensitive(result.objectId) : false
-  } catch { return false }
+    return result?.objectId ? await isSensitive(result.objectId) : true
+  } catch { return true }
 }
 
 async function screenshot(label) {
@@ -582,7 +592,7 @@ async function navigate(raw, how) {
 
 function stepValue(op, entry, value, secret = false) {
   if (op === 'goto' && value) return redactUrl(value)
-  if (op === 'fill') return secret || entry.sensitive || FIELD_NAME_RE.test(entry.name) ? '[redacted]' : scrubText(value)
+  if (op === 'fill') return secret || entry.sensitive ? '[redacted]' : scrubText(value)
   if (op === 'press') return secret ? '[redacted]' : value
   return value
 }
@@ -624,12 +634,15 @@ async function act(args, reqGeneration) {
     } else {
       await page('Input.insertText', { text: String(value) })
     }
+    // A field that became sensitive while typing (a shaped value) counts too.
+    if (!entry.sensitive) entry.sensitive = await isSensitive(entry.objectId)
   } else if (op === 'press') {
     if (value === undefined) throw new OpError('bad_args', 'press needs --value (a key such as Enter or Shift+Tab)')
     if (entry) await page('DOM.focus', { backendNodeId: entry.backend })
     else await guardFocused(value, args.approved === true)
     if (String(value).length === 1 && await focusedSensitive()) detail.secret = true
     await key(value)
+    if (String(value).length === 1 && !detail.secret && await focusedSensitive()) detail.secret = true
     await sleep(250)
   } else if (op === 'goto' || op === 'back' || op === 'reload') {
     if (op === 'goto' && !value) throw new OpError('bad_args', 'goto needs --value <url>')

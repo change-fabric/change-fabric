@@ -43,17 +43,20 @@ class CfExploreHandoffTest < Minitest::Test
   def test_cf_mark_redacts_fields_named_by_labels
     skip "node not available" unless system("node", "-e", "0", out: File::NULL, err: File::NULL)
     src = File.read(File.expand_path("../scripts/cf_explore_cdp.js", __dir__))
-    body = src[/window\.__cfMark = \(\) => \{.*?\n  \}\n/m]
+    body = src[/window\.__cfIsSensitive = .*?window\.__cfMark = \(\) => \{.*?\n  \}\n/m]
     refute_nil body
+    refute_match(/FIELD_NAME_RE/, src, "one sensitivity check, no second copy")
     driver = <<~JS
-      const mk = (attrs, labels = []) => ({ name: "", id: "", value: "", labels, set: [], getAttribute(k) { return attrs[k] ?? null }, setAttribute(k) { this.set.push(k) } })
+      const mk = (attrs, labels = [], type = "text") => ({ name: "", id: "", type, value: "", labels, set: [], getAttribute(k) { return attrs[k] ?? null }, hasAttribute(k) { return this.set.includes(k) }, setAttribute(k) { this.set.push(k) } })
       const named = /(pass|secret|token|card|ssn|cvv|cvc)/i
       const shaped = /\\b\\d{3}-\\d{2}-\\d{4}\\b/
       const els = [
         mk({}, [{ textContent: "Access token" }]),
         mk({ "aria-labelledby": "lbl" }),
         mk({ "aria-label": "Card number" }),
-        mk({}, [{ textContent: "Nickname" }])
+        mk({}, [{ textContent: "Nickname" }]),
+        mk({ autocomplete: "current-password" }),
+        mk({}, [], "password")
       ]
       globalThis.document = { querySelectorAll: () => els, getElementById: (id) => (id === "lbl" ? { textContent: "API secret" } : null) }
       globalThis.window = globalThis
@@ -63,7 +66,7 @@ class CfExploreHandoffTest < Minitest::Test
     JS
     out = IO.popen([ "timeout", "10", "node", "-e", driver ], &:read)
     assert $?.success?, out
-    assert_equal [ 1, 1, 1, 0 ], JSON.parse(out)
+    assert_equal [ 1, 1, 1, 0, 1, 1 ], JSON.parse(out)
   end
 
   # Screencast frames: the URL is bound on arrival and secret fields are

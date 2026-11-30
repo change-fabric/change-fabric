@@ -16,13 +16,14 @@ require_relative "../scripts/cf_explore"
 # container), both non-empty, and not one secret anywhere on disk. Skips
 # without Docker or Node.
 class CfExploreHandoffDockerTest < Minitest::Test
-  SECRETS = %w[hunter2-PW 4242424242424242 123-45-6789 SECRETBEARER123456 TOKENSECRET9 SESSIONSECRET9 HEADERSECRET9999 STARTTOKEN7 Secret-admin-action].freeze
+  SECRETS = %w[hunter2-PW 4242424242424242 123-45-6789 SECRETBEARER123456 TOKENSECRET9 SESSIONSECRET9 HEADERSECRET9999 STARTTOKEN7 Secret-admin-action ACCESSTOK9].freeze
 
   PAGE = <<~HTML
     <!doctype html><title>Shop</title><h1>Shop</h1>
     <label>Password <input type="password" id="pw"></label>
     <label>Card number <input id="cc" autocomplete="cc-number"></label>
     <label>Memo <input id="memo"></label>
+    <label for="credential">Access token</label><input id="credential">
     <button id="probe-cc" onclick="this.textContent = 'cc-filter:' + getComputedStyle(document.getElementById('cc')).filter">Probe card</button>
     <button id="probe-memo" onclick="this.textContent = 'memo-filter:' + getComputedStyle(document.getElementById('memo')).filter">Probe memo</button>
     <button onclick="console.error('upstream rejected Authorization: Bearer SECRETBEARER123456 at ' + location.origin + '/api/pay?token=TOKENSECRET9&ok=1')">Report error</button>
@@ -100,7 +101,12 @@ class CfExploreHandoffDockerTest < Minitest::Test
     fill("Password", "hunter2-PW")
     fill("Card number", "4242424242424242")
     fill("Memo", "123-45-6789")
+    # A secret named only by its label: typed by fill and by key presses.
+    fill("Access token", "ACCESSTOK9")
+    CfExplore.act(@dir, op: "press", ref: ref_for(CfExplore.observe(@dir), "textbox", "Access token"), value: "Q")
+    CfExplore.act(@dir, op: "press", value: "Z")
     snap = CfExplore.observe(@dir)
+    assert_equal "[redacted]", snap["nodes"].find { |n| n["name"] == "Access token" }["value"]
     assert_equal "[redacted]", snap["nodes"].find { |n| n["name"] == "Password" }["value"]
     assert_equal "[redacted]", snap["nodes"].find { |n| n["name"] == "Card number" }["value"]
     assert_equal "[redacted]", snap["nodes"].find { |n| n["name"] == "Memo" }["value"], "an SSN-shaped value is redacted wherever it sits"
@@ -139,6 +145,7 @@ class CfExploreHandoffDockerTest < Minitest::Test
     [ "## Tested and passed", "## Console errors and failed requests", "- session.webm", "- handoff.pdf" ].each { |part| assert_includes text, part }
     assert_match(/request 500/, text)
     assert_includes text, "Authorization: [redacted]"
+    refute_match(/press\("[QZ]"\)/, text, "no keystroke of the label-named secret in the action table")
     refute_includes text, "Bundle notes", "the encode and the render both succeeded"
 
     SECRETS.each do |secret|
@@ -150,6 +157,7 @@ class CfExploreHandoffDockerTest < Minitest::Test
     steps = CfExploreHandoff.read_jsonl(File.join(@dir, "steps.jsonl"))
     assert_equal 1, steps.count { |row| row["off_limits"] }
     assert_equal [ "[redacted]" ], steps.select { |row| row["op"] == "fill" }.map { |row| row["value"] }.uniq
+    assert_equal [ "[redacted]" ], steps.select { |row| row["op"] == "press" }.map { |row| row["value"] }.uniq, "keystrokes into a label-named secret are not logged"
 
     assert_equal 0o700, File.stat(@dir).mode & 0o777
     %w[screenshots frames].each { |sub| assert_equal 0o700, File.stat(File.join(@dir, sub)).mode & 0o777, sub }
