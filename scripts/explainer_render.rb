@@ -261,7 +261,7 @@ class ExplainerRender
       [ visual, Digest::SHA256.file(File.expand_path(visual, @root)).hexdigest ]
     end
     source = @sources['source']
-    { 'version' => 1, 'source' => source.slice('kind', 'plan_dir', 'number', 'base', 'head'),
+    { 'version' => 1, 'source' => source.slice('kind', 'plan_dir', 'repo', 'root', 'number', 'base', 'head'),
       'plan_sha256' => source['plan_digest'].to_s.delete_prefix('sha256:'),
       'explainer_sha256' => Digest::SHA256.file(explainer_file).hexdigest,
       'visuals' => visuals.transform_values { |sha| { 'svg_sha256' => sha } }, 'pdf' => pdf }.compact
@@ -296,7 +296,10 @@ class ExplainerRender
     digest == manifest['plan_sha256'] ? [] : [ 'plan.md changed' ]
   end
 
+  # The PR's own repo, recorded at render time, unless --repo overrides it,
+  # so check asks the right repo whatever the cwd.
   def self.pr_reasons(source, gh, repo)
+    repo ||= source['repo']
     args = [ 'gh', 'pr', 'view', source['number'].to_s, '--json', 'headRefOid', '-q', '.headRefOid' ]
     args += [ '--repo', repo ] if repo
     out, ok = gh.run(*args)
