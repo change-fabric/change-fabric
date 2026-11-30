@@ -259,7 +259,7 @@ module CfExploreHandoff
       open_findings = @findings.reject { |finding| finding['triage'] == 'by-design' }
       flagged_steps = open_findings.flat_map { |finding| Array(finding['step_numbers']) }
       flagged_pages = open_findings.filter_map { |finding| page_of(finding['url']) if finding['url'] }
-      clean = acts.reject { |row| flagged_steps.include?(row['n']) || flagged_pages.include?(page_of(row['url'])) }
+      clean = acts.reject { |row| row['ok'] == false || flagged_steps.include?(row['n']) || flagged_pages.include?(page_of(row['url'])) }
       clean.group_by { |row| page_of(row['url']) }.transform_values(&:size)
     end
 
@@ -329,6 +329,7 @@ module CfExploreHandoff
       gaps << "#{spent} of #{budget} budgeted actions were used; the rest of the area was not exercised." if budget.positive? && spent < budget
       gaps.concat(criteria_gaps) if uat?
       gaps.concat(blocked_gaps)
+      gaps.concat(failed_step_gaps)
       gaps.concat(finding_gaps)
       errors = @steps.sum { |row| row['console_errors'].to_i }
       gaps << "#{errors} console errors were seen while observing; they are counted in steps.jsonl and were not triaged." if errors.positive?
@@ -349,6 +350,14 @@ module CfExploreHandoff
         when 'unclear' then "Criterion #{i + 1} is unclear (#{label}); it needs a product answer or access the session lacked."
         end
       end
+    end
+
+    def failed_step_gaps
+      failed = acts.select { |row| row['ok'] == false }
+      return [] if failed.empty?
+
+      ops = failed.map { |row| row['op'] }.tally.map { |op, n| "#{op} x#{n}" }.join(', ')
+      [ "#{failed.size} step#{'s' unless failed.size == 1} failed (#{ops}); the pages they targeted were not reached or exercised." ]
     end
 
     def blocked_gaps

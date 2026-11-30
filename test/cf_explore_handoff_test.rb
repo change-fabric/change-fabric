@@ -18,6 +18,26 @@ class CfExploreHandoffTest < Minitest::Test
   SECRET_BEARER = "abcDEF123456789secret"
   SLOP = [ 0x2014, 0x2022, 0x2026 ].pack("U*")
 
+  def test_a_failed_navigation_is_not_passed_and_is_a_gap
+    steps = [ { "n" => 1, "op" => "goto", "url" => "http://localhost:3000/", "ok" => false, "start" => true } ]
+    text = handoff(make_session(steps: steps))
+    refute_includes section(text, "Tested and passed"), "action completed"
+    assert_includes section(text, "Gaps and risks for the human"), "1 step failed (goto x1)"
+  end
+
+  def test_the_encoder_is_killed_and_reaped_at_the_deadline
+    skip "no sleep binary" unless File.executable?("/bin/sleep")
+    old = CfExploreMedia::VIDEO_TIMEOUT_S
+    CfExploreMedia.send(:remove_const, :VIDEO_TIMEOUT_S)
+    CfExploreMedia.const_set(:VIDEO_TIMEOUT_S, 1)
+    started = Time.now
+    assert_raises(Timeout::Error) { CfExploreMedia.send(:run_docker, [ "/bin/sleep", "30" ]) }
+    assert_operator Time.now - started, :<, 10
+  ensure
+    CfExploreMedia.send(:remove_const, :VIDEO_TIMEOUT_S)
+    CfExploreMedia.const_set(:VIDEO_TIMEOUT_S, old)
+  end
+
   # Screencast frames: the URL is bound on arrival and secret fields are
   # blurred by CSS and a mutation observer, not only the 400 ms tick.
   def test_screencast_binds_frame_url_and_blurs_prefilled_secrets_early

@@ -99,7 +99,23 @@ module CfExploreMedia
   end
 
   def run_docker(argv)
-    Timeout.timeout(VIDEO_TIMEOUT_S) { Open3.capture2e(*argv) }
+    # Open3.capture2e waits for its child while unwinding a Timeout, so the
+    # child is run by hand and killed and reaped when the deadline passes.
+    Open3.popen2e(*argv, pgroup: true) do |stdin, out, wait|
+      stdin.close
+      reader = Thread.new { out.read }
+      unless wait.join(VIDEO_TIMEOUT_S)
+        begin
+          Process.kill('KILL', -wait.pid)
+        rescue SystemCallError
+          nil
+        end
+        wait.join
+        reader.kill
+        raise Timeout::Error, "encoder exceeded #{VIDEO_TIMEOUT_S}s"
+      end
+      [ reader.value, wait.value ]
+    end
   end
 
   # ---- pdf -----------------------------------------------------------------
