@@ -515,6 +515,15 @@ class ApprovalConsoleRecordVerbTest < Minitest::Test
     assert_match(/already waived by autopilot receipt/, err)
   end
 
+  def test_an_expired_prod_op_is_never_called_waived_because_the_runner_cannot_be_checked
+    cover = Struct.new(:id, :expires_at, :repo).new("ab12" * 16, Time.utc(2026, 11, 30, 15), REPO)
+    attrs = { "type" => "prod-op", "repo" => REPO, "sha" => SHA, "profile" => nil, "summary" => "deploy", "argv" => [ "terraform", "apply" ] }
+    status, err = record_expired(submit(attrs), cover)
+    assert_equal 4, status
+    assert_match(/expired; request it again/, err)
+    refute_match(/waived/, err)
+  end
+
   def test_an_autopilot_for_another_repo_is_not_called_a_waiver
     cover = Struct.new(:id, :expires_at, :repo).new("ab12" * 16, Time.utc(2026, 11, 30, 15), "repo:github.com/acme/other")
     status, err = record_expired(submit(carve_out_attrs), cover)

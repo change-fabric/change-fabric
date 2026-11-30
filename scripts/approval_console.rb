@@ -372,8 +372,12 @@ module ApprovalConsoleCli
     usage(ctx.stderr)
   end
 
-  # The request type's autopilot gate (a type with no gate has none).
-  GATE_FOR_TYPE = { 'carve-out' => 'carve_out', 'release' => 'release', 'run-script' => 'run_script', 'prod-op' => 'prod' }.freeze
+  # The request types whose autopilot gate this process can decide with the same
+  # local check the enforcing guard runs (scope, repo, and the file or tag rules
+  # below). prod-op is left out: the prod runner needs the receipt in its own
+  # autopilots refs, which nothing here can prove, so it always gets the
+  # re-request suggestion, as does any type with no gate.
+  GATE_FOR_TYPE = { 'carve-out' => 'carve_out', 'release' => 'release', 'run-script' => 'run_script' }.freeze
 
   # An expired wait says what to do next: an active autopilot receipt that
   # covers the request's gate already waives it, else ask again.
