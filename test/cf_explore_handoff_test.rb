@@ -18,6 +18,17 @@ class CfExploreHandoffTest < Minitest::Test
   SECRET_BEARER = "abcDEF123456789secret"
   SLOP = [ 0x2014, 0x2022, 0x2026 ].pack("U*")
 
+  # Screencast frames: the URL is bound on arrival and secret fields are
+  # blurred by CSS and a mutation observer, not only the 400 ms tick.
+  def test_screencast_binds_frame_url_and_blurs_prefilled_secrets_early
+    src = File.read(File.expand_path("../scripts/cf_explore_cdp.js", __dir__))
+    assert_match(/function writeFrame\(data, frameUrl\)/, src)
+    assert_match(/pendingFrame = \{ data: params\.data, url: currentUrl \}/, src)
+    assert_match(/if \(matchesOffLimits\(currentUrl\)\) \{ pendingFrame = null; return \}/, src)
+    assert_includes src, "new MutationObserver(() => window.__cfMark())"
+    assert_includes src, "namedSelectors"
+  end
+
   def setup
     @root = Dir.mktmpdir("cf-handoff")
     @old = ENV.to_h.slice("CF_QA_SESSIONS_DIR", "CF_EXPLORE_MEDIA", "CF_QA_RETENTION_DAYS")

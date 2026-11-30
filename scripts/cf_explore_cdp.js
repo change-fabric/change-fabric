@@ -296,7 +296,9 @@ function inPageGuard(allowed) {
   window.WebSocket.prototype = Native.prototype
   Object.assign(window.WebSocket, { CONNECTING: 0, OPEN: 1, CLOSING: 2, CLOSED: 3 })
   const style = document.createElement('style')
-  style.textContent = 'input[type=password],input[autocomplete^="cc-"],input[autocomplete="one-time-code"],[data-cf-redact]{filter:blur(8px)!important}'
+  const nameParts = ['pass', 'secret', 'token', 'card', 'ssn', 'cvv', 'cvc']
+  const namedSelectors = nameParts.flatMap((w) => ['name', 'id', 'aria-label', 'placeholder'].map((a) => `:is(input,textarea)[${a}*="${w}" i]`))
+  style.textContent = `input[type=password],input[autocomplete^="cc-"],input[autocomplete="one-time-code"],[data-cf-redact],${namedSelectors.join(',')}{filter:blur(8px)!important}`
   const addStyle = () => { if (document.documentElement) { document.documentElement.appendChild(style); return true } return false }
   if (!addStyle()) document.addEventListener('readystatechange', addStyle, { once: true })
   const named = /(pass|secret|token|card|ssn|cvv|cvc)/i
@@ -310,6 +312,15 @@ function inPageGuard(allowed) {
   addEventListener('input', () => window.__cfMark(), true)
   addEventListener('change', () => window.__cfMark(), true)
   setInterval(() => window.__cfMark(), 400)
+  // Mark prefilled values as soon as they land in the DOM, before the 400 ms
+  // tick, so no screencast frame shows an unmarked secret.
+  const watch = () => {
+    window.__cfMark()
+    if (document.documentElement) new MutationObserver(() => window.__cfMark()).observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['value'] })
+  }
+  if (document.documentElement) watch()
+  else document.addEventListener('readystatechange', watch, { once: true })
+  document.addEventListener('DOMContentLoaded', () => window.__cfMark(), { once: true })
 }
 const IN_PLACE = `(${inPageGuard.toString()})(${JSON.stringify([...allowedOrigins])})`
 
@@ -447,26 +458,29 @@ async function screenshot(label) {
 let pendingFrame = null
 let pendingTimer = null
 
-function writeFrame(data) {
-  if (frameN >= FRAME_CAP || matchesOffLimits(currentUrl)) return
+function writeFrame(data, frameUrl) {
+  if (frameN >= FRAME_CAP || matchesOffLimits(frameUrl)) return
   const t = Date.now()
   lastFrameAt = t
   frameN += 1
   const file = path.join('frames', `${String(frameN).padStart(6, '0')}.jpg`)
   fs.writeFileSync(path.join(DIR, file), Buffer.from(data, 'base64'), { mode: 0o600 })
-  fs.appendFileSync(framesFile, `${JSON.stringify({ n: frameN, t: t - startedAt, file, url: redactUrl(currentUrl) })}\n`, { mode: 0o600 })
+  fs.appendFileSync(framesFile, `${JSON.stringify({ n: frameN, t: t - startedAt, file, url: redactUrl(frameUrl) })}\n`, { mode: 0o600 })
 }
 
 function flushFrame() {
   clearTimeout(pendingTimer)
   pendingTimer = null
-  if (pendingFrame) { const data = pendingFrame; pendingFrame = null; try { writeFrame(data) } catch { /* disk full or dir gone */ } }
+  if (pendingFrame) { const { data, url } = pendingFrame; pendingFrame = null; try { writeFrame(data, url) } catch { /* disk full or dir gone */ } }
 }
 
 function onFrame(params) {
   page('Page.screencastFrameAck', { sessionId: params.sessionId }).catch(() => {})
   if (closing) return
-  pendingFrame = params.data
+  // The URL is bound when the frame arrives: an off-limits frame is dropped
+  // here, and an allowed one keeps its own URL even if the page moves on.
+  if (matchesOffLimits(currentUrl)) { pendingFrame = null; return }
+  pendingFrame = { data: params.data, url: currentUrl }
   if (Date.now() - lastFrameAt >= FRAME_GAP_MS) flushFrame()
   else if (!pendingTimer) pendingTimer = setTimeout(flushFrame, FRAME_GAP_MS)
 }
