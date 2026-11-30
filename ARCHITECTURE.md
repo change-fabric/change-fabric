@@ -127,10 +127,15 @@ Full `rake test` runs (about 25 minutes) queue on one machine-wide lock,
 The pre-commit hook, the stage 1 `tests:rake` step, and `rake test:locked` use
 it; targeted single-file runs never do. A waiter prints the holder's PID and
 worktree (sidecar `suite.lock.holder`) every 60s. The suite-pass cache is
-checked first, so a cached pass never waits. The wait is capped at 3000s
-(`CF_SUITE_LOCK_MAX_WAIT`) and then fails clearly (exit 75). Stage 1's 1800s
-suite timeout starts only after the lock is held, so the worst case is 3000s
-wait + 1800s suite + lint, inside the review gate hook's 5400s budget.
+checked first, so a cached pass never waits. Waiters are first come, first
+served: each takes a sequenced ticket in a queue directory and only the head ticket
+may take the flock; tickets of dead PIDs are pruned. The wait is capped at
+7200s (`CF_SUITE_LOCK_MAX_WAIT`; a holder plus three queued 25 minute suites)
+and then fails clearly (exit 75). Stage 1's 1800s suite timeout starts only
+after the lock is held, so the worst case is 7200s wait + 1800s suite + lint,
+inside the review gate hook's 9600s budget. Any green full `rake test` records
+a pass for the index tree (a Rakefile hook), so a direct or `test:locked` run
+lets the pre-commit hook and stage 1 skip the rerun.
 
 ### Host portability
 

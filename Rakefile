@@ -19,6 +19,16 @@ Rake::TestTask.new(:test) do |t|
   t.ruby_opts = %w[-Itest -rgit_fixture]
 end
 
+# A green full run records a pass for the index tree, so the pre-commit hook and
+# the stage 1 push gate reuse it (scripts/suite_pass_cache.rb refuses a partial
+# or dirty run). Skipped in CI, where there is no commit to reuse it.
+Rake::Task[:test].enhance do
+  next if ENV.key?('CI')
+
+  require_relative 'scripts/suite_pass_cache'
+  SuitePassCache.record_index(__dir__)
+end
+
 namespace :test do
   desc 'Full suite behind the machine-wide suite lock (scripts/suite_lock.rb)'
   task :locked do

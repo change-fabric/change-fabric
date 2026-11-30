@@ -602,7 +602,7 @@ module Install
     # Seconds a hook may run. Only the review gate sets one: stage 1 runs the
     # repo's own linters and tests (1800s each by default), far past the host's
     # default hook limit.
-    TIMEOUTS = { 'review_gate.rb' => 5400 }.freeze
+    TIMEOUTS = { 'review_gate.rb' => 9600 }.freeze
 
     def initialize(paths:, ruby:)
       @paths = paths

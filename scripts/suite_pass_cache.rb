@@ -48,6 +48,15 @@ module SuitePassCache
     true
   end
 
+  # Records a pass for the index tree (`git write-tree`), the same tree the
+  # pre-commit hook will look up. Called by the Rakefile after any green full
+  # `rake test`, so a direct or `test:locked` run is reused by the hook and by
+  # stage 1 instead of the suite running twice per commit.
+  def record_index(root)
+    tree = git(root, 'write-tree')
+    tree ? record(root, tree) : false
+  end
+
   def clean?(root, tree)
     tracked = system('git', '-C', root, 'diff', '--quiet', tree, '--', out: File::NULL, err: File::NULL)
     tracked && git(root, 'ls-files', '--others', '--exclude-standard').to_s.empty?
