@@ -37,11 +37,13 @@ module CfExploreRedact
   # that does not parse as a URL is returned as it came; `text` scrubs those.
   def url(raw, extra: [])
     uri = URI.parse(raw.to_s)
-    return raw.to_s unless uri.query
-
-    pairs = URI.decode_www_form(uri.query).map { |key, value| [ key, secret_param?(key, extra) ? MARK : value ] }
-    uri.query = URI.encode_www_form(pairs)
-    uri.fragment = nil if uri.fragment.to_s.match?(/token|code|key|secret|sig/i)
+    if uri.query
+      pairs = URI.decode_www_form(uri.query).map { |key, value| [ key, secret_param?(key, extra) ? MARK : value ] }
+      uri.query = URI.encode_www_form(pairs)
+    end
+    # A fragment such as an OAuth callback's #access_token=... is scrubbed
+    # whether or not the URL has a query string.
+    uri.fragment = nil if uri.fragment.to_s.match?(/token|code|key|secret|sig|pass|auth/i)
     uri.to_s
   rescue URI::InvalidURIError, ArgumentError
     raw.to_s

@@ -397,6 +397,22 @@ class CfExploreHandoffTest < Minitest::Test
     refute called, "CF_EXPLORE_MEDIA=0 skips the renderers"
   end
 
+  def test_a_failed_pdf_rebuild_removes_the_previous_pdf
+    dir = make_session
+    require "base64"
+    path, = CfExploreMedia.pdf(dir, "# Old\n", [], renderer: ->(_source) { Base64.strict_encode64("%PDF old") })
+    assert File.exist?(path)
+    _none, note = CfExploreMedia.pdf(dir, "# New\n", [], renderer: ->(_source) { raise "no docker" })
+    assert_includes note, "no docker"
+    refute File.exist?(path), "a stale handoff.pdf must not stay behind"
+  end
+
+  def test_url_fragments_are_scrubbed_with_or_without_a_query_string
+    refute_includes CfExploreRedact.url("https://example.com/callback#access_token=SECRET123"), "SECRET123"
+    refute_includes CfExploreRedact.text("landed on https://example.com/callback#access_token=SECRET123 ok"), "SECRET123"
+    assert_equal "https://e.com/p#state=ok", CfExploreRedact.url("https://e.com/p#state=ok")
+  end
+
   def test_the_pdf_is_written_from_the_renderers_base64_and_lists_itself_as_evidence
     dir = make_session
     require "base64"

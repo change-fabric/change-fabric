@@ -76,6 +76,7 @@ module CfExploreMedia
   # Returns [path or nil, note or nil]. `runner` takes an argv and returns
   # [output, status]; tests swap it so the argv is checked without Docker.
   def video(dir, frames:, shots:, runner: nil)
+    FileUtils.rm_f(File.join(dir, 'session.webm')) # a failed rebuild must not leave a stale video
     entries = timeline(frames, shots)
     return [ nil, 'No video: the session captured no frames or screenshots.' ] if entries.empty?
 
@@ -212,6 +213,7 @@ module CfExploreMedia
   # Returns [path or nil, note or nil]. `renderer` takes the module source and
   # returns base64; tests swap it.
   def pdf(dir, markdown, shots, renderer: nil)
+    FileUtils.rm_f(File.join(dir, 'handoff.pdf')) # a failed rebuild must not leave a stale PDF
     source = pdf_module(html(dir, markdown, shots))
     encoded = (renderer || method(:render_in_browserless)).call(source)
     return [ nil, 'No PDF: the renderer returned nothing.' ] if encoded.to_s.empty?
