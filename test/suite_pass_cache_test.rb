@@ -47,18 +47,22 @@ class SuitePassCacheTest < Minitest::Test
     assert SuitePassCache.hit?(@repo, head_tree)
   end
 
-  def test_record_index_records_the_staged_tree_for_the_hook_to_hit
-    File.write(File.join(@repo, "new.rb"), "1\n")
-    git("add", "-A")
-    staged = git("write-tree")
-    assert SuitePassCache.record_index(@repo)
-    assert SuitePassCache.hit?(@repo, staged)
-  end
+def test_the_tree_captured_before_a_run_records_for_the_hook_to_hit
+  File.write(File.join(@repo, "new.rb"), "1\n")
+  git("add", "-A")
+  tested = SuitePassCache.index_tree(@repo)
+  assert_equal git("write-tree"), tested
+  assert SuitePassCache.record(@repo, tested)
+  assert SuitePassCache.hit?(@repo, git("write-tree"))
+end
 
-  def test_record_index_refuses_unstaged_work
-    File.write(File.join(@repo, "new.rb"), "1\n")
-    refute SuitePassCache.record_index(@repo)
-  end
+def test_a_change_staged_during_the_run_cannot_borrow_the_pass
+  tested = SuitePassCache.index_tree(@repo)
+  File.write(File.join(@repo, "late.rb"), "1\n")
+  git("add", "-A")
+  refute SuitePassCache.record(@repo, tested)
+  refute SuitePassCache.hit?(@repo, git("write-tree"))
+end
 
   def test_rake_test_enhancement_records_after_a_green_run
     FileUtils.mkdir_p(File.join(@repo, "test"))

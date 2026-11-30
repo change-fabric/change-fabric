@@ -19,14 +19,14 @@ Rake::TestTask.new(:test) do |t|
   t.ruby_opts = %w[-Itest -rgit_fixture]
 end
 
-# A green full run records a pass for the index tree, so the pre-commit hook and
-# the stage 1 push gate reuse it (scripts/suite_pass_cache.rb refuses a partial
-# or dirty run). Skipped in CI, where there is no commit to reuse it.
-Rake::Task[:test].enhance do
-  next if ENV.key?('CI')
-
+# A green full run records a pass for the tree the suite STARTED on (captured
+# here, at load, before any test runs), so the pre-commit hook and the stage 1
+# push gate reuse it. Staging a change mid-run makes the checkout differ from
+# that tree, so scripts/suite_pass_cache.rb refuses to record. Skipped in CI.
+unless ENV.key?('CI')
   require_relative 'scripts/suite_pass_cache'
-  SuitePassCache.record_index(__dir__)
+  tested_tree = SuitePassCache.index_tree(__dir__)
+  Rake::Task[:test].enhance { SuitePassCache.record(__dir__, tested_tree) if tested_tree }
 end
 
 namespace :test do
