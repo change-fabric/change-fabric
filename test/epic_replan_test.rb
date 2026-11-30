@@ -233,6 +233,10 @@ class EpicReplanTest < Minitest::Test
 
     assert_predicate applied, :ok?, applied.lines.inspect
     assert_includes epic.plans.map { |plan| plan["id"] }, "P5"
+    assert_equal sha(File.join(@root, "demo/extra-plan/plan.md")), epic.digests["P5"].to_s
+    File.write(File.join(@root, "demo/extra-plan/plan.md"), "#{File.read(File.join(@root, 'demo/extra-plan/plan.md'))}\nMoved.\n")
+
+    assert_includes EpicReplan.stale_plans(epic), "P5"
   end
 
   def test_baseline_records_initial_digests_and_enables_stale_detection

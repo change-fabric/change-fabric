@@ -249,7 +249,7 @@ module EpicReplan
       FileUtils.mkdir_p(File.dirname(target))
       FileUtils.cp(File.file?(kept) ? kept : target_path(epic, key), target)
       [ key, target ]
-    end.tap { |staged| bump(epic, staged) }
+    end.tap { |staged| bump(epic, staged, staged_plans(epic, stem), root) }
   end
 
   # Plans of the live epic plus any the candidate epic newly references, so a
@@ -261,14 +261,18 @@ module EpicReplan
   end
 
   # Raises the epic_rev by one and refreshes the digest of every touched plan.
-  def self.bump(epic, staged)
+  # A plan the candidate epic newly references, with no recorded digest, gets
+  # its baseline from the staged copy so stale detection covers it too.
+  def self.bump(epic, staged, plans, root)
     match = EpicStore::FRONTMATTER.match(File.read(staged[EPIC_KEY]))
+    recorded = EpicStore.load(staged[EPIC_KEY], plans_root: root).digests
     front = match[1]
     rev = epic.epic_rev.to_i + 1
     front = front.match?(/^epic_rev:/) ? front.sub(/^epic_rev:.*$/, "epic_rev: #{rev}") : "#{front}\nepic_rev: #{rev}"
-    digests = epic.plans.each_with_object({}) do |plan, found|
+    digests = plans.each_with_object({}) do |plan, found|
       key = plan_key(plan)
-      found[plan['id'].to_s] = sha(staged[key]) if staged[key]
+      path = staged[key] || (File.join(root, key) unless recorded.key?(plan['id']))
+      found[plan['id'].to_s] = sha(path) if path && File.file?(path)
     end
     File.write(staged[EPIC_KEY], "---\n#{set_digests(front, digests)}\n---\n#{match[2]}")
   end
