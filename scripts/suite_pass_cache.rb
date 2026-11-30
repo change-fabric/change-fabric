@@ -20,7 +20,7 @@ module SuitePassCache
   DEFAULT_DIR = File.join(Dir.home, '.claude', 'cf', 'state', 'suite-pass')
   # Variables that narrow a rake test run to part of the suite. While any is
   # set, a run is partial: it neither records a marker nor reuses one.
-  FILTER_VARS = %w[TEST_SHARD TEST TESTOPTS N].freeze
+  FILTER_VARS = %w[TEST_SHARD TEST TESTOPTS TESTOPT TEST_OPTS TEST_OPT N].freeze
 
   module_function
 
@@ -47,6 +47,12 @@ module SuitePassCache
     File.write(File.join(dir, key(root, tree)), "#{tree}\n")
     true
   end
+
+  # The index tree (`git write-tree`), or nil. The Rakefile captures it BEFORE
+  # the suite runs and later passes it to `record`, so a change staged while
+  # the suite ran cannot borrow the pass: record's clean? check compares the
+  # working tree to this original tree, not to the later index.
+  def index_tree(root) = git(root, 'write-tree')
 
   def clean?(root, tree)
     tracked = system('git', '-C', root, 'diff', '--quiet', tree, '--', out: File::NULL, err: File::NULL)

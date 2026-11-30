@@ -104,4 +104,57 @@ class SuiteLockTest < Minitest::Test
   ensure
     FileUtils.rm_rf(root) if root
   end
+
+  def waiter(tag, log)
+    code = "require '#{SCRIPT}'; SuiteLock.with_lock(max_wait: 30, out: File.open(File::NULL, 'w')) { File.open('#{log}', 'a') { |f| f.puts '#{tag}' } }"
+    Process.spawn(RbConfig.ruby, "-e", code, err: File::NULL)
+  end
+
+  def wait_for_tickets(count)
+    deadline = Time.now + 10
+    sleep 0.05 until Dir.children(SuiteLock.queue_dir).size >= count || Time.now > deadline
+  end
+
+  # Waiters get the lock in arrival order even though every one polls.
+  def test_waiters_run_in_arrival_order
+    spawn_holder(1.5)
+    log = File.join(@dir, "order.log")
+    pids = %w[a b c d].map do |tag|
+      pid = waiter(tag, log)
+      wait_for_tickets(%w[a b c d].index(tag) + 1)
+      pid
+    end
+    pids.each { |pid| Process.wait(pid) }
+    assert_equal %w[a b c d], File.read(log).split
+  end
+
+  def test_ticket_sequence_is_monotonic_and_cleaned_up
+    a = SuiteLock.take_ticket
+    b = SuiteLock.take_ticket
+    assert_operator File.basename(b), :>, File.basename(a)
+    FileUtils.rm_f([ a, b ])
+    SuiteLock.with_lock(max_wait: 1, out: StringIO.new) { assert_empty Dir.children(SuiteLock.queue_dir) }
+  end
+
+  def test_stale_tickets_of_dead_processes_are_pruned
+    FileUtils.mkdir_p(SuiteLock.queue_dir)
+    pid = Process.spawn("true")
+    Process.wait(pid)
+    stale = File.join(SuiteLock.queue_dir, format("%012d-%d", 0, pid))
+    File.write(stale, "/wt/dead\n")
+    ran = false
+    SuiteLock.with_lock(max_wait: 2, out: StringIO.new) { ran = true }
+    assert ran
+    refute File.exist?(stale)
+  end
+
+  def test_a_waiter_that_gives_up_leaves_no_ticket
+    spawn_holder(5)
+    assert_raises(SuiteLock::WaitExceeded) { SuiteLock.with_lock(max_wait: 0.2, out: StringIO.new) { flunk } }
+    assert_empty Dir.children(SuiteLock.queue_dir)
+  end
+
+  def test_default_max_wait_outlasts_three_queued_suites
+    assert_operator SuiteLock::MAX_WAIT, :>=, 4 * 1500
+  end
 end

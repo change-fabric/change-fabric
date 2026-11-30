@@ -47,6 +47,38 @@ class SuitePassCacheTest < Minitest::Test
     assert SuitePassCache.hit?(@repo, head_tree)
   end
 
+def test_the_tree_captured_before_a_run_records_for_the_hook_to_hit
+  File.write(File.join(@repo, "new.rb"), "1\n")
+  git("add", "-A")
+  tested = SuitePassCache.index_tree(@repo)
+  assert_equal git("write-tree"), tested
+  assert SuitePassCache.record(@repo, tested)
+  assert SuitePassCache.hit?(@repo, git("write-tree"))
+end
+
+def test_a_change_staged_during_the_run_cannot_borrow_the_pass
+  tested = SuitePassCache.index_tree(@repo)
+  File.write(File.join(@repo, "late.rb"), "1\n")
+  git("add", "-A")
+  refute SuitePassCache.record(@repo, tested)
+  refute SuitePassCache.hit?(@repo, git("write-tree"))
+end
+
+  def test_rake_test_enhancement_records_after_a_green_run
+    FileUtils.mkdir_p(File.join(@repo, "test"))
+    FileUtils.mkdir_p(File.join(@repo, "scripts"))
+    File.write(File.join(@repo, "test", "ok_test.rb"), "require 'minitest/autorun'\nclass OkTest < Minitest::Test; def test_ok = assert(true); end\n")
+    %w[git_fixture.rb home_fixture.rb].each { |f| FileUtils.cp(File.expand_path(f, __dir__), File.join(@repo, "test", f)) }
+    FileUtils.cp(File.expand_path("../scripts/suite_pass_cache.rb", __dir__), File.join(@repo, "scripts", "suite_pass_cache.rb"))
+    FileUtils.cp(File.expand_path("../Rakefile", __dir__), File.join(@repo, "Rakefile"))
+    git("add", "-A")
+    env = { "CF_SUITE_PASS_DIR" => @store }
+    env["CI"] = nil
+    out, status = Open3.capture2e(env, "rake", "test", chdir: @repo)
+    assert status.success?, out
+    assert SuitePassCache.hit?(@repo, git("write-tree"))
+  end
+
   def test_a_dirty_working_tree_never_records
     File.write(File.join(@repo, "Gemfile"), "# edited\n")
     refute SuitePassCache.record(@repo, head_tree)
