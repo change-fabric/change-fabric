@@ -126,6 +126,14 @@ would-be-approved local state, and since nothing landed, also skips step
    show`/plain reads. Also run `ruby ~/.claude/cf/bin/skill_route.rb
    <files>` here in SKILL.md (the sandboxed Workflow script cannot shell
    out) and capture its stdout as `routeOutput` to pass in as an arg.
+1b. **(SKILL.md, simplicity lane, advisory)** With the base ref resolved
+   (the PR base, or the default branch), run `ruby
+   ~/.claude/cf/bin/simplicity_signals.rb signals --base <base> --head HEAD`
+   and read `skills/simplicity/SKILL.md`. Report each real finding with its
+   simpler alternative and the saving, in the final report and in
+   `execSummaryDraft`; signals are hints, so confirm one in the diff before
+   reporting it. Never edits code, never gates the push or the approval
+   [DR-1][DR-3], and a script failure only adds a note.
 2. **(SKILL.md, PR scope only, hard floor, always runs regardless of
    `--signoff` or classifier relevance results)** Pre-loop thread sweep:
    invoke `cf:resolve-threads` against the PR with the inline instruction
@@ -336,6 +344,10 @@ user only, a fenced handoff prompt for a fresh session.
   the PLAN/ENGINE split.
 - `reference/thorough/templates/`: the six run files.
 - `reference/thorough/handoff-prompt.md`: the step 10 handoff.
+
+The plan's QA lanes include an advisory simplicity lane: run
+`simplicity_signals.rb signals --base <base> --head HEAD` and report findings
+with the simpler alternative and saving. It is never a merge gate.
 
 ### Boundaries
 
