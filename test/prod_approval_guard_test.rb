@@ -163,6 +163,98 @@ class ProdApprovalGuardTest < Minitest::Test
     assert_denied "ruby change_prod_approve.rb 'unterminated"
   end
 
+  def test_a_heredoc_that_names_no_approval_path_is_allowed_beside_a_push_or_pr
+    body = "cat > notes.md <<'EOF'\nit's a note, don't worry\nEOF\n"
+    assert_allowed "#{body}git push origin HEAD:refs/heads/topic"
+    assert_allowed "#{body}gh pr create --title t --body-file notes.md"
+    assert_allowed "cat > notes.md <<'EOF'\nplain body\nEOF\ngit push origin topic"
+  end
+
+  def test_a_heredoc_that_names_an_approval_path_stays_denied
+    assert_denied "cat > run.sh <<'EOF'\nruby change_prod_approve.rb 1 # it's\nEOF\ngit push origin topic"
+    assert_denied "cat > n.md <<'EOF'\ndon't touch refs/cf-prod/claims\nEOF\ngit push origin refs/cf-prod/claims"
+    assert_denied "bash <<'EOF'\necho don't; ~/.claude/cf/manual/queue/0016-x.sh\nEOF"
+  end
+
+  def test_quoted_tokens_in_an_executable_heredoc_body_are_still_seen
+    assert_denied "bash <<'EOF'\nruby 'scripts/change_prod_approve.rb' 123 --remote\nEOF"
+    assert_denied "bash <<'EOF'\n\"git\" push origin HEAD:refs/cf-prod/approvals/test\nEOF"
+    assert_denied "bash <<'EOF'\necho it's; ruby 'change_prod_approve.rb' 1\nEOF"
+  end
+
+  APPROVE = "ruby ~/.claude/cf/bin/change_prod_approve.rb 1"
+  NOTE = "it's a note"
+
+  def test_only_allowlisted_data_sinks_have_their_heredoc_bodies_stripped
+    assert_allowed "cat > n.md <<'EOF'\n#{NOTE}\nEOF\ngit push origin topic"
+    assert_allowed "cat >> n.md <<'EOF'\n#{NOTE}\nEOF\ngit push origin topic"
+    assert_allowed "cat >n.md <<-'EOF'\n#{NOTE}\n\tEOF\ngit push origin topic"
+    assert_allowed "tee n.md <<'EOF'\n#{NOTE}\nEOF\ngit push origin topic"
+    assert_allowed "gh pr create --title \"a title\" --body-file - <<'EOF'\n#{NOTE}\nEOF"
+    assert_allowed "git commit -F - <<'EOF'\n#{NOTE}\nEOF\ngit push origin topic"
+    assert_allowed "cat > n.md <<EOF\n#{NOTE}\nEOF\ngit push origin topic"
+  end
+
+  def test_every_other_heredoc_keeps_the_old_unparseable_denial
+    %w[bash sh zsh ruby python3 node].each { |shell| assert_denied "#{shell} <<'EOF'\n#{NOTE}\nEOF" }
+    assert_denied "eval \"$(cat <<'EOF'\n#{APPROVE}\nEOF\n)\""
+    assert_denied "xargs <<'EOF'\n#{NOTE}\nEOF"
+    assert_denied "mystery-tool <<'EOF'\n#{NOTE}\nEOF"
+    assert_denied "cat <<'EOF'\n#{NOTE}\nEOF"
+    assert_denied "gh api graphql --input - <<'EOF'\n#{NOTE}\nEOF"
+    assert_denied "git -c alias.commit='!bash' commit -F - <<'EOF'\n#{NOTE}\nEOF"
+  end
+
+  # One denial per way to smuggle a guarded command past the data-sink strip.
+  def test_a_data_sink_heredoc_cannot_smuggle_a_guarded_command
+    # quoting: the tag or the sink hidden in quotes, a quoted sink name
+    assert_denied "cat > f '<<EOF'\n#{APPROVE} 'x\nEOF"
+    assert_denied "echo \"<<'EOF'\"\ncat > f\n#{APPROVE} 'x\nEOF"
+    assert_denied "cat > f <<'EOF' x\"y\"\n#{NOTE}\nEOF\n#{APPROVE}"
+    assert_denied "echo \"a\ncat > f <<'EOF' x\"y\"\n\" ; #{APPROVE} ; echo '\nEOF"
+    # command substitution and backticks, on the owning line and in an unquoted body
+    assert_denied "cat > $(#{APPROVE}) <<'EOF'\n#{NOTE}\nEOF"
+    assert_denied "cat > f <<'EOF' `#{APPROVE}`\n#{NOTE}\nEOF"
+    assert_denied "cat > f <<EOF\n$(#{APPROVE})\n#{NOTE}\nEOF"
+    assert_denied "cat > f <<EOF\n`#{APPROVE}`\n#{NOTE}\nEOF"
+    # chaining on the owning line and after the terminator
+    assert_denied "cat > f <<'EOF'; #{APPROVE}\n#{NOTE}\nEOF"
+    assert_denied "cat > f <<'EOF' && #{APPROVE}\n#{NOTE}\nEOF"
+    assert_denied "cat > f <<'EOF' | bash\n#{NOTE}\nEOF"
+    assert_denied "cat > f <<'EOF'\nx\nEOF\n#{APPROVE}"
+    assert_denied "cat > f <<'EOF'\nx\nEOF\n#{APPROVE} && echo '"
+    assert_denied "cat > f <<'EOF'\nx\nEOF; #{APPROVE}"
+    # line continuation into or out of the owning line
+    assert_denied "cat > f <<'EOF' \\\n&& #{APPROVE}\n#{NOTE}\nEOF"
+    assert_denied "bash -s \\\ncat > f <<'EOF'\n#{APPROVE} #{NOTE}\nEOF"
+    # nested heredocs and here-strings
+    assert_denied "bash <<'EOF'\ncat > f <<'X'\n#{NOTE}\nX\n#{APPROVE}\nEOF"
+    assert_denied "cat > f <<<'x'\n#{APPROVE}\nEOF\n"
+    assert_denied "cat > f <<< \"$(#{APPROVE})\"\n#{NOTE}"
+    assert_denied "cat > f <<'EOF' <<'X'\n#{NOTE}\nEOF\n#{APPROVE}\nX"
+    # a terminator inside the body, an indented one, and an unterminated body
+    assert_denied "cat > f <<'EOF'\nok\nEOF\n#{APPROVE} #{NOTE}\nEOF"
+    assert_denied "cat > f <<'EOF'\n  EOF\n#{APPROVE}\nEOF"
+    assert_denied "cat > f <<'EOF'\n#{APPROVE} #{NOTE}"
+    # a body that names a guarded path, and a redefined sink
+    assert_denied "cat > f <<'EOF'\n#{APPROVE} # #{NOTE}\nEOF"
+    assert_denied "cat() { bash; }\ncat > f <<'EOF'\n#{NOTE}\nEOF"
+    assert_denied "alias cat=bash\ncat > f <<'EOF'\n#{NOTE}\nEOF"
+  end
+
+  def test_an_unparseable_command_keeps_the_context_based_guards
+    body = "cat > n.md <<'EOF'\ndon't\nEOF\n"
+    queue = File.join(Dir.mktmpdir, "cf/manual/queue")
+    FileUtils.mkdir_p(queue)
+    assert_equal "deny", decide("#{body}bash custom-name.sh", cwd: queue)
+    Dir.mktmpdir do |repo|
+      FileUtils.mkdir_p(File.join(repo, ".github/workflows"))
+      FileUtils.touch(File.join(repo, ".github/workflows/cf-prod.yml"))
+      assert_equal "deny", decide("#{body}git update-ref --stdin < cmds", cwd: repo)
+      assert_nil decide("#{body}git push origin topic", cwd: repo)
+    end
+  end
+
   def test_a_quoted_mention_in_a_commit_message_is_not_an_invocation
     assert_allowed "git commit -m 'document pending_deployments handling'"
     assert_allowed "gh pr create --title t --body 'mentions refs/cf-prod/claims'"
