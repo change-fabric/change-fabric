@@ -53,6 +53,8 @@ class CfExploreDockerTest < Minitest::Test
     @root = Dir.mktmpdir("cf-explore-docker")
     @old_root = ENV["CF_QA_SESSIONS_DIR"]
     ENV["CF_QA_SESSIONS_DIR"] = @root
+    @old_media = ENV["CF_EXPLORE_MEDIA"]
+    ENV["CF_EXPLORE_MEDIA"] = "0"
     @posts = []
     @server = TCPServer.new("0.0.0.0", 0)
     @port = @server.addr[1]
@@ -70,6 +72,7 @@ class CfExploreDockerTest < Minitest::Test
     @server&.close
     ENV["CF_QA_SESSIONS_DIR"] = @old_root
     ENV.delete("CF_EXPLORE_IDLE_MS")
+    ENV["CF_EXPLORE_MEDIA"] = @old_media
     (@ci_env || {}).each { |name, value| ENV[name] = value }
     FileUtils.rm_rf(@root) if @root
   end

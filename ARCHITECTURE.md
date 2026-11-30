@@ -187,7 +187,10 @@ reports through issue, release-comment and chat sinks.
 `scripts/cf_explore.rb` drives charter-bound exploratory QA: one ephemeral
 browserless container per session, held by a detached daemon
 (`scripts/cf_explore_cdp.js`) over a Unix socket, with the bundle written by
-`scripts/cf_explore_handoff.rb`. It runs locally, never in CI, and never gates.
+`scripts/cf_explore_handoff.rb` (handoff.md, redacted per
+`scripts/cf_explore_redact.rb`), with `handoff.pdf` and `session.webm` made by
+`scripts/cf_explore_media.rb` in separate pinned containers. Two lenses share it,
+`cf:qa` and `cf:uat`. It runs locally, never in CI, and never gates.
 Contract: `skills/qa/reference/engine-contract.md`.
 
 ## Release model

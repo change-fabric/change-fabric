@@ -26,6 +26,7 @@ require_relative 'cf_explore_handoff'
 #   start --charter <file> [--backend session|claude-p|api] [--max-usd N] [--allow-production]
 #   observe <session>          act <session> --do <op> [--ref r] [--value v] [--approved]
 #   finding <session> --json <file>     stub <session> --finding <id>
+#   verdict <session> --json <file>   (uat lens: one verdict per acceptance criterion)
 #   stop|status|kill|recover <session>
 module CfExplore
   class Error < StandardError
@@ -54,6 +55,7 @@ module CfExplore
   STARTING_GRACE_S = 120
   CONTAINER_PREFIX = 'cf-explore-'
   LIMITS = { timebox_min: 240, step_budget: 500 }.freeze
+  RETENTION_DAYS = 30
   USAGE = <<~TEXT
     usage: cf_explore.rb <command>
       charter --text "<free text>" [--lens qa|uat]
@@ -61,6 +63,7 @@ module CfExplore
       observe <session>
       act <session> --do click|fill|press|goto|back|reload|throttle [--ref R] [--value V] [--approved]
       finding <session> --json <file>
+      verdict <session> --json <file>
       stub <session> --finding <id>
       stop|status|kill|recover <session>
   TEXT
@@ -137,7 +140,9 @@ module CfExplore
                 'timebox_min' => uat ? 30 : 20, 'step_budget' => uat ? 80 : 60, 'off_limits' => [],
                 'allowed_origins' => origins, 'environment' => env, 'allow_writes' => false }
     charter['start_url'] = urls.first if urls.first
+    charter['criteria'] = [] if uat
     notes = []
+    notes << 'List each acceptance criterion in criteria; the session records one verdict (met, not-met or unclear) for each.' if uat
     notes << 'Name the app origin(s) in allowed_origins; the draft found none.' if origins.empty?
     notes << 'Environment looks like production: it is refused unless the human confirms and start gets --allow-production.' if env == 'production'
     notes << 'Confirm the persona, the timebox, the step budget and the off_limits list.'
@@ -160,11 +165,25 @@ module CfExplore
     errors.concat(origin_errors(charter))
     errors << 'off_limits must be an array of strings' unless charter['off_limits'].is_a?(Array) && charter['off_limits'].all?(String)
     errors << 'allow_writes must be true or false' unless [ true, false, nil ].include?(charter['allow_writes'])
+    errors.concat(criteria_errors(charter))
+    errors << 'redact_params must be an array of strings' if charter.key?('redact_params') && !(charter['redact_params'].is_a?(Array) && charter['redact_params'].all?(String))
     errors << 'start_url must be inside allowed_origins' if charter['start_url'] && !Array(charter['allowed_origins']).include?(origin_of(charter['start_url'].to_s))
     if charter['environment'] == 'production' && !allow_production
       errors << 'environment production is refused; the human must confirm it and start must be given --allow-production'
     end
     errors
+  end
+
+  # The uat lens walks acceptance criteria, so it needs at least one; the qa
+  # lens may carry none.
+  def criteria_errors(charter)
+    criteria = charter['criteria']
+    return charter['lens'] == 'uat' ? [ 'criteria must list at least one acceptance criterion for the uat lens' ] : [] if criteria.nil?
+
+    ok = criteria.is_a?(Array) && criteria.all? { |item| item.is_a?(String) && !item.strip.empty? }
+    return [ 'criteria must be an array of non-empty strings' ] unless ok
+
+    charter['lens'] == 'uat' && criteria.empty? ? [ 'criteria must list at least one acceptance criterion for the uat lens' ] : []
   end
 
   def origin_errors(charter)
@@ -226,6 +245,7 @@ module CfExplore
     raise Error.new('no_docker', 'docker is not available') unless ChangeDocker.available?
 
     reap
+    prune_expired
     id = new_session_id
     dir = File.join(sessions_root, *project_repo_pair, id)
     FileUtils.mkdir_p(dir, mode: 0o700)
@@ -381,7 +401,7 @@ module CfExplore
     errors
   end
 
-  def add_finding(dir, finding, wait: 180)
+  def add_finding(dir, finding, wait: 450)
     errors = validate_finding(finding)
     raise Error.new('bad_finding', errors.join('; '), errors: errors) unless errors.empty?
 
@@ -410,7 +430,17 @@ module CfExplore
   def refresh_bundle(dir, wait)
     deadline = Time.now + wait
     sleep 0.25 while read_session(dir)['state'] == 'finalizing' && Time.now < deadline
-    CfExploreHandoff.build(dir) if TERMINAL_STATES.include?(read_session(dir)['state'])
+    CfExploreHandoff.build(dir, media: CfExploreHandoff.media_enabled?) if TERMINAL_STATES.include?(read_session(dir)['state'])
+  end
+
+  # A uat verdict for one acceptance criterion, kept like a finding: appended,
+  # then the bundle is rebuilt when the session already ended.
+  def add_verdict(dir, verdict, wait: 450)
+    result = CfExploreHandoff.add_verdict(dir, verdict)
+    raise Error.new('bad_verdict', result.join('; '), errors: result) if result.is_a?(Array)
+
+    refresh_bundle(dir, wait)
+    result
   end
 
   # ---- stub ---------------------------------------------------------------
@@ -464,7 +494,7 @@ module CfExplore
     session.merge('daemon_alive' => pid_alive?(session['pid']), 'acts' => acts_run(dir), 'dir' => dir)
   end
 
-  def stop(dir, wait: 160)
+  def stop(dir, wait: 450)
     session = read_session(dir)
     return status(dir) if TERMINAL_STATES.include?(session['state'])
 
@@ -511,7 +541,7 @@ module CfExplore
     patch_session(dir, 'state' => 'abandoned', 'recovered_at' => Time.now.utc.iso8601,
                        'terminal' => { 'reason' => reason, 'state' => 'abandoned', 'finished_at' => Time.now.utc.iso8601,
                                        'acts' => acts_run(dir) })
-    CfExploreHandoff.build(dir)
+    CfExploreHandoff.build(dir, media: CfExploreHandoff.media_enabled?)
     status(dir)
   end
 
@@ -554,6 +584,42 @@ module CfExplore
     []
   end
 
+  # ---- retention ----------------------------------------------------------
+
+  # Days a finished session's bundle is kept: CF_QA_RETENTION_DAYS, else 30. A
+  # value that is not a positive integer is ignored, so a typo never deletes
+  # everything.
+  def retention_days
+    days = ENV['CF_QA_RETENTION_DAYS'].to_s.strip
+    days.match?(/\A\d+\z/) && days.to_i.positive? ? days.to_i : RETENTION_DAYS
+  end
+
+  # Deletes the bundles of sessions that ended more than `retention_days` ago.
+  # `start` runs it. A session that is still starting, ready or finalizing is
+  # never touched, and neither is anything that is not a session directory two
+  # levels under the store root. Returns the ids it removed.
+  def prune_expired(now: Time.now, root: sessions_root, days: retention_days)
+    cutoff = now - (days * 86_400)
+    session_dirs(root).filter_map do |dir|
+      next if File.symlink?(dir)
+
+      session = read_session(dir)
+      next if ACTIVE_STATES.include?(session['state'])
+
+      FileUtils.rm_rf(dir) if ended_at(session, dir) < cutoff
+      File.basename(dir) unless File.exist?(dir)
+    end
+  rescue StandardError
+    []
+  end
+
+  def ended_at(session, dir)
+    stamp = session.dig('terminal', 'finished_at') || session['closed_at'] || session['recovered_at'] || session['started_at']
+    Time.parse(stamp.to_s)
+  rescue ArgumentError
+    File.mtime(dir)
+  end
+
   # ---- CLI ----------------------------------------------------------------
 
   def parse(argv, valued:, switches: [])
@@ -584,6 +650,7 @@ module CfExplore
     when 'observe' then say(observe(resolve_session(argv.first)))
     when 'act' then cmd_act(argv)
     when 'finding' then cmd_finding(argv)
+    when 'verdict' then cmd_verdict(argv)
     when 'stub' then cmd_stub(argv)
     when 'stop' then say(stop(resolve_session(argv.first)))
     when 'status' then say(status(resolve_session(argv.first)))
@@ -627,6 +694,18 @@ module CfExplore
       raise Error.new('bad_finding', "cannot read finding: #{e.message}")
     end
     say(add_finding(resolve_session(rest.first), finding))
+  end
+
+  def cmd_verdict(argv)
+    opts, rest = parse(argv, valued: %w[--json])
+    raise Error.new('bad_args', '--json <file> is required') unless opts[:json]
+
+    verdict = begin
+      JSON.parse(File.read(opts[:json]))
+    rescue Errno::ENOENT, JSON::ParserError => e
+      raise Error.new('bad_verdict', "cannot read verdict: #{e.message}")
+    end
+    say(add_verdict(resolve_session(rest.first), verdict))
   end
 
   def cmd_stub(argv)

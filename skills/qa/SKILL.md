@@ -92,7 +92,9 @@ reports that it assumed the default.
    the session dir, never in the repo, and is never committed; the human decides
    whether it becomes a test.
 9. Stop. `cf_explore.rb stop <session>` finalizes the bundle (`handoff.md`,
-   `findings.jsonl`, `screenshots/`). Then write `summary.md` in the session dir
+   `handoff.pdf`, `findings.jsonl`, `screenshots/`, `session.webm`; secrets are
+   redacted and off-limits pages are never captured, see the engine contract).
+   Then write `summary.md` in the session dir
    (`~/.claude/cf/qa-sessions/<project>/<repo>/<session-id>/`): the charter in
    one line, what was covered and passed, findings by triage state with their
    ids, and the gaps and risks left for the human, never empty. Print the path

@@ -34,6 +34,8 @@ const stepsFile = path.join(DIR, 'steps.jsonl')
 const sockName = 'daemon.sock'
 const sockPath = path.join(DIR, sockName)
 const shotsDir = path.join(DIR, 'screenshots')
+const framesDir = path.join(DIR, 'frames')
+const framesFile = path.join(DIR, 'frames.jsonl')
 const charter = JSON.parse(fs.readFileSync(path.join(DIR, 'charter.json'), 'utf8'))
 
 const IDLE_MS = Number(process.env.CF_EXPLORE_IDLE_MS) || 15 * 60 * 1000
@@ -44,7 +46,11 @@ const TEXT_LIMIT = 512
 const NODE_LIMIT = 200
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS'])
 const LOCAL_ALIASES = new Set(['localhost', '127.0.0.1', '[::1]'])
-const SECRET_PARAMS = new Set(['token', 'code', 'key', 'secret', 'session', 'sig', ...(charter.redact_params || [])])
+const SECRET_PARAMS = ['token', 'code', 'key', 'secret', 'session', 'sig', ...(charter.redact_params || [])].map((p) => String(p).toLowerCase())
+const secretParam = (name) => { const k = String(name).toLowerCase(); return SECRET_PARAMS.some((s) => k === s || k.endsWith(`_${s}`) || k.endsWith(`-${s}`)) }
+// Screencast frames kept per session, and the least gap between two of them.
+const FRAME_CAP = 600
+const FRAME_GAP_MS = 250
 const RISKY_LABEL = /\b(delete|remove|pay|purchase|buy|send|invite|publish)\b/i
 const INTERACTIVE = new Set(['button', 'link', 'textbox', 'searchbox', 'checkbox', 'radio', 'combobox',
   'menuitem', 'menuitemcheckbox', 'menuitemradio', 'tab', 'switch', 'slider', 'spinbutton', 'option',
@@ -92,10 +98,29 @@ function redactUrl(raw) {
   try {
     const url = new URL(raw)
     for (const key of [...url.searchParams.keys()]) {
-      if (SECRET_PARAMS.has(key.toLowerCase())) url.searchParams.set(key, 'redacted')
+      if (secretParam(key)) url.searchParams.set(key, 'redacted')
     }
     return url.toString()
   } catch { return clip(raw) }
+}
+
+// Evidence policy for free text (console errors, failed requests, step values):
+// no bearer tokens, no Authorization or Cookie header text, no secret query
+// values, no SSN or card shaped numbers, then truncated. Mirrors
+// scripts/cf_explore_redact.rb, which applies it again when the bundle is built.
+const SSN_RE = /\b\d{3}-\d{2}-\d{4}\b/g
+const CARD_RE = /\b\d(?:[ -]?\d){12,18}\b/g
+function scrubText(raw) {
+  let out = String(raw ?? '')
+  out = out.replace(/\b(Authorization|Proxy-Authorization|Cookie|Set-Cookie|X-Api-Key)\s*[:=][^\r\n]*/gi, '$1: [redacted]')
+  out = out.replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{6,}/gi, '$1 [redacted]')
+  out = out.replace(/https?:\/\/[^\s)>\]"'<]*/g, (m) => {
+    const trail = (m.match(/[.,;:]+$/) || [''])[0]
+    return redactUrl(trail ? m.slice(0, -trail.length) : m) + trail
+  })
+  out = out.replace(/(?<=[?&;\s])([A-Za-z0-9_.-]+)=([^&\s"'<>]+)/g, (m, k) => (secretParam(k) ? `${k}=redacted` : m))
+  out = out.replace(SSN_RE, '[redacted]').replace(CARD_RE, '[redacted]')
+  return clip(out)
 }
 
 function globToRegExp(glob) {
@@ -174,6 +199,9 @@ let shotN = 0
 let lastRequestAt = Date.now()
 let consoleErrors = []
 let failedRequests = []
+let currentUrl = ''
+let frameN = 0
+let lastFrameAt = 0
 const seenBlocks = new Set()
 let throttleProfile = 'none'
 let finalizing = null
@@ -197,17 +225,23 @@ function recordBlock(reason, method, raw) {
 function wireEvents() {
   cdp.on((method, params, fromSession) => {
     if (method === 'Fetch.requestPaused') return onPaused(params, fromSession)
+    if (method === 'Page.screencastFrame') return onFrame(params)
+    // Nothing is captured while the page matches an off-limits pattern.
+    const capture = !matchesOffLimits(currentUrl)
     if (method === 'Runtime.exceptionThrown') {
-      consoleErrors.push({ kind: 'exception', text: clip(params.exceptionDetails?.exception?.description || params.exceptionDetails?.text) })
+      if (capture) consoleErrors.push({ kind: 'exception', text: scrubText(params.exceptionDetails?.exception?.description || params.exceptionDetails?.text) })
     } else if (method === 'Runtime.consoleAPICalled' && params.type === 'error') {
-      consoleErrors.push({ kind: 'console', text: clip((params.args || []).map((a) => a.value ?? a.description ?? '').join(' ')) })
+      if (capture) consoleErrors.push({ kind: 'console', text: scrubText((params.args || []).map((a) => a.value ?? a.description ?? '').join(' ')) })
     } else if (method === 'Log.entryAdded' && params.entry?.level === 'error') {
-      consoleErrors.push({ kind: 'log', text: clip(params.entry.text) })
+      if (capture) consoleErrors.push({ kind: 'log', text: scrubText(params.entry.text) })
     } else if (method === 'Network.loadingFailed' && params.errorText && !params.blockedReason && params.errorText !== 'net::ERR_BLOCKED_BY_CLIENT') {
-      failedRequests.push({ error: params.errorText, request_id: params.requestId })
+      if (capture) failedRequests.push({ error: scrubText(params.errorText), request_id: params.requestId })
     } else if (method === 'Network.responseReceived' && params.response?.status >= 400) {
-      failedRequests.push({ url: redactUrl(params.response.url), status: params.response.status })
+      if (capture) failedRequests.push({ url: redactUrl(params.response.url), status: params.response.status })
+    } else if (method === 'Page.navigatedWithinDocument') {
+      currentUrl = params.url || currentUrl
     } else if (method === 'Page.frameNavigated' && !params.frame?.parentId) {
+      currentUrl = params.frame?.url || currentUrl
       generation += 1
       refs = new Map()
     } else if (method === 'Target.attachedToTarget') {
@@ -239,7 +273,11 @@ async function onNewTarget(params) {
 
 // Pages are made to open in place, so a click on target=_blank or a
 // window.open stays in the one guarded page instead of spawning another.
-const IN_PLACE = `(() => {
+// The same script blurs fields that hold secrets (password, autocomplete
+// cc-*, secret-named, or holding an SSN or card shaped value), so screenshots
+// and screencast frames never carry them. It is a function so its regexes
+// survive being sent to the page as source text.
+function inPageGuard(allowed) {
   window.open = function (url) { if (url) location.href = url; return null }
   const strip = (event) => {
     const el = event.target && event.target.closest ? event.target.closest('a[target], form[target]') : null
@@ -249,7 +287,6 @@ const IN_PLACE = `(() => {
   addEventListener('submit', strip, true)
   // Fetch interception does not see WebSocket traffic, so the constructor
   // refuses origins outside the charter (best effort, in the page itself).
-  const allowed = ${JSON.stringify([...allowedOrigins])}
   const Native = window.WebSocket
   window.WebSocket = function (url, protocols) {
     const origin = new URL(url, location.href).origin.replace(/^ws/, 'http')
@@ -258,7 +295,23 @@ const IN_PLACE = `(() => {
   }
   window.WebSocket.prototype = Native.prototype
   Object.assign(window.WebSocket, { CONNECTING: 0, OPEN: 1, CLOSING: 2, CLOSED: 3 })
-})()`
+  const style = document.createElement('style')
+  style.textContent = 'input[type=password],input[autocomplete^="cc-"],input[autocomplete="one-time-code"],[data-cf-redact]{filter:blur(8px)!important}'
+  const addStyle = () => { if (document.documentElement) { document.documentElement.appendChild(style); return true } return false }
+  if (!addStyle()) document.addEventListener('readystatechange', addStyle, { once: true })
+  const named = /(pass|secret|token|card|ssn|cvv|cvc)/i
+  const shaped = /\b\d{3}-\d{2}-\d{4}\b|\b\d(?:[ -]?\d){12,18}\b/
+  window.__cfMark = () => {
+    for (const el of document.querySelectorAll('input,textarea')) {
+      const hay = [el.name, el.id, el.getAttribute('aria-label'), el.getAttribute('placeholder')].join(' ')
+      if (named.test(hay) || shaped.test(el.value || '')) el.setAttribute('data-cf-redact', '')
+    }
+  }
+  addEventListener('input', () => window.__cfMark(), true)
+  addEventListener('change', () => window.__cfMark(), true)
+  setInterval(() => window.__cfMark(), 400)
+}
+const IN_PLACE = `(${inPageGuard.toString()})(${JSON.stringify([...allowedOrigins])})`
 
 async function onPaused(params, fromSession) {
   const { requestId, request } = params
@@ -303,6 +356,8 @@ async function observe() {
   const url = await evalPage('location.href')
   const title = await evalPage('document.title')
   if (matchesOffLimits(url)) {
+    consoleErrors = []
+    failedRequests = []
     appendStep({ op: 'observe', generation, url: redactUrl(url), off_limits: true })
     return { generation, url: redactUrl(url), title: '', off_limits: true, nodes: [], console_errors: [], failed_requests: [], screenshot: null }
   }
@@ -319,7 +374,10 @@ async function observe() {
       const ref = `${generation}.${refs.size + 1}`
       refs.set(refs.size + 1, { backend: node.backendDOMNodeId, role, name: entry.name })
       entry.ref = ref
-      if (node.value?.value !== undefined && node.value.value !== '') entry.value = clip(node.value.value)
+      if (node.value?.value !== undefined && node.value.value !== '') {
+        if (await sensitiveNode(node.backendDOMNodeId, entry.name)) { entry.value = '[redacted]'; entry.sensitive = true }
+        else entry.value = scrubText(node.value.value)
+      }
       for (const key of ['disabled', 'checked', 'expanded', 'focused', 'required', 'invalid']) {
         const value = prop(node, key)
         if (value !== undefined && value !== false && value !== 'false') entry[key] = value
@@ -333,17 +391,84 @@ async function observe() {
   consoleErrors = []
   failedRequests = []
   appendStep({ op: 'observe', generation, url: redactUrl(url), title: clip(title), screenshot: shot, nodes: out.length,
-    console_errors: consoleOut.length, failed_requests: failedOut.length })
+    console_errors: consoleOut.length, failed_requests: failedOut.length,
+    console_error_records: consoleOut.slice(0, 20), failed_request_records: failedOut.slice(0, 20) })
   return { generation, url: redactUrl(url), title: clip(title), nodes: out, console_errors: consoleOut,
     failed_requests: failedOut, screenshot: shot, guidance: offLimitsText, throttle: throttleProfile }
 }
 
+// True when the element holds a secret: a password, an autocomplete cc-* or
+// one-time-code field, or one whose name, id, label or placeholder says so.
+const SENSITIVE_FN = `function () {
+  const t = String(this.type || '').toLowerCase()
+  const ac = String((this.getAttribute && this.getAttribute('autocomplete')) || '').toLowerCase()
+  const hay = [this.name, this.id, this.getAttribute && this.getAttribute('aria-label'), this.getAttribute && this.getAttribute('placeholder')].join(' ')
+  return t === 'password' || /^cc-/.test(ac) || ac === 'one-time-code' || /(pass|secret|token|card|ssn|cvv|cvc)/i.test(hay)
+}`
+const FIELD_NAME_RE = /(pass|secret|token|card|ssn|cvv|cvc)/i
+
+async function isSensitive(objectId) {
+  try { return Boolean(await call(objectId, SENSITIVE_FN)) } catch { return false }
+}
+
+async function sensitiveNode(backendNodeId, name) {
+  if (FIELD_NAME_RE.test(name)) return true
+  try {
+    const { object } = await page('DOM.resolveNode', { backendNodeId })
+    return await isSensitive(object.objectId)
+  } catch { return false }
+}
+
+async function focusedSensitive() {
+  try {
+    const { result } = await page('Runtime.evaluate', { expression: 'document.activeElement' })
+    return result?.objectId ? await isSensitive(result.objectId) : false
+  } catch { return false }
+}
+
 async function screenshot(label) {
+  // No capture while the page matches an off-limits pattern, and the secret
+  // fields are blurred in the page before the pixels are taken.
+  if (matchesOffLimits(await evalPage('location.href'))) return null
+  await evalPage('window.__cfMark && window.__cfMark()')
   const { data } = await page('Page.captureScreenshot', { format: 'png' })
   shotN += 1
   const rel = path.join('screenshots', `${String(shotN).padStart(3, '0')}-${label}.png`)
   fs.writeFileSync(path.join(DIR, rel), Buffer.from(data, 'base64'), { mode: 0o600 })
   return rel
+}
+
+// ---- screencast ------------------------------------------------------------
+
+// Frames feed session.webm. They are written in the page's blurred state, never
+// while the page matches an off-limits pattern, and at most one per FRAME_GAP_MS:
+// a frame that arrives too soon waits and is written then, so the last visible
+// state is never dropped.
+let pendingFrame = null
+let pendingTimer = null
+
+function writeFrame(data) {
+  if (frameN >= FRAME_CAP || matchesOffLimits(currentUrl)) return
+  const t = Date.now()
+  lastFrameAt = t
+  frameN += 1
+  const file = path.join('frames', `${String(frameN).padStart(6, '0')}.jpg`)
+  fs.writeFileSync(path.join(DIR, file), Buffer.from(data, 'base64'), { mode: 0o600 })
+  fs.appendFileSync(framesFile, `${JSON.stringify({ n: frameN, t: t - startedAt, file, url: redactUrl(currentUrl) })}\n`, { mode: 0o600 })
+}
+
+function flushFrame() {
+  clearTimeout(pendingTimer)
+  pendingTimer = null
+  if (pendingFrame) { const data = pendingFrame; pendingFrame = null; try { writeFrame(data) } catch { /* disk full or dir gone */ } }
+}
+
+function onFrame(params) {
+  page('Page.screencastFrameAck', { sessionId: params.sessionId }).catch(() => {})
+  if (closing) return
+  pendingFrame = params.data
+  if (Date.now() - lastFrameAt >= FRAME_GAP_MS) flushFrame()
+  else if (!pendingTimer) pendingTimer = setTimeout(flushFrame, FRAME_GAP_MS)
 }
 
 // ---- act ------------------------------------------------------------------
@@ -439,9 +564,10 @@ async function navigate(raw, how) {
   refs = new Map()
 }
 
-function stepValue(op, entry, value) {
+function stepValue(op, entry, value, secret = false) {
   if (op === 'goto' && value) return redactUrl(value)
-  if (op === 'fill') return /(pass|secret|token|card|ssn)/i.test(entry.name) ? '[redacted]' : String(value)
+  if (op === 'fill') return secret || entry.sensitive || FIELD_NAME_RE.test(entry.name) ? '[redacted]' : scrubText(value)
+  if (op === 'press') return secret ? '[redacted]' : value
   return value
 }
 
@@ -471,6 +597,7 @@ async function act(args, reqGeneration) {
     await sleep(400)
   } else if (op === 'fill') {
     if (value === undefined) throw new OpError('bad_args', 'fill needs --value')
+    entry.sensitive = await isSensitive(entry.objectId)
     await page('DOM.focus', { backendNodeId: entry.backend })
     await call(entry.objectId, `function(){ this.focus(); if (this.select) this.select(); else { const r = document.createRange(); r.selectNodeContents(this); const s = getSelection(); s.removeAllRanges(); s.addRange(r) } }`)
     if (String(value) === '') {
@@ -485,6 +612,7 @@ async function act(args, reqGeneration) {
     if (value === undefined) throw new OpError('bad_args', 'press needs --value (a key such as Enter or Shift+Tab)')
     if (entry) await page('DOM.focus', { backendNodeId: entry.backend })
     else await guardFocused(value, args.approved === true)
+    if (String(value).length === 1 && await focusedSensitive()) detail.secret = true
     await key(value)
     await sleep(250)
   } else if (op === 'goto' || op === 'back' || op === 'reload') {
@@ -501,8 +629,8 @@ async function act(args, reqGeneration) {
   acts += 1
   const url = await evalPage('location.href')
   const row = appendStep({ op, ref: args.ref, target: entry ? { role: entry.role, name: entry.name } : undefined,
-    value: stepValue(op, entry, value),
-    url: redactUrl(url), generation, ...detail })
+    value: stepValue(op, entry, value, detail.secret === true),
+    url: redactUrl(url), generation })
   return { n: row.n, acts, remaining: charter.step_budget - acts, url: redactUrl(url), generation }
 }
 
@@ -524,12 +652,14 @@ function finalize(reason, finalState = 'closed') {
   if (finalizing) return finalizing
   closing = true
   finalizing = (async () => {
-    const hard = setTimeout(() => process.exit(1), 180000)
+    const hard = setTimeout(() => process.exit(1), 480000)
     hard.unref()
     const done = []
     const mark = (stage) => { done.push(stage); patchSession({ finalize: { reason, stages: done } }) }
     patchSession({ state: 'finalizing', finalize: { reason, stages: done } })
     mark('stop_accepting')
+    await page('Page.stopScreencast').catch(() => {})
+    flushFrame()
     // An action already running finishes and lands in steps.jsonl before the
     // bundle reads it; one still queued is refused (see serialize).
     await Promise.race([queue, sleep(DRAIN_MS)])
@@ -539,7 +669,7 @@ function finalize(reason, finalState = 'closed') {
     const findings = fs.existsSync(findingsFile) ? fs.readFileSync(findingsFile, 'utf8').split('\n').filter(Boolean).length : 0
     patchSession({ terminal: { reason, state: finalState, finished_at: now(), acts, steps: stepN, findings } })
     mark('terminal_status')
-    const built = HANDOFF ? await run(RUBY, [HANDOFF, 'build', DIR], 120000) : false
+    const built = HANDOFF ? await run(RUBY, [HANDOFF, 'build', DIR], 420000) : false
     mark(built ? 'bundle' : 'bundle_failed')
     cdp.onclose = null
     cdp.close()
@@ -620,6 +750,8 @@ async function dispatch(conn, line) {
 
 async function boot() {
   fs.mkdirSync(shotsDir, { recursive: true, mode: 0o700 })
+  fs.mkdirSync(framesDir, { recursive: true, mode: 0o700 })
+  fs.writeFileSync(framesFile, '', { flag: 'a', mode: 0o600 })
   fs.writeFileSync(stepsFile, '', { flag: 'a', mode: 0o600 })
   await cdp.open()
   cdp.onclose = () => { if (!finalizing) finalize('browser_lost', 'failed') }
@@ -641,6 +773,7 @@ async function boot() {
       appendStep({ op: 'goto', value: redactUrl(charter.start_url), url: redactUrl(containerize(charter.start_url)), start: true })
     } catch (err) { appendStep({ op: 'goto', ok: false, error: clip(err.message), url: redactUrl(charter.start_url), start: true }) }
   }
+  await page('Page.startScreencast', { format: 'jpeg', quality: 60, maxWidth: 1280, maxHeight: 800, everyNthFrame: 1 }).catch(() => {})
   serve()
   patchSession({ state: 'ready', pid: process.pid, socket: sockPath, ready_at: now() })
   setTimeout(() => finalize('watchdog'), WATCHDOG_MS).unref()
