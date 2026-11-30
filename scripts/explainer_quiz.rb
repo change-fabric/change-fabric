@@ -21,7 +21,7 @@ require_relative 'explainer_check'
 # missing, cannot run without tools, or returned something unusable.
 class ExplainerQuiz
   FILE = 'quiz.json'
-  SIZE = 5
+  SIZE = ExplainerCheck::QUIZ_SIZE
   PASS_AT = 4
   TIMEOUT = 180
   DEFAULT_COMMAND = 'claude -p'
@@ -83,11 +83,7 @@ class ExplainerQuiz
   end
 
   def svg_lines(visual, root)
-    path = visual && File.expand_path(visual, root)
-    return [] unless path && File.file?(path)
-
-    texts = File.read(path).scan(ExplainerText::SVG_TEXT).map { |(inner)| inner.gsub(/<[^>]+>/, ' ').split.join(' ') }
-    texts.reject(&:empty?).map { |text| "- (diagram text) #{text}" }
+    ExplainerText.svg_texts(visual, root).reject(&:empty?).map { |text| "- (diagram text) #{text}" }
   end
 
   # Refuses to run unisolated: the CLI must exist and accept a no-tools flag.

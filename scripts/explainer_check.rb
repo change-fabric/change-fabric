@@ -7,8 +7,8 @@ require_relative 'explainer_sources'
 require_relative 'path_canon'
 
 # The words a reader sees on a deck: every slide heading, claim text and SVG
-# <text> run, minus the sources slide. Check and render share it so the read
-# budget means one thing.
+# <text> run, minus the sources slide. Check and quiz share it so the read
+# budget and the quiz see the same text.
 module ExplainerText
   SVG_TEXT = %r{<text\b[^>]*>(.*?)</text>}m
 
@@ -23,11 +23,14 @@ module ExplainerText
 
   def words(texts) = texts.compact.sum { |text| text.to_s.split.size }
 
-  def svg_words(visual, root)
-    path = visual && File.expand_path(visual, root)
-    return 0 unless path && File.file?(path)
+  def svg_words(visual, root) = words(svg_texts(visual, root))
 
-    words(File.read(path).scan(SVG_TEXT).map { |(inner)| inner.gsub(/<[^>]+>/, ' ') })
+  # Each SVG <text> run with its tags stripped and its whitespace squeezed.
+  def svg_texts(visual, root)
+    path = visual && File.expand_path(visual, root)
+    return [] unless path && File.file?(path)
+
+    File.read(path).scan(SVG_TEXT).map { |(inner)| inner.gsub(/<[^>]+>/, ' ').split.join(' ') }
   end
 end
 
