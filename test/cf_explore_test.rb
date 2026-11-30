@@ -18,12 +18,15 @@ class CfExploreTest < Minitest::Test
     @root = Dir.mktmpdir("cf-explore")
     @old_root = ENV["CF_QA_SESSIONS_DIR"]
     ENV["CF_QA_SESSIONS_DIR"] = @root
+    @old_media = ENV["CF_EXPLORE_MEDIA"]
+    ENV["CF_EXPLORE_MEDIA"] = "0"
   end
 
   def teardown
     @server&.close
     @thread&.kill
     ENV["CF_QA_SESSIONS_DIR"] = @old_root
+    ENV["CF_EXPLORE_MEDIA"] = @old_media
     FileUtils.rm_rf(@root)
   end
 
