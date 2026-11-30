@@ -11,7 +11,7 @@ not yet put on this machine. Never ask the user to paste a secret into chat.
 
 ## Stage a secret
 
-Launch intake with `run_in_background` and relay only the page link line:
+Launch intake with `run_in_background`; it prints the path of a local redirect file:
 
 ```
 ruby ~/.claude/cf/bin/secret_intake.rb intake --name OPENAI_API_KEY \
@@ -23,10 +23,15 @@ from `config/providers.yml` or `none` (the default). `--ttl` defaults to 1h,
 caps at 12h, and is also capped by the AWS session's own expiry. `--profile`
 and `--region` default to `personal` and `us-east-1`.
 
-The CLI makes a private bucket, uploads a one-field page, prints its link
-once, waits for the upload, validates it, stages it in the cf secret store,
-and deletes the bucket on every exit path. The link is for the user only;
-do not forward it. Exit codes: 0 staged, 1 usage, 3 empty or failed
+The CLI makes a private bucket, uploads a one-field page, writes a 0600
+`secret-intake-<name>.html` redirect file (session scratchpad, else a private
+tmpdir) and prints its path, waits for the upload, validates it, stages it in
+the cf secret store, and deletes the bucket and the file on every exit path.
+The presigned URL is ~2.3 KB and chat link detection truncates it, so it is
+not printed; `--print-url` prints it for a terminal user. Deliver the file
+with SendUserFile (display: attach), never a pasted link, and never open it
+in a browser on the user's behalf. It is for the user only; do not
+forward it. Exit codes: 0 staged, 1 usage, 3 empty or failed
 validation, 4 no upload before the link expired, 5 AWS failure (if teardown
 fails, the output names the manual delete command), 130 interrupted.
 
@@ -83,7 +88,7 @@ not a sandbox: a script that opens the file without naming it gets through.
 
 ## Risks
 
-- The page link carries a short-lived session token. It is for the user
+- The redirect file and page link carry a short-lived session token. It is for the user
   only; never forward it, post it, or paste it into a PR or issue.
 - The bucket is upload only. The page can PUT the one object and offers no
   read path; the CLI reads it back with the user's own credentials.
