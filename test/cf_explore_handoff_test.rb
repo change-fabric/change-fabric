@@ -38,6 +38,34 @@ class CfExploreHandoffTest < Minitest::Test
     CfExploreMedia.const_set(:VIDEO_TIMEOUT_S, old)
   end
 
+  # The in-page marker uses the accessible name: for/wrapping labels,
+  # aria-label and aria-labelledby, not only name, id and placeholder.
+  def test_cf_mark_redacts_fields_named_by_labels
+    skip "node not available" unless system("node", "-e", "0", out: File::NULL, err: File::NULL)
+    src = File.read(File.expand_path("../scripts/cf_explore_cdp.js", __dir__))
+    body = src[/window\.__cfMark = \(\) => \{.*?\n  \}\n/m]
+    refute_nil body
+    driver = <<~JS
+      const mk = (attrs, labels = []) => ({ name: "", id: "", value: "", labels, set: [], getAttribute(k) { return attrs[k] ?? null }, setAttribute(k) { this.set.push(k) } })
+      const named = /(pass|secret|token|card|ssn|cvv|cvc)/i
+      const shaped = /\\b\\d{3}-\\d{2}-\\d{4}\\b/
+      const els = [
+        mk({}, [{ textContent: "Access token" }]),
+        mk({ "aria-labelledby": "lbl" }),
+        mk({ "aria-label": "Card number" }),
+        mk({}, [{ textContent: "Nickname" }])
+      ]
+      globalThis.document = { querySelectorAll: () => els, getElementById: (id) => (id === "lbl" ? { textContent: "API secret" } : null) }
+      globalThis.window = globalThis
+      #{body}
+      window.__cfMark()
+      console.log(JSON.stringify(els.map((e) => e.set.length)))
+    JS
+    out = IO.popen([ "timeout", "10", "node", "-e", driver ], &:read)
+    assert $?.success?, out
+    assert_equal [ 1, 1, 1, 0 ], JSON.parse(out)
+  end
+
   # Screencast frames: the URL is bound on arrival and secret fields are
   # blurred by CSS and a mutation observer, not only the 400 ms tick.
   def test_screencast_binds_frame_url_and_blurs_prefilled_secrets_early

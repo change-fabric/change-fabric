@@ -305,7 +305,9 @@ function inPageGuard(allowed) {
   const shaped = /\b\d{3}-\d{2}-\d{4}\b|\b\d(?:[ -]?\d){12,18}\b/
   window.__cfMark = () => {
     for (const el of document.querySelectorAll('input,textarea')) {
-      const hay = [el.name, el.id, el.getAttribute('aria-label'), el.getAttribute('placeholder')].join(' ')
+      const labelled = (el.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean).map((id) => document.getElementById(id)?.textContent || '')
+      const labels = el.labels ? [...el.labels].map((l) => l.textContent || '') : []
+      const hay = [el.name, el.id, el.getAttribute('aria-label'), el.getAttribute('placeholder'), ...labelled, ...labels].join(' ')
       if (named.test(hay) || shaped.test(el.value || '')) el.setAttribute('data-cf-redact', '')
     }
   }
@@ -316,7 +318,7 @@ function inPageGuard(allowed) {
   // tick, so no screencast frame shows an unmarked secret.
   const watch = () => {
     window.__cfMark()
-    if (document.documentElement) new MutationObserver(() => window.__cfMark()).observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['value'] })
+    if (document.documentElement) new MutationObserver(() => window.__cfMark()).observe(document.documentElement, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['value', 'for', 'aria-label', 'aria-labelledby'] })
   }
   if (document.documentElement) watch()
   else document.addEventListener('readystatechange', watch, { once: true })
