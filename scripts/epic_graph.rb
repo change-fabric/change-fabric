@@ -72,6 +72,21 @@ module EpicGraph
       Order.new(layers:, cycle: sorted(indegree.keys))
     end
 
+    # One actual cycle among the residual nodes `order.cycle` returns, as a
+    # closed path (`[a, b, a]`), found by a depth-first walk restricted to the
+    # residual graph. Empty when `residual` holds no cycle. The residual also
+    # holds nodes that only sit downstream of a cycle; those are never named
+    # as members.
+    def cycle_path(residual = order.cycle)
+      inside = residual.to_h { |node| [ node, true ] }
+      state = {}
+      residual.each do |start|
+        found = walk(start, inside, state, [])
+        return found if found
+      end
+      []
+    end
+
     # Every node reachable from `node`, excluding itself: the affected set.
     def downstream(node)
       seen = {}
@@ -87,6 +102,21 @@ module EpicGraph
     end
 
     private
+
+    def walk(node, inside, state, path)
+      return path.drop(path.index(node)) + [ node ] if state[node] == :open
+      return nil if state[node] == :done
+
+      state[node] = :open
+      path.push(node)
+      sorted(successors(node)).each do |to|
+        found = inside[to] && walk(to, inside, state, path)
+        return found if found
+      end
+      path.pop
+      state[node] = :done
+      nil
+    end
 
     def sorted(list) = list.sort_by { |node| EpicGraph.sort_key(node) }
   end

@@ -37,6 +37,17 @@ class EpicGraphTest < Minitest::Test
     assert_equal %w[b c d], order.cycle
   end
 
+  def test_cycle_path_names_a_real_cycle_and_excludes_the_downstream_tail
+    graph = EpicGraph::Graph.new(%w[a b c], [ %w[a b], %w[b a], %w[b c] ])
+
+    assert_equal %w[a b c], graph.order.cycle
+    assert_equal %w[a b a], graph.cycle_path
+  end
+
+  def test_cycle_path_is_empty_without_a_cycle
+    assert_empty EpicGraph::Graph.new(%w[a b], [ %w[a b] ]).cycle_path
+  end
+
   def test_layers_sort_phase_numbers_naturally
     nodes = [ "P1#Phase 10", "P1#Phase 9", "P0#Phase 2" ]
 
