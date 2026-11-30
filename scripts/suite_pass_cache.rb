@@ -20,7 +20,7 @@ module SuitePassCache
   DEFAULT_DIR = File.join(Dir.home, '.claude', 'cf', 'state', 'suite-pass')
   # Variables that narrow a rake test run to part of the suite. While any is
   # set, a run is partial: it neither records a marker nor reuses one.
-  FILTER_VARS = %w[TEST_SHARD TEST TESTOPTS N].freeze
+  FILTER_VARS = %w[TEST_SHARD TEST TESTOPTS TESTOPT TEST_OPTS TEST_OPT N].freeze
 
   module_function
 
