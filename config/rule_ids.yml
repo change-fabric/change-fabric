@@ -87,6 +87,14 @@ rules:
     hook: model_role_guard
     event: PreToolUse
     kind: advisory
+  model_role_guard/risk_bump:
+    hook: model_role_guard
+    event: PreToolUse
+    kind: deny
+  doctrine/abort:
+    hook: abort_log
+    event: Manual
+    kind: service
   resource_floor_guard/remind:
     hook: resource_floor_guard
     event: PreToolUse

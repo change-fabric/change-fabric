@@ -5,7 +5,7 @@ require 'json'
 require_relative 'hook_event'
 require_relative 'model_roles'
 
-# PreToolUse hook (advisory): a skill that spawns an agent as prose declares its
+# PreToolUse hook. Advisory part: a skill that spawns an agent as prose declares its
 # role with a leading `[role:<role>]` tag. When the spawn's model differs from
 # that role's model in the install snapshot, or the spawn names no model at all
 # (it then inherits the orchestrator tier), warn in additionalContext. It never
@@ -13,19 +13,37 @@ require_relative 'model_roles'
 # user files, so it agrees with the skills install.rb rendered. Workflow
 # agent() calls are linted statically instead (test/model_roles_lint_test.rb).
 # Disabled with CF_MODEL_ROLE_GUARD=0.
+#
+# Risk bump (deny, rule model_role_guard/risk_bump): a prod, infra, or release
+# tool call from a session whose stored doctrine level is not strict is denied
+# with the handoff line. The parent level never changes; the work moves to a new
+# session started with CF_DOCTRINE_LEVEL=strict. CF_MODEL_ROLE_GUARD=0 does not
+# silence it.
 class ModelRoleGuard
   EVENT = 'PreToolUse'
   TOOLS = %w[Agent Task].freeze
   HOST = 'claude'
   TAG = /\A\s*\[role:(?<role>[a-z]+)\]/
+  RISK_COMMANDS = {
+    'prod' => /\bchange_prod_\w+/,
+    'infra' => /\bterraform\s+(?:-chdir=\S+\s+)?apply\b/,
+    'release' => %r{\bgit\s+push\b[^;&|]*(?:--tags|--follow-tags|refs/tags/|\b(?:skills|image|spec|site)/v\d)}
+  }.freeze
+  WRITE_TOOLS = %w[Write Edit MultiEdit].freeze
+  HANDOFF = 'Run it in a new subagent or worktree session started with CF_DOCTRINE_LEVEL=strict; ' \
+            'this session keeps its level.'
 
-  def initialize(event, snapshot_path: ModelRoles.default_snapshot_path, env: ENV)
+  def initialize(event, snapshot_path: ModelRoles.default_snapshot_path, env: ENV, home: Dir.home)
     @event = event
     @snapshot_path = snapshot_path
     @env = env
+    @home = home
   end
 
   def emit(io = $stdout)
+    risk = risk_class
+    return deny(io, risk) if risk && !strict?
+
     text = warning
     io.puts(JSON.generate(hookSpecificOutput: { hookEventName: EVENT, additionalContext: text })) if text
   rescue StandardError
@@ -55,7 +73,28 @@ class ModelRoleGuard
       'CF_MODEL_ROLE_GUARD=0 silences this.'
   end
 
+  # The risk class of this tool call, or nil.
+  def risk_class
+    input = @event['tool_input']
+    return nil unless input.is_a?(Hash)
+    return 'infra' if WRITE_TOOLS.include?(@event['tool_name']) && input['file_path'].to_s.end_with?('.tf')
+    return nil unless @event['tool_name'] == 'Bash'
+
+    RISK_COMMANDS.find { |_, pattern| input['command'].to_s.match?(pattern) }&.first
+  end
+
   private
+
+  def strict?
+    return true if @env['CF_DOCTRINE_LEVEL'].to_s.strip.downcase == 'strict'
+
+    ModelRoles.session_doctrine(@event['session_id'], model: @event['model'], env: @env, home: @home)['level'] == 'strict'
+  end
+
+  def deny(io, risk)
+    reason = "[cf doctrine] #{risk} work needs doctrine level strict. #{HANDOFF} (model_role_guard/risk_bump)"
+    io.puts(JSON.generate(hookSpecificOutput: { hookEventName: EVENT, permissionDecision: 'deny', permissionDecisionReason: reason }))
+  end
 
   def role_of(input)
     description = input['description'].to_s

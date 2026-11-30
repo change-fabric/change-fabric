@@ -11,6 +11,7 @@ require_relative 'approval_console/standing_receipt'
 require_relative 'change_autopilot_store'
 require_relative 'change_prod_autopilot_ref'
 require_relative 'cf_project_identity'
+require_relative 'model_roles'
 
 # Autopilot: a phone-approved, time-boxed receipt that lets agents on one repo,
 # on one machine, skip the approval gates it lists until its signed end. It is
@@ -89,7 +90,10 @@ class ChangeAutopilot
     false
   end
 
+  # A Haiku session (doctrine tier strict by default) never takes a waiver.
   def waive!(gate, guard:, detail: nil, command: nil, session: nil)
+    return nil unless ModelRoles.autopilot_eligible?(session)
+
     autopilot = active_for(gate) or return nil
     @autopilots.append_ledger(autopilot.id, { 'at' => @now.utc.iso8601, 'gate' => gate.to_s, 'guard' => guard.to_s,
                                               'command_sha256' => command && Digest::SHA256.hexdigest(command.to_s),

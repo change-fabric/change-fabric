@@ -42,6 +42,10 @@ export const meta = {
   ]
 }
 
+// Doctrine abort line, prepended to every orchestrator, worker, and verifier prompt.
+const ABORT_LINE = "Stop and report if the spec and the tests conflict, and log it with " +
+  "ruby ~/.claude/cf/bin/abort_log.rb.\n\n"
+
 const FACTS_SCHEMA = {
   type: "object",
   properties: {
@@ -179,7 +183,7 @@ phase("Gather")
 // Independent per PR: each one reads only its own diff and checks, so this
 // fans out. The cross-PR work all happens after this barrier.
 const gathered = await parallel(prs.map((pr) => () =>
-  agent(
+  agent(ABORT_LINE + 
     "Gather the landing facts for pull request #" + pr.number + " (" + pr.title + ") in the " +
     "repository at " + repoPath + ", head branch " + pr.headRef + ", base " + pr.baseRef + ", " +
     "author " + pr.author + ".\n\n" +
@@ -227,7 +231,7 @@ log(overlapPairs.length + " overlapping pair(s) of " + (facts.length * (facts.le
 
 phase("Conflict")
 const conflicts = await parallel(overlapPairs.map((pair) => () =>
-  agent(
+  agent(ABORT_LINE + 
     "Two open pull requests change the same files. Find out whether they actually conflict, by " +
     "merging them for real in a throwaway checkout, never in " + repoPath + " itself: run " +
     "`d=$(mktemp -d) && git -C " + repoPath + " worktree add \"$d\" origin/" + trunk + "`, then " +
@@ -259,7 +263,7 @@ phase("Infra")
 const infraCandidates = facts.filter((f) => f.touchesInfra || f.touchesMigrations)
 const infraResult = infraCandidates.length === 0
   ? { gates: [], notes: "No PR in this sweep touches infrastructure-as-code or a migration." }
-  : await agent(
+  : await agent(ABORT_LINE + 
       "Decide the infrastructure and schema sequencing constraints across this whole set of open " +
       "pull requests against " + repoPath + ". You have every PR's classification; use the set, not " +
       "one PR at a time.\n\n" +
@@ -308,7 +312,7 @@ phase("Order")
 // The second barrier and the point of the whole sweep: one order for the set,
 // weighing conflicts, infra gates, CI state, staleness, size, and trust
 // together. No per-PR call can produce this.
-const planResult = await agent(
+const planResult = await agent(ABORT_LINE + 
   "Produce the landing order for this set of open feature pull requests targeting " + trunk +
   " in " + repoPath + ". Order the whole set; do not evaluate them one at a time.\n\n" +
   "Weigh, in this priority: (1) hard dependencies, a stacked branch cannot land before its base " +

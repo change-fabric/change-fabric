@@ -592,7 +592,7 @@ module Install
       'approval_watch_remind.rb' => SHELL,
       'presence_probe.rb' => FILE_EDITS,
       'prod_approval_guard.rb' => SHELL,
-      'model_role_guard.rb' => 'Agent|Task',
+      'model_role_guard.rb' => 'Agent|Task|Bash|Write|Edit|MultiEdit',
       'resource_floor_guard.rb' => 'Agent|Task',
       'skill_inject.rb' => FILE_EDITS,
       'secret_ack.rb' => 'AskUserQuestion',
