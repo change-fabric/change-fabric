@@ -121,7 +121,7 @@ class ExplainerCheckTest < Minitest::Test
     explainer = deck
     good = { "q" => "Q?", "answer" => "A", "source" => "plan.md#decisions-settled-do-not-re-litigate:L8",
              "explain" => "Settled.", "slide" => "s3" }
-    explainer["quiz"] = [ good ] * 5
+    explainer["quiz"] = (1..5).map { |n| good.merge("answer" => "A#{n}") }
     assert_empty findings(explainer)
     explainer["quiz"][4] = good.merge("source" => "plan.md#context:L13")
     assert_includes findings(explainer), "deck: quiz 5 must cite Decisions or Phases"
@@ -133,7 +133,7 @@ class ExplainerCheckTest < Minitest::Test
     explainer = deck
     good = { "q" => "Q?", "answer" => "A", "source" => "plan.md#decisions-settled-do-not-re-litigate:L8",
              "explain" => "Settled.", "slide" => "s3" }
-    explainer["quiz"] = [ good ] * 5
+    explainer["quiz"] = (1..5).map { |n| good.merge("answer" => "A#{n}") }
     explainer["quiz"][0] = good.merge("slide" => "s2")
     explainer["quiz"][1] = good.merge("slide" => "s6")
     explainer["quiz"][2] = good.merge("explain" => "")
@@ -147,6 +147,8 @@ class ExplainerCheckTest < Minitest::Test
     assert_includes found, "deck: quiz 5 answer is missing"
     explainer["quiz"] = [ good.merge("choices" => %w[A B]) ] * 5
     assert_empty findings(explainer)
+    explainer["quiz"] = [ good ] * 5
+    assert_includes findings(explainer), "deck: quiz answers must differ, or every item lists choices"
   end
 
   HEAD = "b" * 40

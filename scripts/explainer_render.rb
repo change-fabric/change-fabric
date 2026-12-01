@@ -80,7 +80,7 @@ class ExplainerRender
   def cards_csv
     CSV.generate do |csv|
       csv << %w[front back source]
-      quiz.each { |item| csv << [ item['q'], "#{item['answer']}. #{item['explain']}", item['source'] ] }
+      quiz.each { |item| csv << [ item['q'], "#{item['answer'].to_s.chomp('.')}. #{item['explain']}", item['source'] ] }
     end
   end
 
@@ -98,8 +98,8 @@ class ExplainerRender
       end
       %(<li class="q" id="q#{at + 1}"#{' hidden' unless at.zero?}><p class="ask">#{at + 1} of #{quiz.size}. #{esc(item['q'])}</p>) +
         %(<div class="choices" role="group" aria-label="Answers">#{buttons.join}</div>) +
-        %(<p class="verdict" aria-live="polite" hidden><strong></strong> #{esc(item['explain'])} ) +
-        %(<a href="##{esc(item['slide'])}">See the slide</a></p>) +
+        %(<p class="verdict" aria-live="polite" data-answer="#{esc(item['answer'])}" data-explain="#{esc(item['explain'])}"></p>) +
+        %(<p class="back" hidden><a href="##{esc(item['slide'])}">See the slide</a></p>) +
         %(<button type="button" class="next" hidden>#{at + 1 == quiz.size ? 'Show score' : 'Next question'}</button></li>)
     end
     %(<section class="selfcheck" aria-labelledby="selfcheck-h"><h2 id="selfcheck-h">Check yourself</h2>) +
@@ -128,8 +128,9 @@ class ExplainerRender
                 if (b.getAttribute("data-right") === "true") b.classList.add("right");
               });
               if (!ok) button.classList.add("wrong");
-              verdict.querySelector("strong").textContent = ok ? "Right." : "Not quite.";
-              verdict.hidden = false;
+              verdict.textContent = (ok ? "Right. " : "Not quite: the answer is " + verdict.getAttribute("data-answer") + ". ") +
+                verdict.getAttribute("data-explain");
+              item.querySelector(".back").hidden = false;
               next.hidden = false;
               next.focus();
             });

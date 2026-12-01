@@ -181,7 +181,11 @@ module ExplainerCheck
     return [ "deck: quiz must have #{QUIZ_SIZE} questions" ] unless quiz.is_a?(Array) && quiz.size == QUIZ_SIZE
 
     keyed = sources['sections'].to_h.values_at('decisions', 'phases').compact
-    quiz.each_with_index.flat_map do |item, at|
+    found = []
+    # Without its own choices an item borrows the other answers as distractors.
+    found << 'deck: quiz answers must differ, or every item lists choices' if quiz.none? { |i| i.is_a?(Hash) && i['choices'] } &&
+                                                                             quiz.map { |i| i.is_a?(Hash) && i['answer'] }.uniq.size < 2
+    found + quiz.each_with_index.flat_map do |item, at|
       trace = item['source'].to_s
       slug = trace[PLAN_TRACE, 1]
       next [ "deck: quiz #{at + 1} must cite Decisions or Phases" ] unless slug && in_section?(slug, keyed, sources)
@@ -197,7 +201,7 @@ module ExplainerCheck
     found << "deck: quiz #{number} answer is missing" if item['answer'].to_s.strip.empty?
     explain = item['explain'].to_s.strip
     found << "deck: quiz #{number} explain must be one line" if explain.empty? || explain.include?("\n")
-    slide = slides.find { |s| s['id'] == item['slide'] && s['kind'] != 'sources' }
+    slide = slides.find { |s| s.is_a?(Hash) && !item['slide'].to_s.empty? && s['id'] == item['slide'] && s['kind'] != 'sources' }
     if slide.nil? then found << "deck: quiz #{number} slide must name a content slide"
     elsif !traces(slide).include?(trace) then found << "deck: quiz #{number}: slide #{slide['id']} does not cite #{trace}"
     end
