@@ -25,7 +25,9 @@ class ModelRoleGuard
   HOST = 'claude'
   TAG = /\A\s*\[role:(?<role>[a-z]+)\]/
   RISK_COMMANDS = {
-    'prod' => /\bchange_prod_\w+/,
+    # Only a change_prod_* script in command position (alone or after ruby and
+    # its flags), never a filename passed to cat, git diff, or a test run.
+    'prod' => %r{(?:\A|[;&|(]\s*)(?:\w+=\S*\s+)*(?:\S*ruby\s+(?:-\S+\s+)*)?(?:\S*/)?change_prod_\w+(?<!_test)(?:\.rb)?(?=\s|\z)},
     'infra' => /\bterraform\s+(?:-chdir=\S+\s+)?apply\b/,
     'release' => %r{\bgit\s+push\b[^;&|]*(?:--tags|--follow-tags|refs/tags/|\b(?:skills|image|spec|site)/v\d)}
   }.freeze

@@ -98,6 +98,10 @@ class DoctrineLevelTest < Minitest::Test
     assert_equal "deny", guard("terraform -chdir=infra apply", session: "std-s")["permissionDecision"]
     assert_equal "deny", guard("git push origin skills/v1.2.3", session: "std-s")["permissionDecision"]
     assert_equal "deny", guard("main.tf", session: "std-s", tool: "Write")["permissionDecision"]
+    assert_equal "deny", guard("cd x && change_prod_run.rb --env prod", session: "std-s")["permissionDecision"]
+    assert_nil guard("cat scripts/change_prod_gate.rb", session: "std-s")
+    assert_nil guard("git diff -- scripts/change_prod_gate.rb", session: "std-s")
+    assert_nil guard("ruby -Itest test/change_prod_gate_test.rb", session: "std-s")
     assert_nil guard("git push origin HEAD", session: "std-s")
     assert_nil guard("terraform plan", session: "std-s")
   end
