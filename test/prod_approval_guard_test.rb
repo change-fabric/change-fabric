@@ -168,6 +168,60 @@ class ProdApprovalGuardTest < Minitest::Test
     assert_allowed "gh pr create --title t --body 'mentions refs/cf-prod/claims'"
   end
 
+  def test_a_heredoc_with_an_apostrophe_is_not_an_unparseable_prod_command
+    assert_allowed "cat <<EOF > /tmp/x\nit's fine\nEOF"
+    assert_allowed "git commit -m \"$(cat <<'EOF'\nfix the guard's parser\nEOF\n)\" && git push origin feature"
+    assert_allowed "gh pr create --title t --body-file - <<'EOF'\nit's about cf-prod and pending_deployments\nEOF"
+    assert_allowed "cat <<'EOF' > /tmp/x\nmentions cf-prod, it's data\nEOF\ngit push origin feature"
+  end
+
+  def test_a_heredoc_does_not_hide_a_real_prod_command
+    assert_denied "cat <<'EOF' > /tmp/x\nit's\nEOF\ngit push origin refs/cf-prod/approvals/x"
+    assert_denied "cat <<'EOF'\nit's\nEOF\nruby change_prod_approve.rb 1"
+    assert_denied "cat <<'EOF'\nit's\nEOF\ngh api repos/o/r/actions/runs/1/pending_deployments -X POST"
+    assert_denied "bash <<'EOF'\nruby change_prod_approve.rb 1\nEOF"
+    assert_denied "ruby change_prod_approve.rb 'unterminated <<EOF"
+    assert_denied "echo $((1<<n)); ruby change_prod_approve.rb 1\nit's"
+  end
+
+  def test_a_heredoc_does_not_hide_a_queued_script_run
+    queued = "~/.claude/cf/manual/queue/0016-redeploy.sh"
+    assert_denied "cat <<'EOF' > /tmp/x\nit's\nEOF\nbash #{queued}"
+    assert_denied "bash <<'EOF'\nbash #{queued}\nEOF"
+    assert_allowed "cat <<'EOF' > /tmp/x\nrun bash #{queued} later, it's fine\nEOF"
+  end
+
+  def test_substitutions_and_quoted_operators_cannot_hide_a_queued_script
+    queued = "~/.claude/cf/manual/queue/0016-redeploy.sh"
+    request = "ruby scripts/approval_console.rb request --type run-script"
+    assert_denied "cat <<EOF\n$(bash #{queued})\nEOF"
+    assert_denied "cat <<EOF\n`bash #{queued}`\nEOF"
+    assert_denied "printf '%s\\n' '<<EOF'\nbash #{queued}\nEOF"
+    assert_denied "echo \"<<EOF\"\nbash #{queued}\nEOF"
+    assert_denied "#{request} --title \"$(bash #{queued})\" --script #{queued}"
+    assert_denied "#{request} --title \"`bash #{queued}`\" --script #{queued}"
+    assert_allowed "git commit -m \"$(cat <<'EOF'\nit's fine\nEOF\n)\""
+  end
+
+  def test_run_script_request_allows_title_and_script_in_either_order
+    queued = "~/.claude/cf/manual/queue/0016-redeploy.sh"
+    request = "ruby scripts/approval_console.rb request --type run-script"
+    assert_allowed "#{request} --title T --script #{queued} --no-wait"
+    assert_allowed "#{request} --script #{queued} --title T --no-wait"
+    assert_allowed "#{request} --title 'Roll back (hotfix); retry' --script #{queued} --no-wait"
+    assert_allowed "#{request} --title 'Fix A && B' --script #{queued} --summary 'it is | fine'"
+    assert_allowed "#{request} --script #{queued} --title 'Roll back (hotfix); retry'"
+    assert_allowed "#{request} --title 'run bash #{queued} now' --script #{queued}"
+  end
+
+  def test_a_title_does_not_open_a_way_to_run_a_queued_script
+    queued = "~/.claude/cf/manual/queue/0016-redeploy.sh"
+    request = "ruby scripts/approval_console.rb request --type run-script"
+    assert_denied "#{request} --title 'x (y)' --script #{queued} && bash #{queued}"
+    assert_denied "#{request} --title 'x'; bash #{queued}"
+    assert_denied "bash -c 'echo hi; bash #{queued}'"
+  end
+
   def test_fails_silent_on_a_malformed_event
     io = StringIO.new
     ProdApprovalGuard.new({ "tool_name" => "Bash", "tool_input" => "nope" }).emit(io)
