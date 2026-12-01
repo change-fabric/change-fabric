@@ -46,8 +46,8 @@ the sweep order and any PR it was sequenced ahead of or behind. Only worth
 posting when the order was non-obvious (a conflict mitigation, an infra gate, a
 stacked branch). Name the next head of line, if any, in the same line.
 
-The handoff message under Merge ready names the merge method: squash or
-rebase only, no merge commit.
+The handoff message under Merge ready names the merge method: squash
+only, no merge commit.
 
 ## Author warning comment
 

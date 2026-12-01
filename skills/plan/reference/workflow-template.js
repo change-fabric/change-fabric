@@ -75,6 +75,10 @@ export const meta = {
 // prompt, where a tool with shell access (Bash) expands '~' the normal way. A
 // tool that needs a literal absolute path (Read, Write) cannot use '~'
 // directly; the agent expands it against its own home first.
+// Doctrine abort line, prepended to every orchestrator, worker, and verifier prompt.
+const ABORT_LINE = "Stop and report if the spec and the tests conflict, and log it with " +
+  "ruby ~/.claude/cf/bin/abort_log.rb.\n\n"
+
 const REPO_PATH = "~/HOME-RELATIVE REPO PATH FROM THE PLAN"
 const PLAN_PATH = "~/HOME-RELATIVE plan.md PATH"
 
@@ -128,7 +132,7 @@ const only = Array.isArray(input.only) ? input.only : []
 // ok:false with candidates and the executing session asks the user.
 async function gate(where, batchName) {
   const batch = FANOUT.batches[batchName].map((b) => b.op + ":" + b.count).join(",")
-  return await agent(
+  return await agent(ABORT_LINE + 
     "Resource gate at: " + where + ". Repository: " + REPO_PATH + " ('~' is your home; " +
     "expand it for tools that need a literal path).\n\n" +
     "From the repo root (the gate is installed under ~/.claude/cf/bin, not in the repo) run exactly:\n" +
@@ -210,7 +214,7 @@ for (const spec of PHASES) {
     log("Stopping: below resource floor at " + spec.title)
     break
   }
-  const result = await agent(
+  const result = await agent(ABORT_LINE + 
     preamble(spec.title) + spec.instruction +
     "\n\nWhen the work is done, run this and report its real output, do not assume it:\n" +
     spec.verify +
@@ -252,7 +256,7 @@ const fullRun = only.length === 0 && landed.length === PHASES.length
 let verification = null
 if (fullRun || input.verify === true) {
   phase("Verify")
-  verification = await agent(
+  verification = await agent(ABORT_LINE + 
     GATE_LINE + "\n\n" +
     "Every phase below reports having landed and self-verified. Independently confirm the " +
     "plan's own acceptance criteria in " + REPO_PATH + ": run the plan's full check suite " +

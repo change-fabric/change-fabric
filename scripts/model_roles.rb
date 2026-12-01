@@ -20,6 +20,15 @@ module ModelRoles
   USER_FILE_NAME = 'model_roles.yml'
   SNAPSHOT_VERSION = 1
 
+  # Doctrine levels, strictest first. The level is fixed when a session starts
+  # (env CF_DOCTRINE_LEVEL, then ~/.claude/cf/doctrine_level, then the model
+  # tier default), stored in session state, and never recomputed.
+  LEVELS = %w[strict standard lean].freeze
+  DEFAULT_LEVEL = 'standard'
+  TIER_LEVELS = { 'haiku' => 'strict', 'sonnet' => 'standard', 'opus' => 'lean', 'fable' => 'lean' }.freeze
+  LEVEL_FILE = 'doctrine_level'
+  SESSION_LEVEL_FILE = 'doctrine-level'
+
   class InvalidModel < ArgumentError; end
 
   module_function
@@ -107,6 +116,66 @@ module ModelRoles
     detail = changes.map { |role, (old, live)| "#{role} #{old || 'unset'} -> #{live || 'unset'}" }.join(', ')
     tail = applying ? 'applying them now' : 're-run ruby install.rb to apply'
     "cf model roles changed since the last install (#{detail}); #{tail}."
+  end
+
+  # The resolution chain: env, then the user file, then the tier default. An
+  # unknown value at any step falls through to the next.
+  def doctrine_level(tier: nil, env: ENV, home: Dir.home)
+    from_env = env['CF_DOCTRINE_LEVEL'].to_s.strip.downcase
+    return from_env if LEVELS.include?(from_env)
+
+    from_file = read_level_file(File.join(home, '.claude', 'cf', LEVEL_FILE))
+    from_file || TIER_LEVELS.fetch(tier.to_s, DEFAULT_LEVEL)
+  end
+
+  def tier_of(model)
+    name = model.to_s.downcase
+    TIER_LEVELS.keys.find { |tier| name.include?(tier) } || 'unknown'
+  end
+
+  # The level and tier stored for a session, writing them on first call: the
+  # first SessionStart hook to run fixes them, every later caller reads them.
+  # Without a session id nothing is stored and the chain is resolved fresh.
+  def session_doctrine(session, model: nil, env: ENV, home: Dir.home)
+    stored = stored_doctrine(session, home: home)
+    return stored if stored
+
+    tier = tier_of(model)
+    found = { 'level' => doctrine_level(tier: tier, env: env, home: home), 'tier' => tier }
+    write_session_doctrine(session, found, home) unless session.to_s.empty?
+    found
+  end
+
+  # {'level', 'tier'} stored for a session, or nil.
+  def stored_doctrine(session, home: Dir.home)
+    return nil if session.to_s.empty?
+
+    level, tier = File.read(session_level_path(session, home)).split
+    LEVELS.include?(level) ? { 'level' => level, 'tier' => tier || 'unknown' } : nil
+  rescue SystemCallError
+    nil
+  end
+
+  # Haiku never takes autopilot relaxations.
+  def autopilot_eligible?(session, home: Dir.home)
+    stored_doctrine(session, home: home)&.dig('tier') != 'haiku'
+  end
+
+  def session_level_path(session, home) = File.join(home, '.claude', 'cf', 'sessions', session.to_s, SESSION_LEVEL_FILE)
+
+  def write_session_doctrine(session, found, home)
+    path = session_level_path(session, home)
+    FileUtils.mkdir_p(File.dirname(path))
+    File.open(path, File::WRONLY | File::CREAT | File::EXCL) { |file| file.write("#{found['level']} #{found['tier']}\n") }
+  rescue Errno::EEXIST
+    nil
+  end
+
+  def read_level_file(path)
+    value = File.read(path).strip.downcase
+    LEVELS.include?(value) ? value : nil
+  rescue SystemCallError
+    nil
   end
 
   def check_role!(role)

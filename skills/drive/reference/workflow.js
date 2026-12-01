@@ -39,6 +39,10 @@ export const meta = {
 
 // Default iterate-and-fix cap when the caller passes none; kept in the 3-5 band
 // SKILL.md's step 3-7 requests.
+// Doctrine abort line, prepended to every orchestrator, worker, and verifier prompt.
+const ABORT_LINE = "Stop and report if the spec and the tests conflict, and log it with " +
+  "ruby ~/.claude/cf/bin/abort_log.rb.\n\n"
+
 const DEFAULT_ITERATION_CAP = 4
 
 // The checkpoint-1 summary budget from reference/summaries.md; on overflow, trim
@@ -128,7 +132,7 @@ function worktreeSetup() {
 }
 
 phase("Relevance")
-const relevanceResult = await agent(
+const relevanceResult = await agent(ABORT_LINE + 
   "Two cf quality lanes, cf:refactor and cf:change, are gated on relevance to " +
   "this change; decide each independently. cf:code-review and cf:ai-slop are not part of " +
   "this decision, they run unconditionally regardless of what you say here.\n\n" +
@@ -291,7 +295,7 @@ for (let n = 1; n <= cap; n++) {
     })
   }
   for (const skill of selectedSkills) {
-    const result = await agent(
+    const result = await agent(ABORT_LINE + 
       lanePrompts[skill](),
       { ...(LANE_MODEL[skill] ?? DEFAULT_LANE_MODEL), phase: "Quality", label: "iteration " + n + ":" + skill, schema: LANE_SCHEMA }
     )
@@ -308,7 +312,7 @@ for (let n = 1; n <= cap; n++) {
         wouldApprove: false,
         rationale: "blocked by " + blockingLanes.map((l) => l.skill + ": " + l.notes).join("; ")
       }
-    : await agent(
+    : await agent(ABORT_LINE + 
         "Inspect the current state of " + repoPath + " (the real working tree; every fix this " +
         "iteration decided to keep is already applied there, not left in a worktree). Would this " +
         "change earn a real pull request approval right now? Weigh the lane notes below alongside " +
@@ -340,7 +344,7 @@ phase("Predict CI")
 // committed to the live tree, and CI prediction needs to see exactly that
 // state, not a snapshot from headSha that predates the fixes.
 async function predictCI() {
-  return agent(
+  return agent(ABORT_LINE + 
     "In the repository at " + repoPath + ", read every workflow file under " +
     ".github/workflows/ with either extension, both *.yml and *.yaml. Report noCi: true only " +
     "when that directory has zero .yml and zero .yaml workflow files; otherwise noCi: false, " +
@@ -361,7 +365,7 @@ async function predictCI() {
 // the follow-up prediction reports.
 let ciFixApplied = true
 if (ciFixContext) {
-  const ciFixResult = await agent(
+  const ciFixResult = await agent(ABORT_LINE + 
     "CI failed on the pushed commit for these jobs:\n" +
     JSON.stringify(ciFixContext.failingJobs, null, 2) +
     "\n\nLogs:\n" + ciFixContext.logs +

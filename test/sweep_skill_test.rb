@@ -92,9 +92,9 @@ class SweepSkillTest < Minitest::Test
     refute_includes summaries_md, "drive each queued PR"
   end
 
-  def test_handoff_says_squash_or_rebase_only
-    assert_includes skill_md, "squash or rebase only, no merge commit"
-    assert_includes summaries_md, "squash or\nrebase only, no merge commit"
+  def test_handoff_says_squash_only
+    assert_includes skill_md, "squash only, no merge commit"
+    assert_includes summaries_md, "squash\nonly, no merge commit"
   end
 
   def test_linear_history_checks
@@ -116,8 +116,8 @@ class SweepSkillTest < Minitest::Test
       text.scan(/gh pr merge[^\n`]*/).each { |line| refute_includes line, "--merge" }
     end
     body = section("## One PR at a time")
-    assert_includes body, "Squash (the repo rule) or rebase only, never a merge commit"
-    assert_includes body, "allows neither squash nor rebase, escalate"
+    assert_includes body, "Squash only, never a merge commit"
+    assert_includes body, "disallows squash merges, escalate"
   end
 
   def test_drive_nested_clause_forbids_rebasing_onto_unmerged_pr

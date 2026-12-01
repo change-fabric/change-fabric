@@ -43,6 +43,10 @@ export const meta = {
   ]
 }
 
+// Doctrine abort line, prepended to every orchestrator, worker, and verifier prompt.
+const ABORT_LINE = "Stop and report if the spec and the tests conflict, and log it with " +
+  "ruby ~/.claude/cf/bin/abort_log.rb.\n\n"
+
 const SHARD_SCHEMA = {
   type: "object",
   properties: {
@@ -135,7 +139,7 @@ let shards
 if (files.length <= shardThreshold) {
   shards = [ { name: "scope", files: files, rationale: "small enough for one pass" } ]
 } else {
-  const map = await agent(
+  const map = await agent(ABORT_LINE + 
     "Map this file list into coherent semantic sections a reviewer would treat as one unit " +
     "(e.g. auth, billing, the caching layer), not directory splits. Give each section a short " +
     "name, a one-line rationale, and its file list.\n\nFiles:\n" + files.join("\n"),
@@ -158,7 +162,7 @@ const shardResults = await pipeline(
   shards,
   async (shard) => {
     if (shard.files.length <= rubricThreshold) {
-      const found = await agent(
+      const found = await agent(ABORT_LINE + 
         "Review these files for correctness bugs, security issues, missing or wrong test " +
         "coverage, and refactor opportunities. Apply the matched skill rubrics from " +
         "`ruby ~/.claude/cf/bin/skill_route.rb <files>` where they cover a file, plus general " +
@@ -174,12 +178,12 @@ const shardResults = await pipeline(
       return { shard: shard, candidates: found.candidates, incomplete: false }
     }
     const lensResults = await parallel([
-      () => agent(
+      () => agent(ABORT_LINE + 
         "Route these files with `ruby ~/.claude/cf/bin/skill_route.rb <files>` and apply " +
         "each matched skill principles verbatim. Files:\n" + shard.files.join("\n"),
         { model: {{model-js:classifier}}, phase: "Find", label: shard.name + ":rubric", schema: CANDIDATES_SCHEMA }
       ),
-      () => agent(
+      () => agent(ABORT_LINE + 
         "General review pass, unscoped to any named rubric: correctness bugs, security, " +
         "API and contract breaks, missing or wrong test coverage, performance. Files:\n" +
         shard.files.join("\n"),
@@ -202,7 +206,7 @@ const shardResults = await pipeline(
       return true
     })
     const verified = await parallel(uniqueCandidates.map((c) => () =>
-      agent(
+      agent(ABORT_LINE + 
         worktreeSetup() +
         "Try to refute this finding by reproducing it against the real code: " + locKey(c) +
         " - " + c.scenario + ". Reproduce with a failing test, an actual invocation, " +
@@ -223,7 +227,7 @@ const shardResults = await pipeline(
   async (verified) => {
     const p1s = verified.findings.filter((f) => f.tier === "P1")
     const rechecks = await parallel(p1s.map((f) => () =>
-      agent(
+      agent(ABORT_LINE + 
         worktreeSetup() +
         "Independently try to reproduce this finding with no prior context: " + locKey(f) +
         " - " + f.scenario,

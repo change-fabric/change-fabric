@@ -207,7 +207,7 @@ last PR numbers of `autoMergeQueue`, source `sweep`), and `set-pr` refuses
 - Merge confirmation: the sweep always confirms a merge with
   `gh pr view <n> --json state,mergedAt` before `advance`. This check lives
   here in the skill, not in the store.
-- Merge method: squash or rebase only, below.
+- Merge method: squash only, below.
 
 ### Active-queue claim
 
@@ -276,7 +276,7 @@ old_head_sha=<sha>`, (b) post the PR's absolute URL, (c) arm `stack_watch.rb
 --session <id>` in the background; it heartbeats the lease every poll, so a
 long wait never lets it expire. Resume never
 re-drives a handed_off head; it re-posts nothing and only re-arms the watcher.
-The handoff message says "squash or rebase only, no merge commit".
+The handoff message says "squash only, no merge commit".
 
 Watcher exit 0: confirm via gh, run the parent-count check, then `advance
 <slug> --expect <n>`. Exit 4 (foreign push), 5, or 6: `set-pr <slug> <n>
@@ -286,10 +286,10 @@ next PR; the full table is in `reference/stack.md`.
 
 ### Merge method
 
-Squash (the repo rule) or rebase only, never a merge commit. Admin bypass:
-`gh pr merge <n> --squash --admin`. Yolo: rebase and `git push origin
-HEAD:<trunk>`. If the repo allows neither squash nor rebase, escalate; never fall
-back to a merge commit.
+Squash only, never a merge commit. Admin bypass: `gh pr merge <n> --squash
+--admin`. Yolo opens no PR: it rebases and runs `git push origin HEAD:<trunk>`.
+If the repo disallows squash merges, escalate; never fall back to a merge
+commit.
 
 ### Linear-history checks
 

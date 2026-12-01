@@ -141,7 +141,7 @@ Enforcer: scripts/change_merge_guard.rb, scripts/change_policy.rb, CHANGE.md
 A sweep lands PRs serially: only the head of line (the first unmerged PR in
 the recorded queue) is rebased, driven, gated, handed off, or merged, and the
 next is touched only after gh confirms the merge. Change Fabric prefers rebase
-over merge and keeps history linear (squash or rebase, never a merge commit),
+over merge and keeps history linear (squash merge only, never a merge commit),
 regardless of what a repo's own branch protection allows. Each merge puts the
 rest BEHIND, and a rebase throws away their SHA-keyed CI and cf:change gate.
 

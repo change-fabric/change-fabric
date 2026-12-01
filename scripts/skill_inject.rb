@@ -49,7 +49,7 @@ class SkillInject
 
   # Fixed per hook process; a review-time rubric (min_level strict) is queued for
   # the stage 2 review but not surfaced while authoring below that level.
-  def level = @level ||= SkillRegistry.session_level
+  def level = @level ||= SkillRegistry.session_level(session: @event['session_id'])
 
   def changed_path
     input = @event['tool_input']

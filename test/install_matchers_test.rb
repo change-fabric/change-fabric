@@ -20,7 +20,8 @@ class InstallMatchersTest < Minitest::Test
     "change_tag_guard" => %w[Bash],
     "presence_probe" => %w[Edit Write NotebookEdit],
     "prod_approval_guard" => %w[Bash],
-    "glyph_guard" => %w[Bash Write Edit]
+    "glyph_guard" => %w[Bash Write Edit],
+    "model_role_guard" => %w[Bash Write Edit MultiEdit]
   }.freeze
 
   def setup

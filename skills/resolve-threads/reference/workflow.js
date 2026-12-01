@@ -36,6 +36,10 @@ export const meta = {
   ]
 }
 
+// Doctrine abort line, prepended to every orchestrator, worker, and verifier prompt.
+const ABORT_LINE = "Stop and report if the spec and the tests conflict, and log it with " +
+  "ruby ~/.claude/cf/bin/abort_log.rb.\n\n"
+
 const VERDICT_SCHEMA = {
   type: "object",
   properties: {
@@ -164,7 +168,7 @@ function slugFor(concernClass) {
 
 phase("Evaluate")
 const verdicts = await parallel(threads.map((t) => () =>
-  agent(
+  agent(ABORT_LINE + 
     worktreeSetup() +
     "Decide how to handle this review thread, reading as much of the repository as the " +
     "decision needs, not just the diff hunk: does the concern hold up against the real code, " +
@@ -213,7 +217,7 @@ if (candidates.length > 0) {
     concernClass: v.concernClass, rationale: v.rationale,
     siblings: v.siblings ?? [], recurrenceOf: ownRecurrence(v)
   }))
-  const map = await agent(
+  const map = await agent(ABORT_LINE + 
     "Review feedback on this pull request is recurring: the same reviewer came back on a new " +
     "head commit and flagged more problems on files where earlier threads were already fixed " +
     "one instance at a time. Find the root cause instead of another instance fix. Read the " +
@@ -257,7 +261,7 @@ if (candidates.length > 0) {
   }
   const inRun = clusters.filter((c) => c.size === "in_run")
   const systemic = await parallel(inRun.map((c) => () =>
-    agent(
+    agent(ABORT_LINE + 
       worktreeSetup() +
       "Fix this root cause as one systemic change in your worktree, replacing the per-thread " +
       "fixes below. Cover every thread in the cluster and every sibling instance they name, " +
@@ -293,9 +297,9 @@ const AUTHOR_RETRY =
   "equivalent change by hand, then commit and report the sha exactly as described above. " +
   "If it still cannot be reconciled with what is already on disk, make no commit and report why."
 async function applyAgent(prompt, options) {
-  const first = await agent(prompt, { model: {{model-js:worker}}, ...options })
+  const first = await agent(ABORT_LINE + prompt, { model: {{model-js:worker}}, ...options })
   if (first && first.applied) return first
-  const retry = await agent(prompt + AUTHOR_RETRY, { ...options, model: {{model-js:author}}, label: options.label + ":author" })
+  const retry = await agent(ABORT_LINE + prompt + AUTHOR_RETRY, { ...options, model: {{model-js:author}}, label: options.label + ":author" })
   return retry || first
 }
 

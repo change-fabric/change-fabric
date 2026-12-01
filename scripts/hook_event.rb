@@ -122,6 +122,12 @@ module HookEvent
     rule_ids.find { |_id, rule| rule['hook'] == hook }
   end
 
+  # A hook with an advisory rule and a deny rule logs its denials under the
+  # deny rule (model_role_guard/remind vs model_role_guard/risk_bump).
+  def self.deny_rule_for(hook)
+    rule_ids.find { |_id, rule| rule['hook'] == hook && rule['kind'] == 'deny' }&.first
+  end
+
   def self.rule_version(hook)
     source = File.join(__dir__, "#{hook}.rb")
     sha8(File.file?(source) ? File.read(source) : hook)
@@ -186,6 +192,7 @@ module HookEvent
     version = rule_version(hook)
     record('evaluation', session: session, home: home, rule_id: id, rule_version: version, hook: hook, tool: event['tool_name'])
     outcome = outcome_of(output, rule)
+    id = deny_rule_for(hook) || id if outcome == 'deny'
     record('intervention', session: session, home: home, rule_id: id, rule_version: version, outcome: outcome) if outcome
     bump_turns(session, home) if rule['turn']
     session_ended(session, home) if rule['event'] == 'SessionEnd'

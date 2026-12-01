@@ -3,6 +3,7 @@
 
 require 'yaml'
 require 'json'
+require_relative 'model_roles'
 
 # Loads auto-firing skills from a skills directory and answers which ones apply
 # to a changed file or to the current project. A skill opts into auto-firing by
@@ -26,19 +27,14 @@ module SkillRegistry
 
   # Doctrine levels, strictest first. A rubric is emitted when the session level
   # is at or above its `min_level` (strict > standard > lean).
-  LEVELS = %w[strict standard lean].freeze
-  DEFAULT_LEVEL = 'standard'
+  LEVELS = ModelRoles::LEVELS
+  DEFAULT_LEVEL = ModelRoles::DEFAULT_LEVEL
 
-  # The session doctrine level: CF_DOCTRINE_LEVEL, then ~/.claude/cf/doctrine_level,
-  # then the default. An unknown value falls through to the next source.
-  def self.session_level(env: ENV, home: Dir.home)
-    from_env = env['CF_DOCTRINE_LEVEL'].to_s.strip.downcase
-    return from_env if LEVELS.include?(from_env)
-
-    from_file = File.read(File.join(home, '.claude', 'cf', 'doctrine_level')).strip.downcase
-    LEVELS.include?(from_file) ? from_file : DEFAULT_LEVEL
-  rescue SystemCallError
-    DEFAULT_LEVEL
+  # The session doctrine level: the level stored at session start when there is
+  # one, else the ModelRoles chain (env, user file, default).
+  def self.session_level(env: ENV, home: Dir.home, session: nil)
+    stored = ModelRoles.stored_doctrine(session, home: home)
+    stored ? stored['level'] : ModelRoles.doctrine_level(env: env, home: home)
   end
 
   # True when `level` is at or above `minimum` in strictness.

@@ -48,7 +48,7 @@ class SkillDetect
 
   # Fixed per hook process. A rubric whose min_level is stricter than the session
   # level (review-time rubrics) is never announced or surfaced while authoring.
-  def level = @level ||= SkillRegistry.session_level
+  def level = @level ||= ModelRoles.session_doctrine(@event['session_id'], model: @event['model'])['level']
 
   # A compaction drops the surfaced rubric text, so SessionStart (source compact)
   # or PostCompact re-emits the body of every rubric already surfaced this
