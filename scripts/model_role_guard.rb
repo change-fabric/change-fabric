@@ -29,7 +29,9 @@ class ModelRoleGuard
     # Only a change_prod_* script in command position (alone or after ruby and
     # its flags), never a filename passed to cat, git diff, or a test run.
     'prod' => %r{(?:\A|[;&|(]\s*)(?:\w+=\S*\s+)*(?:\S*ruby\s+(?:-\S+\s+)*)?(?:\S*/)?change_prod_\w+(?<!_test)(?:\.rb)?(?=\s|\z)},
-    'infra' => /\bterraform\s+(?:-chdir=\S+\s+)?apply\b/
+    # terraform as the executed command (after env assignments), never a mention
+    # inside rg, printf, or cat arguments.
+    'infra' => /(?:\A|[;&|(]\s*)(?:\w+=\S*\s+)*(?:\S*\/)?terraform\s+(?:-chdir=\S+\s+)?apply\b/
   }.freeze
   # A pushed tag: --tags, --follow-tags, refs/tags/..., or a <track>/v<digit> ref.
   TAG_ARG = %r{\A(?:--tags|--follow-tags|(?:\+?refs/tags/|[\w.-]+/v\d).*)\z}

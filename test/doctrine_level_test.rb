@@ -107,6 +107,10 @@ class DoctrineLevelTest < Minitest::Test
     assert_nil guard("git push origin HEAD", session: "std-s")
     assert_nil guard("git push -u origin feature/value", session: "std-s")
     assert_nil guard("terraform plan", session: "std-s")
+    assert_equal "deny", guard("cd infra && TF_LOG=1 terraform apply", session: "std-s")["permissionDecision"]
+    assert_nil guard('rg "terraform apply" .', session: "std-s")
+    assert_nil guard('printf "terraform apply\\n"', session: "std-s")
+    assert_nil guard("cat docs/terraform apply.md", session: "std-s")
   end
 
   def test_a_strict_session_or_env_is_allowed
