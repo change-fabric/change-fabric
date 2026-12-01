@@ -212,6 +212,56 @@ class EpicReplanTest < Minitest::Test
     assert_equal before, snapshot
   end
 
+  def test_a_plan_only_proposal_binds_the_epic_hash
+    propose
+    File.write(epic_path, "#{File.read(epic_path)}\nA late edit to the epic.\n")
+    result = EpicReplan.apply(epic, 1, confirmed: true)
+
+    refute_predicate result, :ok?
+    assert_match(/stale_base: epic.md/, result.lines.join)
+  end
+
+  def test_apply_stages_plans_the_candidate_epic_newly_references
+    FileUtils.cp_r(File.join(@root, PLAN_DIRS.fetch("P4")), File.join(@root, "demo/extra-plan"))
+    extra = "  - {id: P5, repo: sample-org/api, dir: demo/extra-plan}\n"
+    candidate_epic = File.join(@work, "epic.md")
+    File.write(candidate_epic, File.read(epic_path).sub(/^edges:/, "#{extra}edges:"))
+    result = propose(epic_file: candidate_epic)
+
+    assert_predicate result, :ok?, result.lines.inspect
+    applied = EpicReplan.apply(epic, 1, confirmed: true)
+
+    assert_predicate applied, :ok?, applied.lines.inspect
+    assert_includes epic.plans.map { |plan| plan["id"] }, "P5"
+    assert_equal sha(File.join(@root, "demo/extra-plan/plan.md")), epic.digests["P5"].to_s
+    File.write(File.join(@root, "demo/extra-plan/plan.md"), "#{File.read(File.join(@root, 'demo/extra-plan/plan.md'))}\nMoved.\n")
+
+    assert_includes EpicReplan.stale_plans(epic), "P5"
+  end
+
+  def test_baseline_records_initial_digests_and_enables_stale_detection
+    fresh = File.join(@root, "epics/fresh/epic.md")
+    FileUtils.mkdir_p(File.dirname(fresh))
+    File.write(fresh, File.read(epic_path).sub(/^digests:\n(  P\d: \w+\n)+/, ""))
+    loaded = EpicStore.load(fresh, plans_root: @root)
+
+    assert_empty loaded.digests
+    result = EpicReplan.baseline(loaded)
+
+    assert_predicate result, :ok?, result.lines.inspect
+    after = EpicStore.load(fresh, plans_root: @root)
+
+    assert_equal %w[P1 P2 P3 P4], after.digests.keys.sort
+    assert_equal sha(plan_path("P2")), after.digests["P2"].to_s
+    assert_empty EpicReplan.stale_plans(after)
+    File.write(plan_path("P1"), "#{File.read(plan_path('P1'))}\nMoved.\n")
+
+    assert_equal [ "P1" ], EpicReplan.stale_plans(after)
+    again = EpicReplan.baseline(after)
+
+    assert_match(/already has a digest/, again.lines.join)
+  end
+
   def test_cli_round_trip
     out = StringIO.new
     err = StringIO.new

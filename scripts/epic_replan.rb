@@ -122,7 +122,7 @@ module EpicReplan
       File.file?(target_path(epic, key))
     end
 
-    base = {}
+    base = { EPIC_KEY => sha(epic.path) }
     cands = {}
     diffs = files.sort.map do |key, source|
       live = target_path(epic, key)
@@ -170,6 +170,24 @@ module EpicReplan
     nil
   end
 
+  # Records the current plan.md digest of every plan that has none yet, so
+  # stale-plan detection has a baseline. Never overwrites a recorded digest.
+  def self.baseline(epic)
+    return refuse(epic.problems.map { |line| "invalid_epic: #{line}" }) unless epic.problems.empty?
+
+    found = epic.plans.each_with_object({}) do |plan, digests|
+      path = EpicStore.plan_md_path(epic, plan)
+      digests[plan['id'].to_s] = sha(path) if File.file?(path) && !epic.digests.key?(plan['id'])
+    end
+    return Result.new(ok: true, number: nil, lines: [ 'baseline: every plan already has a digest' ]) if found.empty?
+
+    lock(epic) do
+      match = EpicStore::FRONTMATTER.match(File.read(epic.path))
+      EpicStore.write_atomic(epic.path, "---\n#{set_digests(match[1], found)}\n---\n#{match[2]}")
+    end
+    Result.new(ok: true, number: nil, lines: [ "baseline: recorded #{found.keys.join(', ')}" ])
+  end
+
   # `confirmed` is true only when the human said yes to this proposal.
   def self.apply(epic, number, confirmed: false, writer: EpicStore.method(:write_atomic))
     return refuse('not_confirmed: apply needs the human yes (--approved); nothing was changed') unless confirmed
@@ -205,7 +223,7 @@ module EpicReplan
       unless File.file?(live) && sha(live) == recorded
         list << "stale_base: #{key} changed since the proposal; regenerate and reconfirm"
       end
-      unless File.file?(kept) && sha(kept) == meta['candidates'][key]
+      unless meta['candidates'][key].nil? || (File.file?(kept) && sha(kept) == meta['candidates'][key])
         list << "stale_candidate: #{key} candidate changed since the proposal; regenerate and reconfirm"
       end
       list
@@ -217,7 +235,7 @@ module EpicReplan
   def self.stage(epic, stem, meta, tmp)
     root = File.join(tmp, 'plans')
     FileUtils.mkdir_p(root)
-    epic.plans.each do |plan|
+    staged_plans(epic, stem).each do |plan|
       source = File.join(epic.plans_root, plan['dir'].to_s)
       next unless File.directory?(source)
 
@@ -231,18 +249,30 @@ module EpicReplan
       FileUtils.mkdir_p(File.dirname(target))
       FileUtils.cp(File.file?(kept) ? kept : target_path(epic, key), target)
       [ key, target ]
-    end.tap { |staged| bump(epic, staged) }
+    end.tap { |staged| bump(epic, staged, staged_plans(epic, stem), root) }
+  end
+
+  # Plans of the live epic plus any the candidate epic newly references, so a
+  # candidate that adds an existing plan validates against its real directory.
+  def self.staged_plans(epic, stem)
+    kept = File.join(stem, 'candidates', EPIC_KEY)
+    added = File.file?(kept) ? EpicStore.load(kept, plans_root: epic.plans_root).plans : []
+    (epic.plans + added).uniq { |plan| plan['dir'].to_s }
   end
 
   # Raises the epic_rev by one and refreshes the digest of every touched plan.
-  def self.bump(epic, staged)
+  # A plan the candidate epic newly references, with no recorded digest, gets
+  # its baseline from the staged copy so stale detection covers it too.
+  def self.bump(epic, staged, plans, root)
     match = EpicStore::FRONTMATTER.match(File.read(staged[EPIC_KEY]))
+    recorded = EpicStore.load(staged[EPIC_KEY], plans_root: root).digests
     front = match[1]
     rev = epic.epic_rev.to_i + 1
     front = front.match?(/^epic_rev:/) ? front.sub(/^epic_rev:.*$/, "epic_rev: #{rev}") : "#{front}\nepic_rev: #{rev}"
-    digests = epic.plans.each_with_object({}) do |plan, found|
+    digests = plans.each_with_object({}) do |plan, found|
       key = plan_key(plan)
-      found[plan['id'].to_s] = sha(staged[key]) if staged[key]
+      path = staged[key] || (File.join(root, key) unless recorded.key?(plan['id']))
+      found[plan['id'].to_s] = sha(path) if path && File.file?(path)
     end
     File.write(staged[EPIC_KEY], "---\n#{set_digests(front, digests)}\n---\n#{match[2]}")
   end
@@ -308,6 +338,7 @@ module EpicReplan
   #   epic_replan.rb propose [--plans-root DIR] --reason TEXT [--changed REF]...
   #                  [--candidate-epic FILE] [--candidate-plan ID=FILE]... <slug|path>
   #   epic_replan.rb apply [--plans-root DIR] --approved <slug|path> <n>
+  #   epic_replan.rb baseline [--plans-root DIR] <slug|path>
   module CLI
     USAGE = 'usage: epic_replan.rb propose --reason TEXT [--changed REF]... [--candidate-epic FILE] ' \
             '[--candidate-plan ID=FILE]... <slug|path> | apply --approved <slug|path> <n>'
@@ -330,6 +361,7 @@ module EpicReplan
                                  candidates: { 'epic' => flags[:epic_candidate], 'plans' => flags[:plans] })
       when 'apply'
         EpicReplan.apply(epic, flags[:number], confirmed: flags[:confirmed]) if flags[:number]
+      when 'baseline' then EpicReplan.baseline(epic)
       end
     end
 
@@ -340,7 +372,7 @@ module EpicReplan
 
     def self.parse(args)
       verb = args.shift
-      return [ nil, nil ] unless %w[propose apply].include?(verb)
+      return [ nil, nil ] unless %w[propose apply baseline].include?(verb)
 
       flags = { changed: [], plans: {} }
       until args.empty?
