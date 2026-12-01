@@ -6,6 +6,7 @@ require "tmpdir"
 require "fileutils"
 require "json"
 require "stringio"
+require "shellwords"
 require_relative "support/phone_console"
 require_relative "../scripts/approval_console"
 require_relative "../scripts/change_autopilot"
@@ -206,6 +207,17 @@ class ChangeAutopilotTest < Minitest::Test
     assert_includes out.string, "no autopilot is active for this repo"
     assert_includes out.string, "window expired"
     assert_includes out.string, "request --type autopilot"
+  end
+
+  def test_the_printed_renewal_command_parses_as_a_request
+    command = ChangeAutopilotCLI::EXPIRED_NOTICE[/`ruby \S+ (.+?)`/, 1]
+    args = Shellwords.split(command).drop(1)
+    err = StringIO.new
+    opts = ApprovalConsoleCli.parse_request(args, err)
+    refute_nil opts, err.string
+    assert_equal "autopilot", opts[:type]
+    assert_equal "renew autopilot", opts[:summary]
+    assert_equal "2h", opts[:expires]
   end
 
   def test_status_does_not_claim_expiry_for_an_autopilot_that_never_existed

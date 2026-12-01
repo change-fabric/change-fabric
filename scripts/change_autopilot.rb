@@ -148,7 +148,8 @@ class ChangeAutopilotCLI
   USAGE = 'usage: change_autopilot.rb status [--json] | end [--reason TEXT] | ledger [ID]'
   EXPIRED_NOTICE = 'the autopilot window expired and covers nothing now. An autopilot cannot be extended: ' \
                    'request a new one with `ruby ~/.claude/cf/bin/approval_console.rb request --type autopilot ' \
-                   '--scope <gates> --expires 2h --no-wait`, then approve it on the phone.'
+                   "--scope review,run_script --expires 2h --summary 'renew autopilot' --no-wait` (adjust --scope to the " \
+                   'gates you need), then approve it on the phone.'
 
   def self.run(argv, out: $stdout, err: $stderr, autopilot: nil, by: ENV['USER'] || 'agent', root: nil, ender: ChangeProdAutopilotRef.method(:publish_end))
     verb, *rest = argv
