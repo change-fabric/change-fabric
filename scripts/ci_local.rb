@@ -166,10 +166,16 @@ module CiLocal
   end
 
   def write_receipt(ctx, sha, state_dir)
-    pass = ctx[:results].values.none? { |r| r['status'] == 'FAIL' }
+    # A run is only evidence for the tree it started on: HEAD and the checkout
+    # must still match it, or an edit made mid-run (or while the suite waited
+    # for its lock) would be certified without having been tested.
+    unchanged = git(ctx[:root], 'rev-parse', 'HEAD') == sha && git(ctx[:root], 'status', '--porcelain') == '' &&
+                git(ctx[:root], 'rev-parse', 'HEAD^{tree}') == ctx[:tree]
+    ctx[:out].puts 'FAIL checkout changed while the run was in progress; rerun' unless unchanged
+    pass = unchanged && ctx[:results].values.none? { |r| r['status'] == 'FAIL' }
     path = File.join(state_dir, "#{sha}.json")
     body = { 'sha' => sha, 'tree' => ctx[:tree], 'base' => git(ctx[:root], 'rev-parse', BASE), 'at' => Time.now.utc.iso8601,
-             'pass' => pass, 'suite' => ctx[:suite], 'jobs' => ctx[:results] }
+             'pass' => pass, 'unchanged' => unchanged, 'suite' => ctx[:suite], 'jobs' => ctx[:results] }
     File.write(path, JSON.pretty_generate(body))
     ctx[:out].puts "ci_local #{pass ? 'PASS' : 'FAIL'} at #{sha[0, 12]} (#{path})"
     pass ? 0 : 1

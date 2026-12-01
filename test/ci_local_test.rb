@@ -40,17 +40,28 @@ class CiLocalTest < Minitest::Test
     assert CiLocal.applies?("checks", [])
   end
 
+  def fixture_repo(dir)
+    git = [ "git", "-C", dir, "-c", "user.email=t@example.com", "-c", "user.name=t" ]
+    system(*git, "init", "-q")
+    File.write(File.join(dir, "f"), "x")
+    system(*git, "add", "f")
+    system(*git, "commit", "-q", "-m", "init")
+  end
+
   def with_run(changed:, failing: [])
     Dir.mktmpdir("ci-local") do |state|
-      ran = []
-      sh = lambda do |cmd, _dir, _label, **|
-        ran << cmd
-        failing.none? { |f| cmd.include?(f) }
+      Dir.mktmpdir("ci-local-repo") do |repo|
+        fixture_repo(repo)
+        ran = []
+        sh = lambda do |cmd, _dir, _label, **|
+          ran << cmd
+          failing.none? { |f| cmd.include?(f) }
+        end
+        out = StringIO.new
+        status = CiLocal.run(root: repo, state_dir: state, out: out, sh: sh, changed: changed)
+        sha = CiLocal.git(repo, "rev-parse", "HEAD")
+        yield status, out.string, ran, JSON.parse(File.read(File.join(state, "#{sha}.json")))
       end
-      out = StringIO.new
-      status = CiLocal.run(root: ROOT, state_dir: state, out: out, sh: sh, changed: changed)
-      sha = CiLocal.git(ROOT, "rev-parse", "HEAD")
-      yield status, out.string, ran, JSON.parse(File.read(File.join(state, "#{sha}.json")))
     end
   end
 
@@ -110,5 +121,25 @@ class CiLocalTest < Minitest::Test
     end
   ensure
     saved&.each { |name, value| ENV[name] = value if value }
+  end
+
+  def test_a_checkout_edited_mid_run_gets_no_pass
+    ENV["CF_SUITE_PASS_DIR"] = Dir.mktmpdir("spc")
+    Dir.mktmpdir("ci-local-repo") do |repo|
+      fixture_repo(repo)
+      edit = lambda do |*, **|
+        File.write(File.join(repo, "f"), "edited mid-run")
+        true
+      end
+      Dir.mktmpdir("ci-local-state") do |state|
+        out = StringIO.new
+        status = CiLocal.run(root: repo, state_dir: state, out: out, sh: edit, changed: [])
+        assert_equal 1, status
+        assert_match(/checkout changed/, out.string)
+        refute JSON.parse(File.read(Dir[File.join(state, "*.json")].first))["pass"]
+      end
+    end
+  ensure
+    FileUtils.rm_rf(ENV.delete("CF_SUITE_PASS_DIR"))
   end
 end
