@@ -357,4 +357,37 @@ class ExplainerRenderTest < Minitest::Test
       assert_equal [ "How long does an entry live?", "300 seconds. The plan settles it.", QUIZ[0]["source"] ], rows[1]
     end
   end
+
+  def test_cards_csv_neutralizes_formula_cells
+    risky = [ "=1+1", "+1", "-1", "@SUM(A1)", "\tx", "\rx" ]
+    items = risky.map { |cell| { "q" => cell, "answer" => cell, "source" => "s", "explain" => "ok" } }
+    rows = CSV.parse(ExplainerRender.new(deck.merge("quiz" => items), sources).cards_csv)
+    rows.drop(1).each_with_index do |row, at|
+      assert_equal "'#{risky[at]}", row[0]
+      assert_equal "'#{risky[at]}. ok", row[1]
+    end
+    assert_equal "s", rows[1][2]
+  end
+
+  def test_cards_on_a_deck_without_a_quiz_warns_and_exits_zero
+    with_run_dir do |dir, file|
+      out = File.join(dir, "out")
+      _, err = capture_io do
+        assert_equal 0, ExplainerRender.run(file, out:, cards: true, html_only: true, io: StringIO.new)
+      end
+      assert_equal "explainer_render: --cards skipped, the deck has no quiz\n", err
+      refute File.exist?(File.join(out, "cards.csv"))
+    end
+  end
+
+  def test_quiz_script_is_its_own_block_apart_from_the_overflow_check
+    page = ExplainerRender.new(quiz_deck, sources).html
+    blocks = page.scan(%r{<script>(.*?)</script>}m).flatten
+    assert_equal 2, blocks.size
+    assert_includes blocks[0], "data-cf-ready"
+    refute_includes blocks[0], "selfcheck"
+    assert_includes blocks[1], "selfcheck"
+    refute_includes blocks[1], "data-cf-ready"
+    assert_equal 1, html.scan("<script>").size
+  end
 end

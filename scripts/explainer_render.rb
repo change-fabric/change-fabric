@@ -62,8 +62,7 @@ class ExplainerRender
       <body>
       #{slides.join("\n")}#{"\n#{selfcheck_html}" if quiz.any?}
       <script>
-      #{ready_js}#{selfcheck_js if quiz.any?}
-      </script>
+      #{ready_js}</script>#{"\n<script>\n#{selfcheck_js}</script>" if quiz.any?}
       </body>
       </html>
     HTML
@@ -80,8 +79,17 @@ class ExplainerRender
   def cards_csv
     CSV.generate do |csv|
       csv << %w[front back source]
-      quiz.each { |item| csv << [ item['q'], "#{item['answer'].to_s.chomp('.')}. #{item['explain']}", item['source'] ] }
+      quiz.each do |item|
+        csv << [ item['q'], "#{item['answer'].to_s.chomp('.')}. #{item['explain']}", item['source'] ].map { |cell| csv_safe(cell) }
+      end
     end
+  end
+
+  # OWASP CSV injection: a cell a spreadsheet would read as a formula gets a
+  # leading single quote.
+  def csv_safe(cell)
+    text = cell.to_s
+    text.match?(/\A[=+\-@\t\r]/) ? "'#{text}" : text
   end
 
   def quiz = Array(@explainer['quiz'])
@@ -311,7 +319,11 @@ class ExplainerRender
     carry_inputs(file, stage)
     renderer = new(explainer, sources, repo:)
     renderer.write_html(stage)
-    File.write(File.join(stage, CARDS), renderer.cards_csv) if cards && renderer.quiz.any?
+    if cards && renderer.quiz.any?
+      File.write(File.join(stage, CARDS), renderer.cards_csv)
+    elsif cards
+      warn 'explainer_render: --cards skipped, the deck has no quiz'
+    end
     pdf = html_only || render_pdf(stage, session, io)
     File.write(File.join(stage, MANIFEST), "#{JSON.pretty_generate(renderer.manifest(File.join(stage, 'explainer.json'), pdf: pdf == true))}\n")
     publish(stage, out)
