@@ -530,7 +530,9 @@ module ChangeDocker
         launch_args = launch_args + [ ChangeLocalTls::LAUNCH_ARG ]
       end
       uri = URI(function_url(launch_args, timeout_ms: timeout_ms))
-      response = post(uri, code, 'application/javascript', read_timeout: self.class.read_timeout_s(timeout_ms))
+      send_module = -> { post(uri, code, 'application/javascript', read_timeout: self.class.read_timeout_s(timeout_ms)) }
+      response = send_module.call
+      response = send_module.call if wrapper_navigation_timeout?(response)
       unless response.is_a?(Net::HTTPSuccess)
         failure = "browserless /function failed: #{response.code} #{response.body}"
         raise TimedOut, failure if response.code.to_s == '408'
@@ -539,6 +541,18 @@ module ChangeDocker
       end
 
       unwrap(JSON.parse(response.body))
+    end
+
+    # browserless first loads its own function-runner page with puppeteer's
+    # 30 s navigation default, outside the module's own error handling, so a
+    # loaded host fails with a 500 "Navigation timeout of 30000 ms" before the
+    # module has run a single line. Nothing ran, so run_function replays that
+    # one case once. A failure inside the module comes back as a 400, and a
+    # module's own navigation timeout is never a bare 500, so neither matches.
+    WRAPPER_NAV_TIMEOUT = /\A\s*TimeoutError: Navigation timeout of 30000 ms exceeded\s*\z/
+
+    def wrapper_navigation_timeout?(response)
+      response.code.to_s == '500' && response.body.to_s.match?(WRAPPER_NAV_TIMEOUT)
     end
 
     # browserless runs the whole module as one puppeteer protocol call, which

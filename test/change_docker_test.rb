@@ -116,6 +116,32 @@ class ChangeDockerTest < Minitest::Test
     end
   end
 
+  def wrapper_timeout = http_response(Net::HTTPInternalServerError, "500", "TimeoutError: Navigation timeout of 30000 ms exceeded")
+
+  # browserless's own runner page timing out never ran the module, so it is
+  # replayed once; a second failure surfaces rather than looping.
+  def test_run_function_retries_the_runner_page_navigation_timeout_once
+    session, calls = scripted_session(wrapper_timeout, ok_response)
+    assert_equal [ "frame" ], session.run_function("code")
+    assert_equal 2, calls.size
+  end
+
+  def test_run_function_surfaces_a_repeated_runner_page_timeout
+    session, calls = scripted_session(wrapper_timeout, wrapper_timeout, ok_response)
+    error = assert_raises(RuntimeError) { session.run_function("code") }
+    assert_match(/Navigation timeout of 30000/, error.message)
+    assert_equal 2, calls.size
+  end
+
+  def test_run_function_does_not_retry_a_module_failure_that_mentions_a_timeout
+    [ [ Net::HTTPBadRequest, "400", "Navigation timeout of 30000 ms exceeded" ],
+      [ Net::HTTPInternalServerError, "500", "Error: Navigation timeout of 30000 ms exceeded in module" ] ].each do |klass, code, text|
+      session, calls = scripted_session(http_response(klass, code, text), ok_response)
+      assert_raises(RuntimeError) { session.run_function("code") }
+      assert_equal 1, calls.size
+    end
+  end
+
   def test_run_function_unwraps_a_success
     session, = scripted_session(ok_response)
     assert_equal [ "frame" ], session.run_function("code")
