@@ -25,11 +25,11 @@ module ScheduledLane
       lines.concat(list('Notes', report.notes))
       lines.concat(case_table(report.cases))
       lines.concat(row_table(report.rows))
-      "#{lines.join("\n")}\n"
+      "#{lines.join("\n").gsub(/\n{3,}/, "\n\n").rstrip}\n"
     end
 
     def headline(report)
-      verdict = report.pass? ? 'pass' : "FAIL (#{report.failure_class})"
+      verdict = report.pass? ? 'pass' : [ 'FAIL', ("(#{report.failure_class})" unless report.failure_class.to_s.empty?) ].compact.join(' ')
       "Lane `#{report.lane_id}`: #{verdict}\n"
     end
 
@@ -40,9 +40,10 @@ module ScheduledLane
     end
 
     def list(title, items)
-      return [] if items.nil? || items.empty?
+      entries = Array(items).map { |item| item.to_s.strip.gsub(/\s*\n\s*/, ' ') }.reject(&:empty?)
+      return [] if entries.empty?
 
-      [ "#{title}:" ] + items.map { |item| "- #{item}" } + [ '' ]
+      [ "#{title}:" ] + entries.map { |item| "- #{item}" } + [ '' ]
     end
 
     def case_table(cases)

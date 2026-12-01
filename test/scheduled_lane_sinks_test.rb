@@ -71,8 +71,8 @@ class ScheduledLaneSinksTest < Minitest::Test
     def subcommands = @calls.map { |call| call[:args].first(2).join(" ") }
   end
 
-  def report(status: "fail", failure_class: "app", release_tag: nil, label: nil, cases: [], rows: [])
-    ScheduledLane::Report.new(lane_id: "app-smoke", status: status, failure_class: failure_class, label: label, notes: [ "a note" ],
+  def report(status: "fail", failure_class: "app", release_tag: nil, label: nil, cases: [], rows: [], notes: [ "a note" ])
+    ScheduledLane::Report.new(lane_id: "app-smoke", status: status, failure_class: failure_class, label: label, notes: notes,
                               ref: "main", env: "staging", release_tag: release_tag, run_id: "99-1", deployed_sha: "abc1234",
                               rows: rows, cases: cases, run_url: "https://example.test/run/99")
   end
@@ -93,6 +93,35 @@ class ScheduledLaneSinksTest < Minitest::Test
     assert_includes issue["labels"], LABEL
     assert_includes issue["labels"], "scheduled-lane"
     assert_empty gh.comments, "the creating call does not also comment"
+  end
+
+  def test_the_created_issue_carries_a_title_and_a_well_formed_body
+    gh = FakeGh.new
+    issue_sink(gh).report(report(notes: [ "first\nsecond", "", "third" ]))
+    create = gh.calls.find { |call| call[:args].first(2) == %w[issue create] }
+    assert_equal "Scheduled lane app-smoke failing", create[:args][create[:args].index("--title") + 1]
+    assert_equal "-", create[:args][create[:args].index("--body-file") + 1]
+    body = create[:stdin]
+    assert_equal MARKER, body.lines.first.chomp
+    assert_includes body, "Lane `app-smoke`: FAIL (app)"
+    assert_includes body, "- first second\n- third\n"
+    refute_match(/\n{3,}/, body)
+    assert body.end_with?("\n")
+  end
+
+  def test_a_failure_with_no_class_or_notes_still_files_a_readable_issue
+    gh = FakeGh.new
+    issue_sink(gh).report(report(failure_class: nil, notes: nil))
+    body = gh.issues.first["body"]
+    assert_includes body, "Lane `app-smoke`: FAIL\n"
+    refute_includes body, "FAIL ()"
+    refute_includes body, "Notes:"
+  end
+
+  def test_notes_given_as_one_string_do_not_crash_the_sink
+    gh = FakeGh.new
+    issue_sink(gh).report(report(notes: "just one note"))
+    assert_includes gh.issues.first["body"], "- just one note"
   end
 
   def test_a_second_failure_comments_instead_of_opening_another

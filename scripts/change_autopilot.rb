@@ -146,6 +146,9 @@ end
 # verb that opens or extends an autopilot: that is a new phone request.
 class ChangeAutopilotCLI
   USAGE = 'usage: change_autopilot.rb status [--json] | end [--reason TEXT] | ledger [ID]'
+  EXPIRED_NOTICE = 'the autopilot window expired and covers nothing now. An autopilot cannot be extended: ' \
+                   'request a new one with `ruby ~/.claude/cf/bin/approval_console.rb request --type autopilot ' \
+                   '--scope <gates> --expires 2h --no-wait`, then approve it on the phone.'
 
   def self.run(argv, out: $stdout, err: $stderr, autopilot: nil, by: ENV['USER'] || 'agent', root: nil, ender: ChangeProdAutopilotRef.method(:publish_end))
     verb, *rest = argv
@@ -176,6 +179,7 @@ class ChangeAutopilotCLI
       out.puts JSON.generate('autopilot' => rows, 'rejected' => autopilot.rejected, 'ended_runner_not_told' => waiting)
     else
       out.puts 'no autopilot is active for this repo' if rows.empty?
+      out.puts EXPIRED_NOTICE if rows.empty? && autopilot.rejected.value?('expired')
       rows.each { |row| out.puts "autopilot #{row['id'][0, 12]}: #{row['gates'].join(', ')} until #{row['ends_at']}" }
       waiting.each { |id| out.puts "autopilot #{id[0, 12]}: ended locally, runner not yet told (run `end` to retry)" }
     end

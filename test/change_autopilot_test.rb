@@ -199,6 +199,21 @@ class ChangeAutopilotTest < Minitest::Test
     assert_equal (T0 + 7200).utc.iso8601, row["ends_at"]
   end
 
+  def test_status_says_plainly_that_an_expired_window_ended_and_how_to_request_a_new_one
+    record
+    out = StringIO.new
+    ChangeAutopilotCLI.run(%w[status], out: out, autopilot: autopilot(at: T0 + 7200))
+    assert_includes out.string, "no autopilot is active for this repo"
+    assert_includes out.string, "window expired"
+    assert_includes out.string, "request --type autopilot"
+  end
+
+  def test_status_does_not_claim_expiry_for_an_autopilot_that_never_existed
+    out = StringIO.new
+    ChangeAutopilotCLI.run(%w[status], out: out, autopilot: autopilot)
+    refute_includes out.string, "expired"
+  end
+
   def test_waive_writes_a_ledger_row_and_returns_the_id
     id = record
     assert_equal id, autopilot.waive!("review", guard: "review_gate", detail: "2 files", command: "git push", session: "s1")

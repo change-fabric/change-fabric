@@ -46,6 +46,12 @@ class ProdApprovalGuard
 
     input = @event['tool_input']
     command = input.is_a?(Hash) ? input['command'].to_s : ''
+    command, executed = split_heredocs(command)
+    @command = command
+    executed.each do |body|
+      nested = self.class.new(@event.merge('tool_input' => { 'command' => body })).denial
+      return nested if nested
+    end
     list = words(command)
     stream = stream_denial(list)
     return stream if stream
@@ -56,10 +62,41 @@ class ProdApprovalGuard
 
     inspect_words(list, command)
   rescue ArgumentError
-    'an unparseable shell command naming a prod approval path'
+    relevant?(@command.to_s) ? 'an unparseable shell command naming a prod approval path' : nil
   end
 
   private
+
+  HEREDOC = /<<(?!<)-?\s*(['"]?)([A-Za-z_]\w*)\1/
+  SHELL_RUNNER = %r{(?:\A|[\s/;&|(`"'])(?:bash|sh|zsh|dash|ksh|ruby|python3?|node|perl|source|eval)\b}
+
+  # Heredoc bodies are data for most commands (cat, git commit -m "$(cat ...)"),
+  # so their text is not parsed as shell: an apostrophe in prose raised
+  # Shellwords, and a quoted mention of a prod path looked like a command. A
+  # body fed to a shell or interpreter does run, so it is returned to be judged
+  # as its own command. An unterminated heredoc keeps its text in the command,
+  # failing closed instead of hiding the rest of it.
+  # Returns [command without bodies, bodies that run].
+  def split_heredocs(command)
+    kept = []
+    executed = []
+    open = []
+    command.each_line do |line|
+      if (current = open.first)
+        next current[:lines] << line unless line.strip == current[:word]
+
+        open.shift
+        executed << current[:lines].join if current[:runs]
+        next
+      end
+      kept << line
+      line.scan(HEREDOC) { open << { word: Regexp.last_match(2), lines: [], runs: line.match?(SHELL_RUNNER) } }
+    end
+    open.each { |unterminated| kept.concat(unterminated[:lines]) }
+    [ kept.join, executed ]
+  end
+
+  def relevant?(command) = MARKERS.any? { |marker| command.include?(marker) } || command.include?('manual/queue')
 
   # Shell words, plus the words inside any quoted argument (`bash -c '...'`).
   def words(command)
@@ -107,9 +144,54 @@ class ProdApprovalGuard
 
     return piped_denial if piped_or_redirected?(command)
 
-    segment = command.gsub(/\d*[<>]&\d*-?|&>>?/, ' ').split(SEGMENT_BREAKS).map { |part| part.tr(%q('"), ' ').split }.find { |words| runs_queued?(words) }
-    segment && 'a shell command running a queued script directly: queued scripts run only through ' \
-               "`ruby #{RUNNER_CLI} <script>` after a phone run-script approval"
+    'a shell command running a queued script directly: queued scripts run only through ' \
+      "`ruby #{RUNNER_CLI} <script>` after a phone run-script approval" if queued_run?(command.gsub(/\d*[<>]&\d*-?|&>>?/, ' '))
+  end
+
+  DATA_OPTIONS = %w[--title --summary --account --pr-url --reason -m --message].freeze
+
+  # Whether any simple command in the text runs a queued script. Commands split
+  # on shell operators outside quotes, so a title such as 'Roll back (hotfix)'
+  # no longer starts a phantom command. A quoted word that holds shell syntax
+  # (`bash -c '...'`, `$(...)`) is judged as a command of its own, except the
+  # value of a data option such as --title.
+  def queued_run?(text, depth = 0)
+    return false if depth > 4
+
+    command_segments(text).any? do |segment|
+      words = begin
+        Shellwords.split(segment)
+      rescue ArgumentError
+        segment.tr(%q('"), ' ').split
+      end
+      runs_queued?(words) || words.each_with_index.any? do |word, i|
+        word.match?(/[\s;&|`()]/) && !(i.positive? && DATA_OPTIONS.include?(words[i - 1])) && queued_run?(word, depth + 1)
+      end
+    end
+  end
+
+  # The text split at operators (&& || ; & | newline, backtick, parens) that are
+  # outside quotes.
+  def command_segments(text)
+    segments = [ +'' ]
+    quote = nil
+    escaped = false
+    text.each_char do |char|
+      if escaped
+        escaped = false
+      elsif char == '\\' && quote != "'"
+        escaped = true
+      elsif quote
+        quote = nil if char == quote
+      elsif char.match?(/['"]/)
+        quote = char
+      elsif char.match?(/[;&|\n`()]/)
+        segments << +''
+        next
+      end
+      segments.last << char
+    end
+    segments
   end
 
   PIPED_DENIAL = 'a queued script fed to a shell through a pipe or redirection: queued scripts run only through ' \
