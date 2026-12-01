@@ -102,6 +102,31 @@ class ReviewGateTest < Minitest::Test
     FileUtils.remove_entry(base) if base
   end
 
+  # The ack must clear only what the prompt showed: the pushed root's rows.
+  def test_the_ack_is_scoped_to_the_pushed_root
+    base, _main, busy, quiet = two_worktrees
+    ReviewQueue.new("s1:agent").add("ruby", File.join(busy, "a.rb"), "h1")
+    ReviewQueue.new("s1:agent").add("ruby", File.join(quiet, "q.rb"), "h2")
+    reason = gate("git push", cwd: busy).dig("hookSpecificOutput", "permissionDecisionReason")
+    assert_includes reason, Shellwords.escape("--own-tree=#{busy}")
+    system("ruby", File.expand_path("../scripts/review_ack.rb", __dir__), "s1_agent", "--own-tree=#{busy}", out: File::NULL, err: File::NULL)
+    assert_nil gate("git push", cwd: busy)
+    assert_equal "deny", decision(gate("git push", cwd: quiet))
+  ensure
+    FileUtils.remove_entry(base) if base
+  end
+
+  def test_git_dash_c_names_the_pushed_checkout
+    base, main, busy, = two_worktrees
+    ReviewQueue.new("s1").add("ruby", File.join(busy, "a.rb"), "h1")
+    assert_equal "deny", decision(gate("git -C #{busy} push", cwd: main))
+    assert_equal "deny", decision(gate("cd #{main} && git -C #{busy} push origin busy", cwd: main))
+    assert_nil gate("git -C #{main} push", cwd: main)
+    assert_nil gate("git -C /no/such/dir push", cwd: main)
+  ensure
+    FileUtils.remove_entry(base) if base
+  end
+
   def test_main_checkout_rows_still_deny_a_push_from_main
     base, main, = two_worktrees
     ReviewQueue.new("s1").add("ruby", File.join(main, "m.rb"), "h1")

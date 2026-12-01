@@ -81,8 +81,15 @@ class ReviewGate
   def push_root
     return @push_root if defined?(@push_root)
 
-    dir = push_directory
+    dir = git_chdir(push_directory)
     @push_root = dir.empty? ? nil : ReviewScope.repo_root(dir)
+  end
+
+  # `git -C X push` runs in X, applied on top of the shell directory. An unusable
+  # target keeps the directory it had, like a `cd`.
+  def git_chdir(dir)
+    target = GuardedCommand.push_chdirs(command, dir.empty? ? Dir.pwd : dir).find(&:itself)
+    target && File.directory?(target) ? target : dir
   end
 
   CD_OPTIONS = %w[-L -P -e -@].freeze
@@ -166,7 +173,7 @@ class ReviewGate
     return { systemMessage: ReviewPrompt.cap_notice(pending.size) } if queue.capped?(pending)
 
     queue.bump_round(pending)
-    deny(SkillCompiler.new(host: 'claude').rewrite_reviewer(ReviewPrompt.stage2(pending, registry, keys), role: 'worker'))
+    deny(SkillCompiler.new(host: 'claude').rewrite_reviewer(ReviewPrompt.stage2(pending, registry, keys, own_tree: push_root), role: 'worker'))
   end
 
   def deny(reason)
