@@ -2,6 +2,7 @@
 
 require 'cgi'
 require 'fileutils'
+require 'securerandom'
 require 'tmpdir'
 
 module SecretIntake
@@ -25,9 +26,7 @@ module SecretIntake
 
     def write(url)
       dir = scratchpad_dir || (@private_dir = Dir.mktmpdir('secret-intake-'))
-      @path = File.join(dir, "secret-intake-#{@name}.html")
-      create(url)
-      @path
+      @path = create(dir, url)
     end
 
     def delete
@@ -43,17 +42,19 @@ module SecretIntake
       dir if !dir.empty? && File.directory?(dir)
     end
 
-    # O_EXCL with mode 0600 at creation: no world-readable window. A stale file
-    # from a killed run is unlinked once and recreated.
-    def create(url)
+    # Each invocation gets its own file (name plus a random suffix), created
+    # O_EXCL with mode 0600: no world-readable window, and concurrent intakes
+    # never share or delete each other's file. A name collision picks a new
+    # suffix; no other file is ever touched.
+    def create(dir, url)
       attempts = 0
       begin
-        File.open(@path, File::WRONLY | File::CREAT | File::EXCL, 0o600) { |f| f.write(self.class.html(url)) }
+        path = File.join(dir, "secret-intake-#{@name}-#{SecureRandom.hex(4)}.html")
+        File.open(path, File::WRONLY | File::CREAT | File::EXCL, 0o600) { |f| f.write(self.class.html(url)) }
+        path
       rescue Errno::EEXIST
-        raise if (attempts += 1) > 1
-
-        File.unlink(@path)
-        retry
+        retry if (attempts += 1) < 5
+        raise
       end
     end
   end

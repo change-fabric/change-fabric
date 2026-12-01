@@ -24,7 +24,7 @@ caps at 12h, and is also capped by the AWS session's own expiry. `--profile`
 and `--region` default to `personal` and `us-east-1`.
 
 The CLI makes a private bucket, uploads a one-field page, writes a 0600
-`secret-intake-<name>.html` redirect file (session scratchpad, else a private
+`secret-intake-<name>-<hex>.html` redirect file (session scratchpad, else a private
 tmpdir) and prints its path, waits for the upload, validates it, stages it in
 the cf secret store, and deletes the bucket and the file on every exit path.
 The presigned URL is ~2.3 KB and chat link detection truncates it, so it is

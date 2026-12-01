@@ -18,7 +18,8 @@ class SecretIntakeRedirectTest < Minitest::Test
     end
   end
 
-  def pad(home) = File.join(home, "pad", "secret-intake-OPENAI_API_KEY.html")
+  def pad(home) = Dir.glob(File.join(home, "pad", "secret-intake-OPENAI_API_KEY-*.html")).first
+  def pad_files(home) = Dir.children(File.join(home, "pad"))
 
   def printed_path = @out.string[%r{^/\S+secret-intake-\S+\.html$}]
 
@@ -33,7 +34,7 @@ class SecretIntakeRedirectTest < Minitest::Test
       assert_includes html, '<meta name="referrer" content="no-referrer">'
       assert_match(%r{http-equiv="refresh" content="0; url=https://[^"]+X-Amz-Signature=}, html)
       assert_match(%r{<a href="https://[^"]+">}, html)
-      assert_equal File.realpath(File.dirname(pad(home))), File.realpath(File.dirname(printed_path))
+      assert_equal File.realpath(File.join(home, "pad")), File.realpath(File.dirname(printed_path))
       refute_includes @out.string, "https://"
     end
   end
@@ -43,7 +44,7 @@ class SecretIntakeRedirectTest < Minitest::Test
       aws = FakeAws.new(responses: { "head-object" => ok })
       assert_equal 0, cli_for(aws, home: home).run(ARGV_INTAKE + %w[--print-url])
       assert_equal 1, @out.string.scan("https://").size
-      assert_empty Dir.children(File.join(home, "pad"))
+      assert_empty pad_files(home)
     end
   end
 
@@ -61,7 +62,7 @@ class SecretIntakeRedirectTest < Minitest::Test
   def test_deleted_on_success
     with_temp_home do |home|
       assert_equal 0, cli_for(FakeAws.new(responses: { "head-object" => ok }), home: home).run(ARGV_INTAKE)
-      refute File.exist?(pad(home))
+      assert_empty pad_files(home)
     end
   end
 
@@ -70,7 +71,7 @@ class SecretIntakeRedirectTest < Minitest::Test
       aws = FakeAws.new(responses: { "head-object" => ok })
       code = cli_for(aws, home: home, validator: FakeValidator.new(ok: false)).run(ARGV_INTAKE + %w[--validate openai])
       assert_equal 3, code
-      refute File.exist?(pad(home))
+      assert_empty pad_files(home)
     end
   end
 
@@ -78,22 +79,22 @@ class SecretIntakeRedirectTest < Minitest::Test
     with_temp_home do |home|
       aws = FakeAws.new(responses: { "head-object" => fail_with("ExpiredToken") })
       assert_equal 5, cli_for(aws, home: home).run(ARGV_INTAKE)
-      refute File.exist?(pad(home))
+      assert_empty pad_files(home)
     end
   end
 
   def test_deleted_on_interrupt
     with_temp_home do |home|
-      path = pad(home)
       existed = nil
+      files = -> { pad_files(home) }
       poller = Object.new
       poller.define_singleton_method(:wait) do |_deadline|
-        existed = File.exist?(path)
+        existed = !files.call.empty?
         raise Interrupt
       end
       assert_equal 130, cli_for(FakeAws.new, home: home, poller: poller).run(ARGV_INTAKE)
       assert existed, "the file existed while waiting"
-      refute File.exist?(path)
+      assert_empty pad_files(home)
     end
   end
 
@@ -103,7 +104,7 @@ class SecretIntakeRedirectTest < Minitest::Test
       poller = SecretIntake::Poller.new(clock: -> { ticks.size > 1 ? ticks.shift : ticks.first }, sleeper: ->(_) { })
       aws = FakeAws.new(responses: { "head-object" => not_found })
       assert_equal 4, cli_for(aws, home: home, poller: poller).run(ARGV_INTAKE)
-      refute File.exist?(pad(home))
+      assert_empty pad_files(home)
     end
   end
 
@@ -111,16 +112,35 @@ class SecretIntakeRedirectTest < Minitest::Test
     with_temp_home do |home|
       aws = FakeAws.new(responses: { "head-object" => ok, "delete-bucket" => fail_with("ExpiredToken") })
       assert_equal 5, cli_for(aws, home: home).run(ARGV_INTAKE)
-      refute File.exist?(pad(home))
+      assert_empty pad_files(home)
     end
   end
 
-  def test_stale_file_is_replaced
+  # Two live intakes with the same name and scratchpad each get their own
+  # file, and one finishing removes only its own.
+  def test_concurrent_instances_keep_separate_files
     with_temp_home do |home|
+      dir = File.join(home, "pad").tap { |d| FileUtils.mkdir_p(d) }
+      first = SecretIntake::RedirectFile.new(name: "OPENAI_API_KEY", env: { "CLAUDE_SCRATCHPAD" => dir })
+      second = SecretIntake::RedirectFile.new(name: "OPENAI_API_KEY", env: { "CLAUDE_SCRATCHPAD" => dir })
+      one = first.write("https://example.test/a")
+      two = second.write("https://example.test/b")
+      refute_equal one, two
+      first.delete
+      refute File.exist?(one)
+      assert_includes File.read(two), "https://example.test/b"
+      second.delete
+      assert_empty pad_files(home)
+    end
+  end
+
+  def test_delete_never_touches_a_file_it_did_not_create
+    with_temp_home do |home|
+      other = File.join(home, "pad", "secret-intake-OPENAI_API_KEY-other.html")
       cli = cli_for(FakeAws.new(responses: { "head-object" => ok }), home: home)
-      File.write(pad(home), "stale")
+      File.write(other, "someone else")
       assert_equal 0, cli.run(ARGV_INTAKE)
-      refute File.exist?(pad(home))
+      assert File.exist?(other)
     end
   end
 end
