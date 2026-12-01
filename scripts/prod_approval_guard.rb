@@ -67,7 +67,6 @@ class ProdApprovalGuard
 
   private
 
-  HEREDOC = /<<(?!<)-?\s*(['"]?)([A-Za-z_]\w*)\1/
   SHELL_RUNNER = %r{(?:\A|[\s/;&|(`"'])(?:bash|sh|zsh|dash|ksh|ruby|python3?|node|perl|source|eval)\b}
 
   # Heredoc bodies are data for most commands (cat, git commit -m "$(cat ...)"),
@@ -81,6 +80,7 @@ class ProdApprovalGuard
     kept = []
     executed = []
     open = []
+    quote = nil
     command.each_line do |line|
       if (current = open.first)
         next current[:lines] << line unless line.strip == current[:word]
@@ -90,10 +90,48 @@ class ProdApprovalGuard
         next
       end
       kept << line
-      line.scan(HEREDOC) { open << { word: Regexp.last_match(2), lines: [], runs: line.match?(SHELL_RUNNER) } }
+      found, quote = heredoc_openers(line, quote)
+      # An unquoted delimiter lets the shell run $(...) and backticks in the body.
+      found.each { |word, quoted| open << { word: word, lines: [], runs: !quoted || line.match?(SHELL_RUNNER) } }
     end
     open.each { |unterminated| kept.concat(unterminated[:lines]) }
     [ kept.join, executed ]
+  end
+
+  # [[delimiter, quoted?], quote state] for each heredoc operator on the line that sits outside
+  # shell quotes (inside double quotes only within a $(...)). Leaves the quote
+  # state at the end of the line so a quote can span lines.
+  def heredoc_openers(line, quote)
+    found = []
+    depth = 0
+    i = 0
+    while i < line.size
+      char = line[i]
+      if quote == "'"
+        quote = nil if char == "'"
+      elsif char == '\\'
+        i += 1
+      elsif quote == '"' && depth.zero?
+        if char == '$' && line[i + 1] == '('
+          depth += 1
+          i += 1
+        else
+          quote = nil if char == '"'
+        end
+      elsif char == '$' && line[i + 1] == '('
+        depth += 1
+        i += 1
+      elsif char == ')' && depth.positive?
+        depth -= 1
+      elsif char.match?(/['"]/)
+        quote = char
+      elsif (match = line[i..].match(/\A<<(?!<)-?\s*(['"]?)([A-Za-z_]\w*)\1/))
+        found << [ match[2], !match[1].empty? ]
+        i += match[0].size - 1
+      end
+      i += 1
+    end
+    [ found, quote ]
   end
 
   def relevant?(command) = MARKERS.any? { |marker| command.include?(marker) } || command.include?('manual/queue')
@@ -153,8 +191,8 @@ class ProdApprovalGuard
   # Whether any simple command in the text runs a queued script. Commands split
   # on shell operators outside quotes, so a title such as 'Roll back (hotfix)'
   # no longer starts a phantom command. A quoted word that holds shell syntax
-  # (`bash -c '...'`, `$(...)`) is judged as a command of its own, except the
-  # value of a data option such as --title.
+  # (`bash -c '...'`, `$(...)`) is judged as a command of its own. The value of
+  # a data option such as --title is inert unless it holds a substitution.
   def queued_run?(text, depth = 0)
     return false if depth > 4
 
@@ -165,9 +203,13 @@ class ProdApprovalGuard
         segment.tr(%q('"), ' ').split
       end
       runs_queued?(words) || words.each_with_index.any? do |word, i|
-        word.match?(/[\s;&|`()]/) && !(i.positive? && DATA_OPTIONS.include?(words[i - 1])) && queued_run?(word, depth + 1)
+        word.match?(/[\s;&|`()]/) && inspect_word?(word, words[i - 1], i) && queued_run?(word, depth + 1)
       end
     end
+  end
+
+  def inspect_word?(word, previous, index)
+    !(index.positive? && DATA_OPTIONS.include?(previous)) || word.match?(/\$\(|`/)
   end
 
   # The text split at operators (&& || ; & | newline, backtick, parens) that are

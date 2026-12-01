@@ -191,6 +191,18 @@ class ProdApprovalGuardTest < Minitest::Test
     assert_allowed "cat <<'EOF' > /tmp/x\nrun bash #{queued} later, it's fine\nEOF"
   end
 
+  def test_substitutions_and_quoted_operators_cannot_hide_a_queued_script
+    queued = "~/.claude/cf/manual/queue/0016-redeploy.sh"
+    request = "ruby scripts/approval_console.rb request --type run-script"
+    assert_denied "cat <<EOF\n$(bash #{queued})\nEOF"
+    assert_denied "cat <<EOF\n`bash #{queued}`\nEOF"
+    assert_denied "printf '%s\\n' '<<EOF'\nbash #{queued}\nEOF"
+    assert_denied "echo \"<<EOF\"\nbash #{queued}\nEOF"
+    assert_denied "#{request} --title \"$(bash #{queued})\" --script #{queued}"
+    assert_denied "#{request} --title \"`bash #{queued}`\" --script #{queued}"
+    assert_allowed "git commit -m \"$(cat <<'EOF'\nit's fine\nEOF\n)\""
+  end
+
   def test_run_script_request_allows_title_and_script_in_either_order
     queued = "~/.claude/cf/manual/queue/0016-redeploy.sh"
     request = "ruby scripts/approval_console.rb request --type run-script"
