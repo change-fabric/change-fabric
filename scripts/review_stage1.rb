@@ -401,14 +401,16 @@ module ReviewStage1
     # full rake suite queues. The block gets the seconds spent waiting for the
     # lock (the run timeout starts after it). A wait that runs out is its own
     # blocking row that says the tests never ran, not a failed suite.
-    def locked(entry)
+    def locked(entry, &block)
       return yield(0) unless @lock && suite_command?(entry[:run])
 
+      with_suite_lock(entry, &block)
+    end
+
+    def with_suite_lock(entry)
       queued = Process.clock_gettime(Process::CLOCK_MONOTONIC)
       @lock.with_lock(root: @repo.root) { yield((Process.clock_gettime(Process::CLOCK_MONOTONIC) - queued).round) }
-    rescue StandardError => e
-      raise unless @lock && e.is_a?(@lock::WaitExceeded)
-
+    rescue @lock::WaitExceeded => e
       result("tests:#{entry[:name]}", 'timed_out', "tests did not run: gave up waiting for the suite lock (#{e.message}). " \
                                                     'Push again once the queue clears.', command: entry[:run])
     end

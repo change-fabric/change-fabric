@@ -23,6 +23,7 @@ class SuiteLockTest < Minitest::Test
   end
 
   def teardown
+    (@repos || []).each { |r| FileUtils.rm_rf(r) }
     @holders.each do |io|
       Process.kill("TERM", io.pid)
       io.close
@@ -148,8 +149,6 @@ class SuiteLockTest < Minitest::Test
     def success? = exit_code.zero?
   end
 
-  def teardown_repos = (@repos || []).each { |r| FileUtils.rm_rf(r) }
-
   def test_the_rake_suite_runs_while_holding_the_lock_and_records_a_pass
     root = rake_repo
     lock = fake_lock
@@ -159,8 +158,6 @@ class SuiteLockTest < Minitest::Test
     assert_equal "passed", row.status
     assert_includes ran, [ ReviewStage1::TestCommands::RAKE, 1 ]
     assert cache.recorded
-  ensure
-    teardown_repos
   end
 
   # Giving up on the lock is not a failing suite: the row says the tests never ran.
@@ -175,8 +172,6 @@ class SuiteLockTest < Minitest::Test
     assert_includes row.detail, "suite lock"
     assert_includes report.to_text, "Push again once the queue clears"
     refute ran, "the suite must not start without the lock"
-  ensure
-    teardown_repos
   end
 
   # A suite ahead in the queue passed this same tree while we waited.
@@ -188,8 +183,6 @@ class SuiteLockTest < Minitest::Test
     row = tests_row(root, runner: ->(cmd, *) { flunk("suite ran: #{cmd}") if cmd.include?("rake"); Done.new(0, "", false) }, cache: cache, lock: lock)
     flipper.join
     assert_equal "passed", row.status
-  ensure
-    teardown_repos
   end
 
   def test_a_failure_after_queueing_notes_the_wait
@@ -198,8 +191,6 @@ class SuiteLockTest < Minitest::Test
     row = tests_row(root, runner: ->(cmd, *) { cmd.include?("rake") ? Done.new(1, "t.rb:1: boom", false) : Done.new(0, "", false) }, cache: FlipCache.new, lock: lock)
     assert_equal "failed", row.status
     assert_match(/queued \d+s for the suite lock/, row.detail)
-  ensure
-    teardown_repos
   end
 
   def waiter(tag, log)
