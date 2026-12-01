@@ -177,7 +177,9 @@ module CiLocal
 
   # A receipt is for HEAD, so a dirty tree or one behind origin/main proves nothing.
   def preflight(root)
-    git(root, 'fetch', '-q', 'origin', 'main')
+    filters = SuitePassCache::FILTER_VARS.reject { |name| ENV.fetch(name, '').empty? }
+    return "unset #{filters.join(', ')}: an inherited suite filter would narrow the run" unless filters.empty?
+    return "git fetch origin main failed; refusing to trust a stale #{BASE}" if git(root, 'fetch', '-q', 'origin', 'main').nil?
     return 'worktree has uncommitted or untracked files; commit or clean first' unless git(root, 'status', '--porcelain').to_s.empty?
     return "HEAD is not rebased on #{BASE}" unless system('git', '-C', root, 'merge-base', '--is-ancestor', BASE, 'HEAD')
 

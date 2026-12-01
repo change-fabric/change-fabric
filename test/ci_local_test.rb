@@ -93,4 +93,22 @@ class CiLocalTest < Minitest::Test
   ensure
     FileUtils.rm_rf(ENV.delete("CF_SUITE_PASS_DIR"))
   end
+
+  def test_preflight_refuses_inherited_suite_filters
+    ENV["TEST_SHARD"] = "1/4"
+    assert_match(/unset TEST_SHARD/, CiLocal.preflight(ROOT))
+  ensure
+    ENV.delete("TEST_SHARD")
+  end
+
+  def test_preflight_fails_when_the_fetch_fails
+    saved = SuitePassCache::FILTER_VARS.to_h { |name| [ name, ENV.delete(name) ] } # CI shards export TEST_SHARD
+    Dir.mktmpdir("ci-local-repo") do |dir|
+      system("git", "-C", dir, "init", "-q", out: File::NULL)
+      system("git", "-C", dir, "remote", "add", "origin", File.join(dir, "missing.git"))
+      assert_match(/git fetch origin main failed/, CiLocal.preflight(dir))
+    end
+  ensure
+    saved&.each { |name, value| ENV[name] = value if value }
+  end
 end
