@@ -24,7 +24,7 @@ class SecretIntakeRedactionTest < Minitest::Test
     project = File.join(home, "project").tap { |dir| FileUtils.mkdir_p(dir) }
     clock = -> { Time.utc(2030, 1, 1, 12) }
     cli = SecretIntake::CLI.new(stdout: out, stderr: err, cwd: project, aws_factory: ->(_p, _r) { aws },
-                                renderer: renderer, validator: validator, clock: clock, traps: false,
+                                renderer: renderer, validator: validator, clock: clock, traps: false, env: {},
                                 poller: SecretIntake::Poller.new(clock: clock, sleeper: ->(_) { }))
     code = cli.run(%w[intake --name API_TOKEN --validate openai])
     [ code, out.string, err.string, renderer.put_url ]
@@ -44,7 +44,7 @@ class SecretIntakeRedactionTest < Minitest::Test
         refute_includes stream, put_url
         refute_includes stream, put_url[/X-Amz-Signature=(\h+)/, 1]
       end
-      assert_equal 1, out.scan("https://").size, "the page link is printed exactly once"
+      assert_empty out.scan("https://"), "the URL is not printed; the redirect file path is"
       staged = files_holding(home, SENTINEL)
       assert_equal 1, staged.size
       assert_match %r{/staged/API_TOKEN\z}, staged.first

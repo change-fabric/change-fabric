@@ -15,6 +15,7 @@ require_relative 'secret_intake/page_renderer'
 require_relative 'secret_intake/poller'
 require_relative 'secret_intake/presigner'
 require_relative 'secret_intake/redactor'
+require_relative 'secret_intake/redirect_file'
 require_relative 'secret_intake/secret_file'
 require_relative 'secret_intake/staging_store'
 require_relative 'secret_intake/validator'
@@ -23,7 +24,7 @@ module SecretIntake
   # Stages a secret by upload page and reports on what is staged. Prints status
   # lines only: the page link once, then names, never a value.
   #
-  #   intake --name NAME [--profile P] [--region R] [--validate PROVIDER|none] [--ttl 1h]
+  #   intake --name NAME [--profile P] [--region R] [--validate PROVIDER|none] [--ttl 1h] [--print-url]
   #   status
   #   push NAME --to env:<path>|ssm:<param>|cf-key:<provider> [--profile P] [--region R]
   #        [--confirm-account ID] [--overwrite] [--dir PATH]
@@ -41,7 +42,7 @@ module SecretIntake
   # user to confirm that account first.
   class CLI
     USAGE = 'usage: secret_intake.rb intake --name NAME [--profile P] [--region R] ' \
-            '[--validate PROVIDER|none] [--ttl 1h] | status | ' \
+            '[--validate PROVIDER|none] [--ttl 1h] [--print-url] | status | ' \
             'push NAME --to env:PATH|ssm:PARAM|cf-key:PROVIDER [--profile P] [--region R] ' \
             '[--confirm-account ID] [--overwrite] [--dir PATH] | remove NAME'
     EXIT_USAGE = 1
@@ -59,7 +60,7 @@ module SecretIntake
     # Every collaborator is injectable; the defaults are the real ones.
     def initialize(stdout: $stdout, stderr: $stderr, cwd: Dir.pwd, aws_factory: nil, bucket_factory: nil,
                    presigner_factory: nil, renderer: PageRenderer.new, poller: Poller.new, validator: Validator.new,
-                   clock: -> { Time.now.utc }, traps: true, key_validator: CfKeyValidator.new)
+                   clock: -> { Time.now.utc }, traps: true, key_validator: CfKeyValidator.new, env: ENV)
       @out, @err, @cwd = stdout, stderr, cwd
       @aws_factory = aws_factory || ->(profile, region) { AwsRunner.new(profile: profile, region: region) }
       @bucket_factory = bucket_factory || ->(aws, project) { IntakeBucket.new(aws: aws, project: project) }
@@ -67,6 +68,7 @@ module SecretIntake
       @renderer, @poller, @validator, @clock, @traps = renderer, poller, validator, clock, traps
       @key_validator = key_validator
       @redactor = Redactor.new
+      @env = env
     end
 
     def run(argv)
@@ -94,6 +96,7 @@ module SecretIntake
         o.on('--profile PROFILE') { |v| opts[:profile] = v }
         o.on('--region REGION') { |v| opts[:region] = v }
         o.on('--validate PROVIDER') { |v| opts[:validate] = v }
+        o.on('--print-url') { opts[:print_url] = true }
         o.on('--ttl DURATION') { |v| opts[:ttl] = ttl_seconds(v) }
         o.on('--to DESTINATION') { |v| opts[:to] = v }
         o.on('--confirm-account ID') { |v| opts[:confirm_account] = v }
@@ -134,6 +137,7 @@ module SecretIntake
     # A teardown failure turns an otherwise clean exit into EXIT_AWS.
     def intake_body(aws, bucket, opts)
       code = nil
+      @redirect = RedirectFile.new(name: opts[:name], env: @env)
       begin
         code = staged_exit(aws, bucket, opts)
       rescue Interrupt
@@ -143,6 +147,7 @@ module SecretIntake
         say_err("secret_intake: #{e.message}")
         code = EXIT_AWS
       ensure
+        @redirect.delete
         teardown_code = teardown(bucket)
       end
       teardown_code && code.to_i.zero? ? teardown_code : code
@@ -158,12 +163,25 @@ module SecretIntake
       get_url = presigner.url('GET', bucket.name, IntakeBucket::PAGE_KEY, expires: expires)
       deadline = @clock.call + expires
       bucket.upload_page(@renderer.render(put_url: put_url, name: opts[:name], expires_at: deadline))
-      say("open this link and paste #{opts[:name]} (for you only; expires #{deadline.strftime('%H:%M UTC')}):")
-      @out.puts(get_url)
+      announce_link(get_url, opts, deadline)
       @out.flush if @out.respond_to?(:flush)
       return timed_out unless @poller.wait(deadline) { bucket.arrived? }
 
       receive(bucket, opts)
+    end
+
+    # The raw URL is ~2.3 KB and chat link detection truncates it, so the
+    # default is a local redirect file; --print-url prints the URL itself.
+    def announce_link(get_url, opts, deadline)
+      expiry = deadline.strftime('%H:%M UTC')
+      if opts[:print_url]
+        say("open this link and paste #{opts[:name]} (for you only; expires #{expiry}):")
+        @out.puts(get_url)
+      else
+        path = @redirect.write(get_url)
+        say("open this file and paste #{opts[:name]} (for you only; expires #{expiry}):")
+        @out.puts(path)
+      end
     end
 
     def timed_out
