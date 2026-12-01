@@ -181,10 +181,7 @@ module ExplainerCheck
     return [ "deck: quiz must have #{QUIZ_SIZE} questions" ] unless quiz.is_a?(Array) && quiz.size == QUIZ_SIZE
 
     keyed = sources['sections'].to_h.values_at('decisions', 'phases').compact
-    found = []
-    # Without its own choices an item borrows the other answers as distractors.
-    found << 'deck: quiz answers must differ, or every item lists choices' if quiz.none? { |i| i.is_a?(Hash) && i['choices'] } &&
-                                                                             quiz.map { |i| i.is_a?(Hash) && i['answer'] }.uniq.size < 2
+    found = distractor_findings(quiz)
     found + quiz.each_with_index.flat_map do |item, at|
       trace = item['source'].to_s
       slug = trace[PLAN_TRACE, 1]
@@ -192,6 +189,17 @@ module ExplainerCheck
 
       problem = trace_problem(trace, sources)
       [ problem && "deck: quiz #{at + 1}: #{problem}", *quiz_item_findings(item, at + 1, trace, slides) ].compact
+    end
+  end
+
+  # An item without its own choices borrows the other answers as distractors,
+  # so at least one must differ from its answer.
+  def distractor_findings(quiz)
+    answers = quiz.map { |item| item.is_a?(Hash) ? item['answer'] : nil }
+    quiz.each_with_index.filter_map do |item, at|
+      next if !item.is_a?(Hash) || item['choices'] || answers.any? { |a| a && a != item['answer'] }
+
+      "deck: quiz #{at + 1} needs choices: no other answer differs from its own"
     end
   end
 

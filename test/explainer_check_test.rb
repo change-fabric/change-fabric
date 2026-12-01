@@ -148,7 +148,11 @@ class ExplainerCheckTest < Minitest::Test
     explainer["quiz"] = [ good.merge("choices" => %w[A B]) ] * 5
     assert_empty findings(explainer)
     explainer["quiz"] = [ good ] * 5
-    assert_includes findings(explainer), "deck: quiz answers must differ, or every item lists choices"
+    assert_includes findings(explainer), "deck: quiz 1 needs choices: no other answer differs from its own"
+    explainer["quiz"][0] = good.merge("choices" => %w[A B])
+    found = findings(explainer)
+    refute_includes found, "deck: quiz 1 needs choices: no other answer differs from its own"
+    assert_includes found, "deck: quiz 2 needs choices: no other answer differs from its own"
   end
 
   HEAD = "b" * 40
