@@ -4,6 +4,7 @@
 require 'json'
 require_relative 'hook_event'
 require_relative 'model_roles'
+require_relative 'guarded_command'
 
 # PreToolUse hook. Advisory part: a skill that spawns an agent as prose declares its
 # role with a leading `[role:<role>]` tag. When the spawn's model differs from
@@ -28,9 +29,10 @@ class ModelRoleGuard
     # Only a change_prod_* script in command position (alone or after ruby and
     # its flags), never a filename passed to cat, git diff, or a test run.
     'prod' => %r{(?:\A|[;&|(]\s*)(?:\w+=\S*\s+)*(?:\S*ruby\s+(?:-\S+\s+)*)?(?:\S*/)?change_prod_\w+(?<!_test)(?:\.rb)?(?=\s|\z)},
-    'infra' => /\bterraform\s+(?:-chdir=\S+\s+)?apply\b/,
-    'release' => %r{\bgit\s+push\b[^;&|]*(?:--tags|--follow-tags|refs/tags/|\b(?:skills|image|spec|site)/v\d)}
+    'infra' => /\bterraform\s+(?:-chdir=\S+\s+)?apply\b/
   }.freeze
+  # A pushed tag: --tags, --follow-tags, refs/tags/..., or a <track>/v<digit> ref.
+  TAG_ARG = %r{\A(?:--tags|--follow-tags|(?:\+?refs/tags/|[\w.-]+/v\d).*)\z}
   WRITE_TOOLS = %w[Write Edit MultiEdit].freeze
   HANDOFF = 'Run it in a new subagent or worktree session started with CF_DOCTRINE_LEVEL=strict; ' \
             'this session keeps its level.'
@@ -82,10 +84,21 @@ class ModelRoleGuard
     return 'infra' if WRITE_TOOLS.include?(@event['tool_name']) && input['file_path'].to_s.end_with?('.tf')
     return nil unless @event['tool_name'] == 'Bash'
 
-    RISK_COMMANDS.find { |_, pattern| input['command'].to_s.match?(pattern) }&.first
+    command = input['command'].to_s
+    return 'release' if release_push?(command)
+
+    RISK_COMMANDS.find { |_, pattern| command.match?(pattern) }&.first
   end
 
   private
+
+  # GuardedCommand parses every `git [opts] push` segment, so `git -C . push`
+  # counts too.
+  def release_push?(command)
+    GuardedCommand.push_args(command).any? { |args| args.any? { |arg| arg.match?(TAG_ARG) } }
+  rescue ArgumentError
+    false
+  end
 
   def strict?
     return true if @env['CF_DOCTRINE_LEVEL'].to_s.strip.downcase == 'strict'

@@ -102,7 +102,10 @@ class DoctrineLevelTest < Minitest::Test
     assert_nil guard("cat scripts/change_prod_gate.rb", session: "std-s")
     assert_nil guard("git diff -- scripts/change_prod_gate.rb", session: "std-s")
     assert_nil guard("ruby -Itest test/change_prod_gate_test.rb", session: "std-s")
+    assert_equal "deny", guard("git -C . push origin skills/v1.2.3", session: "std-s")["permissionDecision"]
+    assert_equal "deny", guard("git push origin app/v1.2.3", session: "std-s")["permissionDecision"]
     assert_nil guard("git push origin HEAD", session: "std-s")
+    assert_nil guard("git push -u origin feature/value", session: "std-s")
     assert_nil guard("terraform plan", session: "std-s")
   end
 
@@ -111,6 +114,17 @@ class DoctrineLevelTest < Minitest::Test
     assert_nil guard("git push origin --tags", session: "strict-s")
     ModelRoles.session_doctrine("lean-2", model: "claude-opus-5-5", env: {}, home: @home)
     assert_nil guard("git push origin --tags", session: "lean-2", env: { "CF_DOCTRINE_LEVEL" => "strict" })
+  end
+
+  def test_a_risk_denial_is_logged_under_the_risk_bump_rule
+    path = File.join(@home, "events.jsonl")
+    out = { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny" } }.to_json
+    ENV["CF_GUARD_EVENTS_PATH"] = path
+    HookEvent.observe("model_role_guard", { "session_id" => "x", "tool_name" => "Bash" }, out, home: @home)
+    rows = File.readlines(HookEvent.events_path(@home)).map { |line| JSON.parse(line) }
+    assert_equal "model_role_guard/risk_bump", rows.find { |r| r["type"] == "intervention" }["rule_id"]
+  ensure
+    ENV.delete("CF_GUARD_EVENTS_PATH")
   end
 
   def test_haiku_sessions_are_not_autopilot_eligible
