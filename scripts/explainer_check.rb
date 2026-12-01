@@ -59,7 +59,7 @@ module ExplainerCheck
     found = deck_findings(explainer, sources)
     slides = explainer['slides'].is_a?(Array) ? explainer['slides'] : []
     slides.each_with_index { |slide, index| found.concat(slide_findings(slide, index, sources, root)) }
-    found.concat(quiz_findings(explainer['quiz'], sources)) if explainer.key?('quiz')
+    found.concat(quiz_findings(explainer['quiz'], sources, slides)) if explainer.key?('quiz')
     words = ExplainerText.visible_words(explainer.merge('slides' => slides), root)
     found << "deck: #{words} visible words, budget #{MAX_WORDS} (180 s at 200 wpm)" if words > MAX_WORDS
     found
@@ -174,18 +174,53 @@ module ExplainerCheck
     [ "slide #{id}: visual #{visual} is not listed in sources.json" ]
   end
 
-  # Optional: 5 questions, each keyed to the Decisions or Phases section.
-  def quiz_findings(quiz, sources)
+  # Optional: 5 questions, each keyed to the Decisions or Phases section, with
+  # a one-line explanation and the slide that cites the same trace, so the
+  # self-check can send the reader back to it.
+  def quiz_findings(quiz, sources, slides = [])
     return [ "deck: quiz must have #{QUIZ_SIZE} questions" ] unless quiz.is_a?(Array) && quiz.size == QUIZ_SIZE
 
     keyed = sources['sections'].to_h.values_at('decisions', 'phases').compact
-    quiz.each_with_index.filter_map do |item, at|
+    found = distractor_findings(quiz)
+    found + quiz.each_with_index.flat_map do |item, at|
       trace = item['source'].to_s
       slug = trace[PLAN_TRACE, 1]
-      next "deck: quiz #{at + 1} must cite Decisions or Phases" unless slug && in_section?(slug, keyed, sources)
+      next [ "deck: quiz #{at + 1} must cite Decisions or Phases" ] unless slug && in_section?(slug, keyed, sources)
 
-      (problem = trace_problem(trace, sources)) && "deck: quiz #{at + 1}: #{problem}"
+      problem = trace_problem(trace, sources)
+      [ problem && "deck: quiz #{at + 1}: #{problem}", *quiz_item_findings(item, at + 1, trace, slides) ].compact
     end
+  end
+
+  # An item without its own choices borrows the other answers as distractors,
+  # so at least one must differ from its answer.
+  def distractor_findings(quiz)
+    answers = quiz.map { |item| item.is_a?(Hash) ? item['answer'] : nil }
+    quiz.each_with_index.filter_map do |item, at|
+      next if !item.is_a?(Hash) || item['choices'] || answers.any? { |a| a && a != item['answer'] }
+
+      "deck: quiz #{at + 1} needs choices: no other answer differs from its own"
+    end
+  end
+
+  # The answer, a one-line explain, and a content slide that cites the trace.
+  def quiz_item_findings(item, number, trace, slides)
+    found = []
+    found << "deck: quiz #{number} answer is missing" if item['answer'].to_s.strip.empty?
+    explain = item['explain'].to_s.strip
+    found << "deck: quiz #{number} explain must be one line" if explain.empty? || explain.include?("\n")
+    slide = slides.find { |s| s.is_a?(Hash) && !item['slide'].to_s.empty? && s['id'] == item['slide'] && s['kind'] != 'sources' }
+    if slide.nil? then found << "deck: quiz #{number} slide must name a content slide"
+    elsif !traces(slide).include?(trace) then found << "deck: quiz #{number}: slide #{slide['id']} does not cite #{trace}"
+    end
+    found << "deck: quiz #{number} choices must be 2 to 4 distinct options including the answer" unless choices_ok?(item)
+    found
+  end
+
+  def choices_ok?(item)
+    choices = item['choices']
+    choices.nil? || (choices.is_a?(Array) && choices.size.between?(2, 4) && choices.uniq.size == choices.size &&
+      choices.include?(item['answer']))
   end
 
   def in_section?(slug, keyed, sources)
