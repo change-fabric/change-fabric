@@ -73,9 +73,23 @@ class ReviewGate
   end
 
   def stage1_report
-    dir = push_directory
-    root = ReviewScope.repo_root(dir) unless dir.empty?
+    root = push_root
     root && @stage1.call(root)
+  end
+
+  # The repo root the push or PR create runs in; nil when there is none.
+  def push_root
+    return @push_root if defined?(@push_root)
+
+    dir = git_chdir(push_directory)
+    @push_root = dir.empty? ? nil : ReviewScope.repo_root(dir)
+  end
+
+  # `git -C X push` runs in X, applied on top of the shell directory. An unusable
+  # target keeps the directory it had, like a `cd`.
+  def git_chdir(dir)
+    target = GuardedCommand.push_chdirs(command, dir.empty? ? Dir.pwd : dir).find(&:itself)
+    target && File.directory?(target) ? target : dir
   end
 
   CD_OPTIONS = %w[-L -P -e -@].freeze
@@ -140,13 +154,18 @@ class ReviewGate
     input.is_a?(Hash) ? input['command'].to_s : ''
   end
 
-  # Until the gate is scoped to the pushed branch diff, it keeps today's reach:
-  # every queue this session owns (its own, each agent's, each worktree's), so
-  # moving agent edits out of the coordinator key never lets a push through
-  # unreviewed. The ack it hands back names exactly the keys holding rows.
+  # Every queue this session owns (its own, each agent's, each worktree's) is
+  # read, but only rows whose file lives in the repo root being pushed count:
+  # one subagent's unreviewed edits in its own worktree must not block a push
+  # from another checkout. Within that root the gate stays fail-closed whatever
+  # key holds the row, so moving edits between keys never lets a push through.
+  # With no known root nothing can be scoped and every row counts. The ack it
+  # hands back names exactly the keys holding rows.
   def pending_by_key
+    root = push_root
     ReviewKey.keys_for_session(@event['session_id'].to_s).to_h do |key|
-      [ key, ReviewScope.covered(ReviewQueue.new(key).pending, registry) ]
+      rows = ReviewScope.covered(ReviewQueue.new(key).pending, registry)
+      [ key, root ? rows.select { |row| ReviewKey.own_tree?(row[:path], root) } : rows ]
     end.reject { |_key, rows| rows.empty? }
   end
 
@@ -154,7 +173,7 @@ class ReviewGate
     return { systemMessage: ReviewPrompt.cap_notice(pending.size) } if queue.capped?(pending)
 
     queue.bump_round(pending)
-    deny(SkillCompiler.new(host: 'claude').rewrite_reviewer(ReviewPrompt.stage2(pending, registry, keys), role: 'worker'))
+    deny(SkillCompiler.new(host: 'claude').rewrite_reviewer(ReviewPrompt.stage2(pending, registry, keys, own_tree: push_root), role: 'worker'))
   end
 
   def deny(reason)

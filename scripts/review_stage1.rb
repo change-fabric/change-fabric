@@ -381,22 +381,50 @@ module ReviewStage1
     # carries an env and may run anything under any name, so it always runs.
     def run_suite(entry)
       tree = @cache && manifest_rake?(entry) ? @repo.git_tree : nil
-      return result("tests:#{entry[:name]}", 'passed', "suite already passed for tree #{tree[0, 12]}") if tree && @cache.hit?(@repo.root, tree)
+      return cached_pass(entry, tree) if tree && @cache.hit?(@repo.root, tree)
 
-      outcome = locked(entry) { run_commands("tests:#{entry[:name]}", [ entry[:run] ], entry[:timeout], env: entry[:env], mask: entry[:mask]) }
+      waited = 0
+      outcome = locked(entry) do |wait|
+        waited = wait
+        # A suite ahead in the queue may have just passed this very tree.
+        next cached_pass(entry, tree) if waited.positive? && tree && @cache.hit?(@repo.root, tree)
+
+        run_commands("tests:#{entry[:name]}", [ entry[:run] ], entry[:timeout], env: entry[:env], mask: entry[:mask])
+      end
       @cache.record(@repo.root, tree) if tree && outcome.status == 'passed'
+      note_wait(outcome, waited)
+    end
+
+    def cached_pass(entry, tree) = result("tests:#{entry[:name]}", 'passed', "suite already passed for tree #{tree[0, 12]}")
+
+    # The cache check above runs first, so a cached pass never waits. Only a
+    # full rake suite queues. The block gets the seconds spent waiting for the
+    # lock (the run timeout starts after it). A wait that runs out is its own
+    # blocking row that says the tests never ran, not a failed suite.
+    def locked(entry, &block)
+      return yield(0) unless @lock && suite_command?(entry[:run])
+
+      with_suite_lock(entry, &block)
+    end
+
+    def with_suite_lock(entry)
+      queued = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      @lock.with_lock(root: @repo.root) { yield((Process.clock_gettime(Process::CLOCK_MONOTONIC) - queued).round) }
+    rescue @lock::WaitExceeded => e
+      result("tests:#{entry[:name]}", 'timed_out', "tests did not run: gave up waiting for the suite lock (#{e.message}). " \
+                                                    'Push again once the queue clears.', command: entry[:run])
+    end
+
+    # A blocked run that first queued for the lock says so, so a slow or failed
+    # suite is read against that wait rather than as a bare failure.
+    def note_wait(outcome, waited)
+      return outcome unless waited.positive? && outcome.blocking?
+
+      outcome.detail += " (queued #{waited}s for the suite lock first; the run's own timeout started after that wait)"
       outcome
     end
 
-    # The cache check above runs first, so a cached pass never waits. Only a
-    # full rake suite queues; a lock wait that runs out fails the row clearly.
-    def locked(entry, &block)
-      return yield unless @lock && entry[:run] == TestCommands::RAKE
-
-      @lock.with_lock(root: @repo.root, &block)
-    rescue @lock::WaitExceeded => e
-      result("tests:#{entry[:name]}", 'failed', "suite lock: #{e.message}", command: entry[:run])
-    end
+    def suite_command?(run) = run.to_s.match?(/\brake test\b/)
 
     def manifest_rake?(entry) = entry[:run] == TestCommands::RAKE && !entry.key?(:env)
 
