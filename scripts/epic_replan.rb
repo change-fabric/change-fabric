@@ -133,6 +133,7 @@ module EpicReplan
       cands[key] = sha(kept)
       unified_diff(live, kept, key)
     end
+    base.merge!(added_plan_bases(epic, files)) { |_key, mine, _theirs| mine }
     if diffs.all?(&:empty?)
       FileUtils.rm_rf(stem)
       return refuse('candidate: every candidate is identical to its base file; nothing to propose')
@@ -145,6 +146,24 @@ module EpicReplan
     EpicStore.write_atomic("#{stem}.md", proposal_text(meta, diff))
     Result.new(ok: true, number:, lines: [ "#{stem}.md", "#{stem}.diff" ])
   end
+
+  # Proposal-time digest of each existing plan the candidate epic newly
+  # references, so an edit to it before apply reads as stale_base.
+  def self.added_plan_bases(epic, files)
+    source = files[EPIC_KEY]
+    return {} unless source
+
+    EpicStore.load(source, plans_root: epic.plans_root).plans.each_with_object({}) do |plan, found|
+      path = File.join(epic.plans_root, plan_key(plan))
+      next if epic.plans.any? { |live| live['dir'].to_s == plan['dir'].to_s } || !File.file?(path)
+
+      found[plan_key(plan)] = sha(path)
+    end
+  end
+
+  # Base keys the apply rewrites: the epic and every plan with a candidate.
+  # Base-only keys (newly referenced plans) are verified, never rewritten.
+  def self.written_keys(meta) = meta['base'].keys.select { |key| key == EPIC_KEY || meta['candidates'].key?(key) }
 
   def self.proposal_text(meta, diff)
     fence = '~' * ([ 3, *diff.scan(/^~+/).map(&:size) ].max + 1)
@@ -242,7 +261,7 @@ module EpicReplan
       FileUtils.mkdir_p(File.dirname(File.join(root, plan['dir'].to_s)))
       FileUtils.cp_r(source, File.join(root, plan['dir'].to_s))
     end
-    keys = (meta['base'].keys + [ EPIC_KEY ]).uniq
+    keys = (written_keys(meta) + [ EPIC_KEY ]).uniq
     keys.to_h do |key|
       target = key == EPIC_KEY ? File.join(tmp, EPIC_KEY) : File.join(root, key)
       kept = File.join(stem, 'candidates', key)
@@ -305,7 +324,7 @@ module EpicReplan
     list = (EpicCheck.run(candidate).problems - EpicCheck.run(epic).problems).map { |line| "epic_check: #{line}" }
     list << 'epic_rev: the staged epic did not take the bumped epic_rev' unless
       candidate.epic_rev == epic.epic_rev.to_i + 1
-    meta['base'].each_key { |key| list.concat(plan_problems(staged[key], key)) unless key == EPIC_KEY }
+    written_keys(meta).each { |key| list.concat(plan_problems(staged[key], key)) unless key == EPIC_KEY }
     list
   end
 

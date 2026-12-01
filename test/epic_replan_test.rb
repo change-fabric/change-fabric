@@ -239,6 +239,23 @@ class EpicReplanTest < Minitest::Test
     assert_includes EpicReplan.stale_plans(epic), "P5"
   end
 
+  def test_editing_a_newly_referenced_plan_before_apply_refuses
+    FileUtils.cp_r(File.join(@root, PLAN_DIRS.fetch("P4")), File.join(@root, "demo/extra-plan"))
+    extra = "  - {id: P5, repo: sample-org/api, dir: demo/extra-plan}\n"
+    candidate_epic = File.join(@work, "epic.md")
+    File.write(candidate_epic, File.read(epic_path).sub(/^edges:/, "#{extra}edges:"))
+
+    assert_predicate propose(epic_file: candidate_epic), :ok?
+    extra_plan = File.join(@root, "demo/extra-plan/plan.md")
+    File.write(extra_plan, "#{File.read(extra_plan)}\nEdited after propose.\n")
+    before = snapshot
+    result = EpicReplan.apply(epic, 1, confirmed: true)
+
+    refute_predicate result, :ok?
+    assert_match(/stale_base: demo\/extra-plan\/plan.md/, result.lines.join)
+    assert_equal before, snapshot
+  end
+
   def test_baseline_records_initial_digests_and_enables_stale_detection
     fresh = File.join(@root, "epics/fresh/epic.md")
     FileUtils.mkdir_p(File.dirname(fresh))
