@@ -62,6 +62,54 @@ class ReviewGateTest < Minitest::Test
     assert_includes reason, "review_ack.rb s1 s1_a1"
   end
 
+  # Two worktrees of one repo; rows pending in `busy` only.
+  def two_worktrees
+    base = File.realpath(Dir.mktmpdir)
+    main = File.join(base, "main")
+    busy = File.join(base, "busy")
+    quiet = File.join(main, ".claude", "worktrees", "quiet")
+    system("git", "init", "-q", main, out: File::NULL)
+    system("git", "-C", main, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "x", out: File::NULL)
+    system("git", "-C", main, "worktree", "add", "-q", busy, "-b", "busy", out: File::NULL, err: File::NULL)
+    system("git", "-C", main, "worktree", "add", "-q", quiet, "-b", "quiet", out: File::NULL, err: File::NULL)
+    [ base, main, busy, quiet ]
+  end
+
+  def test_rows_in_another_worktree_do_not_block_this_push
+    base, main, busy, quiet = two_worktrees
+    ReviewQueue.new("s1:agent").add("ruby", File.join(busy, "a.rb"), "h1")
+    ReviewQueue.new("s1@busy").add("ruby", File.join(busy, "b.rb"), "h2")
+    assert_nil gate("git push", cwd: quiet)
+    assert_nil gate("cd #{quiet} && git push -u origin quiet", cwd: main)
+    assert_nil gate("git push", cwd: main), "the main checkout does not own a sibling worktree's rows"
+  ensure
+    FileUtils.remove_entry(base) if base
+  end
+
+  def test_rows_in_the_pushed_worktree_deny_whichever_key_holds_them
+    base, main, busy, quiet = two_worktrees
+    ReviewQueue.new("s1:agent").add("ruby", File.join(busy, "a.rb"), "h1")
+    ReviewQueue.new("s1@quiet").add("ruby", File.join(quiet, "q.rb"), "h2")
+    out = gate("git push", cwd: busy)
+    reason = out.dig("hookSpecificOutput", "permissionDecisionReason")
+    assert_equal "deny", decision(out)
+    assert_includes reason, File.join(busy, "a.rb")
+    refute_includes reason, File.join(quiet, "q.rb")
+    assert_includes reason, "review_ack.rb s1_agent"
+    refute_includes reason, "s1_quiet"
+    assert_equal "deny", decision(gate("cd #{quiet} && git push", cwd: busy))
+  ensure
+    FileUtils.remove_entry(base) if base
+  end
+
+  def test_main_checkout_rows_still_deny_a_push_from_main
+    base, main, = two_worktrees
+    ReviewQueue.new("s1").add("ruby", File.join(main, "m.rb"), "h1")
+    assert_equal "deny", decision(gate("git push", cwd: main))
+  ensure
+    FileUtils.remove_entry(base) if base
+  end
+
   def test_allows_when_queue_empty
     assert_nil gate("git push")
   end
@@ -162,7 +210,7 @@ class ReviewGateTest < Minitest::Test
   end
 
   def test_an_all_clear_stage1_hands_back_the_stage2_prompt_for_the_worker_role
-    enqueue
+    enqueue(path: File.join(Dir.pwd, "user.rb"))
     out = gate("git push", cwd: Dir.pwd, stage1: ->(_root) { report("passed", "not_applicable") })
     reason = out.dig("hookSpecificOutput", "permissionDecisionReason")
     assert_equal "deny", decision(out)
@@ -192,7 +240,7 @@ class ReviewGateTest < Minitest::Test
 
   def test_a_rubric_without_review_true_is_not_embedded_in_stage2
     write_skill("plain-ruby", "---\nname: plain-ruby\ndescription: x\nauto:\n  extensions: [rb]\n---\n\nSHOULD-NOT-APPEAR\n")
-    ReviewQueue.new("s1").add("plain-ruby", "/p/a.rb", "h1")
+    ReviewQueue.new("s1").add("plain-ruby", File.join(Dir.pwd, "a.rb"), "h1")
     reason = gate("git push", cwd: Dir.pwd, stage1: ->(_root) { report("passed") }).dig("hookSpecificOutput", "permissionDecisionReason")
     refute_includes reason, "SHOULD-NOT-APPEAR"
   end
