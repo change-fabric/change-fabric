@@ -86,7 +86,7 @@ appends content-free `session_start`, `session_end`, `evaluation`,
 `intervention` and `rubric_surfaced` events to
 `~/.claude/cf/state/guard_events.jsonl` (rule IDs from `config/rule_ids.yml`;
 `scripts/guard_events.rb summary|idle` reads it). Deny and gate guards are
-never proposed for deletion. Every PreToolUse and PostToolUse entry carries a
+never proposed for deletion (one user-delegated exception: the prod guard's git-ref text checks, whose enforcer is now `scripts/change_prod_gate.rb`). Every PreToolUse and PostToolUse entry carries a
 matcher (`Installer::MATCHERS`); deny guards err wide.
 SessionStart hooks state rules up front (`doctrine_digest.rb` holds the
 session-global tenets as a Ruby constant, kept in sync with `PRINCIPLES.md` by
@@ -102,7 +102,7 @@ its digest (`change_prod_approve.rb`); `change_prod_runner_gen.rb` generates
 the cf-prod workflow, whose jobs verify the approval offline through
 `change_prod_gate.rb` and claim it once (a conditional put in the approval console's table, never a git ref) before any credential. This release
 emits staging only and has no op executor; `prod_approval_guard.rb` denies the
-agent the approval paths. `change_prod_classes.rb` reports op classes for doctor
+agent the approval CLI, queue and gh api paths by raw text. `change_prod_classes.rb` reports op classes for doctor
 and the request notice, and links them to `one_way_doors` paths.
 `change_prod_redeploy.rb` holds the built-in `redeploy_previous` op and the
 rollback request triage files (the predecessor sha is bound into the digest;

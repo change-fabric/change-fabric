@@ -75,11 +75,14 @@ Enforcer: scripts/change_merge_guard.rb, scripts/change_tag_guard.rb, scripts/ch
 `change_approve.rb`, `change_override.rb` and `change_prod_approve.rb` need a
 one-use TOTP code and refuse without a TTY or in an agent harness. Prod ops run
 only via the generated cf-prod workflow: the runner verifies approval offline, a
-terminal proof is staging only, and `prod_approval_guard.rb` denies agents the
-approval, environment and refs/cf-prod paths. Every op class needs both factors.
-An admin token can bypass hooks. cf:incident runs no prod command or tag push.
+terminal proof is staging only. `prod_approval_guard.rb` denies raw text naming
+the approval CLI or the manual queue outside the runner, and gh api approval and
+environment writes. It never parses shell. Refs under refs/cf-prod are not
+guarded by text: `change_prod_gate.rb` verifies every proof offline against
+pinned keys, so a forged ref fails. Every op class needs both factors. An admin
+token can bypass hooks. cf:incident runs no prod command or tag push.
 
-Enforcer: scripts/approval_console/local_store.rb, scripts/secrets_read_guard.rb, scripts/prod_approval_guard.rb, scripts/change_prod_gate.rb, scripts/change_prod_classes.rb, test/incident_skill_test.rb
+Enforcer: scripts/approval_console/local_store.rb, scripts/secrets_read_guard.rb, scripts/prod_approval_guard.rb, scripts/change_prod_gate.rb, scripts/approval_console/proof_check.rb, scripts/change_prod_classes.rb, test/prod_approval_guard_test.rb, test/incident_skill_test.rb
 
 ## Only Patrick's phone approves; one Recorder writes every approval store
 
@@ -89,7 +92,9 @@ agent's host. `ApprovalConsole::Recorder` alone writes the five stores. The
 phone builds links only from signed fields; agent text shows in a separate
 unverified zone. Tags push only after a phone release approval of the exact tag
 and commit, or under an autopilot with the `release` scope. A queued script runs only through `scripts/cf_run_approved.rb`: the phone
-saw its full text, the receipt is single-use and 15 minutes old at most.
+saw its full text, the receipt is single-use and 15 minutes old at most. The
+runner enforces receipts only for its own runs; the text guard on the queue is
+friction, so no prod credential may be ambient to the agent.
 
 Enforcer: scripts/change_tag_guard.rb, scripts/cf_run_approved.rb, scripts/prod_approval_guard.rb, scripts/approval_console/proof_check.rb, scripts/approval_console/recorder.rb, scripts/secrets_read_guard.rb, approval_console/infra/lambda/pages.rb, test/approval_console_lambda_test.rb, test/approval_console_pages_test.rb, test/cf_run_approved_test.rb
 

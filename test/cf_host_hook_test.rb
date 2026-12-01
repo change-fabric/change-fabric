@@ -31,7 +31,7 @@ class CfHostHookTest < Minitest::Test
 
   def test_non_claude_hosts_deny_the_prod_approval_paths
     denied = hook("codex", "PreToolUse", "tool_name" => "exec_command", "tool_input" => { "cmd" => "ruby change_prod_approve.rb abc" })
-    assert_includes denied.to_s, "human-only"
+    assert_includes denied.to_s, "human-gated"
     assert_includes denied.to_s, "change_prod_approve.rb"
   end
 
