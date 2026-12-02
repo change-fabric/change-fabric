@@ -223,6 +223,7 @@ class RoastLensPlanRoutingTest < Minitest::Test
     | cf:azure | Azure Functions, AKS, Azure Kubernetes Service, Cosmos DB, App Service, Blob Storage, Service Bus, Entra ID, Key Vault, Azure SQL, Bicep, Container Apps, Event Grid |
     | cf:security | login, log in, auth, sign-in, sign in, session, password, OAuth, JWT, OIDC, SAML, CSRF, secret |
     | cf:wcag | screen, page, form, UI, component, accessibility, WCAG, keyboard, contrast, ARIA |
+    | cf:test-quality | test, tests, coverage, mock, flaky, assertion, mutation, regression |
   TABLE
 
   def rows
