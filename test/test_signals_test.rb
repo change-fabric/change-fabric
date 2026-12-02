@@ -1,0 +1,317 @@
+# frozen_string_literal: true
+
+require "minitest/autorun"
+require "json"
+require "open3"
+require "rbconfig"
+require "tmpdir"
+require "fileutils"
+require "yaml"
+require_relative "git_fixture"
+require_relative "../scripts/skill_registry"
+require_relative "../scripts/test_signals"
+
+# Trees under test/fixtures/test_signals/ become throwaway repos, so no
+# fixture carries a .git directory. The walker needs the repo's own
+# `typescript`, which the throwaway repo borrows through a symlink.
+class TestSignalsTest < Minitest::Test
+  FIXTURES = File.expand_path("fixtures/test_signals", __dir__)
+  ROOT = File.expand_path("..", __dir__)
+  SCRIPT = File.join(ROOT, "scripts", "test_signals.rb")
+  SKILL = File.join(ROOT, "skills", "test-quality", "SKILL.md")
+
+  def setup
+    @dirs = []
+  end
+
+  def teardown
+    @dirs.each { |dir| FileUtils.remove_entry(dir) }
+  end
+
+  def typescript?
+    File.exist?(File.join(ROOT, "node_modules", "typescript", "package.json")) && system("node", "--version", out: File::NULL, err: File::NULL)
+  end
+
+  def needs_walker
+    skip "typescript or node is not installed here" unless typescript?
+  end
+
+  def new_repo
+    dir = Dir.mktmpdir
+    @dirs << dir
+    GitFixture.git_init(dir, "-b", "main")
+    GitFixture.git(dir, "config", "user.email", "fixture@example.com")
+    GitFixture.git(dir, "config", "user.name", "Fixture")
+    File.symlink(File.join(ROOT, "node_modules"), File.join(dir, "node_modules")) if typescript?
+    File.write(File.join(dir, ".gitignore"), "node_modules\n")
+    dir
+  end
+
+  def commit_tree(dir, source)
+    Dir.children(dir).reject { |e| [ ".git", ".gitignore", "node_modules" ].include?(e) }.each { |e| FileUtils.rm_rf(File.join(dir, e)) }
+    FileUtils.cp_r("#{source}/.", dir)
+    GitFixture.git(dir, "add", "-A")
+    GitFixture.git(dir, "commit", "-q", "--allow-empty", "-m", "c")
+  end
+
+  def audit_report(name = "audit")
+    dir = new_repo
+    commit_tree(dir, File.join(FIXTURES, name))
+    TestSignals.audit(repo: dir)
+  end
+
+  def diff_report(name)
+    dir = new_repo
+    commit_tree(dir, File.join(FIXTURES, name, "base"))
+    commit_tree(dir, File.join(FIXTURES, name, "head"))
+    TestSignals.signals(repo: dir, base: "HEAD~1", head: "HEAD")
+  end
+
+  def rules(report, path = nil, rule: nil)
+    report["signals"].select { |s| (path.nil? || s["path"] == path) && (rule.nil? || s["rule"] == rule) }
+  end
+
+  def titles(report, path, rule)
+    rules(report, path, rule: rule).map { |s| s["test"] }
+  end
+
+  def test_the_globs_equal_the_skill_auto_paths
+    front = YAML.safe_load(SkillRegistry::Frontmatter.split(File.read(SKILL)).first)
+
+    assert_equal front.dig("auto", "paths"), TestSignals::TEST_GLOBS
+  end
+
+  def test_test_file_matches_the_globs
+    assert TestSignals.test_file?("src/a.test.ts")
+    assert TestSignals.test_file?("a.spec.tsx")
+    assert TestSignals.test_file?("e2e/login.ts")
+    assert TestSignals.test_file?("test/user_test.rb")
+    refute TestSignals.test_file?("src/a.ts")
+  end
+
+  # ---- exact markers ---------------------------------------------------
+
+  def test_focus_and_skip_markers_are_exact_and_negatives_stay_quiet
+    needs_walker
+    report = audit_report
+    path = "src/markers.test.ts"
+
+    assert_equal [ "focused suite", "focused test", "f focused" ], titles(report, path, "focused_test")
+    assert_equal [ "skipped test", "todo test", "x skipped" ], titles(report, path, "skipped_test")
+    assert(rules(report, path, rule: "focused_test").all? { |s| s["exact"] && s["scope"] == "present" })
+    refute_includes titles(report, path, "focused_test") + titles(report, path, "skipped_test"), "a plain test is not a marker"
+  end
+
+  def test_an_in_body_conditional_skip_is_a_hint_never_exact
+    needs_walker
+    skips = rules(audit_report, "src/markers.test.ts", rule: "conditional_skip")
+
+    assert_equal 1, skips.size
+    refute skips.first["exact"]
+  end
+
+  # ---- assertion states --------------------------------------------------
+
+  def test_an_imported_helper_that_asserts_counts
+    needs_walker
+    report = audit_report
+
+    refute_includes titles(report, "src/helper_states.test.ts", "no_assertion"), "imported helper that asserts is an assertion"
+    refute_includes titles(report, "src/helper_states.test.ts", "assertion_unknown"), "imported helper that asserts is an assertion"
+  end
+
+  def test_misleadingly_named_helpers_that_assert_nothing_are_no_assertion
+    needs_walker
+    hit = rules(audit_report, "src/helper_states.test.ts", rule: "no_assertion").find { |s| s["test"].include?("misleadingly") }
+
+    assert hit
+    assert hit["exact"]
+    assert_equal "no_assertion", hit["assertion_state"]
+  end
+
+  def test_a_helper_from_an_outside_package_is_unknown_and_not_exact
+    needs_walker
+    hit = rules(audit_report, "src/helper_states.test.ts", rule: "assertion_unknown").find { |s| s["test"].include?("outside package") }
+
+    assert hit
+    refute hit["exact"]
+    assert_match(/some-outside-lib/, hit["detail"])
+  end
+
+  def test_a_chain_deeper_than_three_is_unknown_and_a_chain_of_three_counts
+    needs_walker
+    report = audit_report
+    unknown = titles(report, "src/helper_states.test.ts", "assertion_unknown")
+
+    assert_includes unknown, "chain deeper than three is unknown"
+    refute_includes unknown, "chain of exactly three still counts"
+  end
+
+  def test_expect_without_a_matcher_and_an_empty_body_are_not_assertions
+    needs_walker
+    none = titles(audit_report, "src/helper_states.test.ts", "no_assertion")
+
+    assert_includes none, "bare expect without a matcher is not an assertion"
+    assert_includes none, "empty body has no assertion"
+  end
+
+  def test_a_local_function_named_expect_is_not_the_runner_expect
+    needs_walker
+    report = audit_report
+    states = rules(report, "src/local_expect.test.ts").map { |s| s["assertion_state"] }
+
+    refute_empty states
+    refute_includes states, "has_assertion"
+  end
+
+  def test_each_runner_shape_is_has_assertion
+    needs_walker
+    report = audit_report
+    %w[src/vitest_assertions.test.ts src/jest_assertions.test.ts src/jest_imported.test.ts src/node_assert.test.ts
+       e2e/shared.spec.ts].each do |path|
+      assert_empty rules(report, path, rule: "no_assertion") + rules(report, path, rule: "assertion_unknown"), path
+    end
+    login = titles(report, "e2e/login.spec.ts", "assertion_unknown")
+
+    assert_equal [ "playwright with no expect is unknown" ], login
+  end
+
+  def test_no_test_with_an_unresolved_call_reaches_no_assertion
+    needs_walker
+    report = audit_report
+    unknown = rules(report, rule: "assertion_unknown").map { |s| [ s["path"], s["test"] ] }
+    none = rules(report, rule: "no_assertion").map { |s| [ s["path"], s["test"] ] }
+
+    assert_empty unknown & none
+    assert_equal({ "has_assertion" => 28, "no_assertion" => 3, "unknown" => 4 }, report["assertion_states"])
+  end
+
+  # ---- hints -------------------------------------------------------------
+
+  def test_tautologies_are_found_and_distinct_values_are_not
+    needs_walker
+    found = titles(audit_report, "src/tautology.test.ts", "tautology")
+
+    assert_equal [ "literal against literal", "expression against itself", "assert equal against itself" ], found
+  end
+
+  def test_mock_only_assertions_need_every_assertion_to_be_a_bare_mock_check
+    needs_walker
+    found = titles(audit_report, "src/mocks.test.ts", "mock_only_assertion")
+
+    assert_equal [ "bare call check on a mock", "count check on a mock" ], found
+  end
+
+  def test_own_module_mocks_are_split_from_boundary_mocks
+    needs_walker
+    report = audit_report
+
+    assert_equal [ "mocks ./cart, the repo's own code" ], rules(report, "src/mocks.test.ts", rule: "own_module_mock").map { |s| s["detail"] }
+    assert_equal({ "files_with_mocks" => 2, "own_module_mocks" => 2, "boundary_mocks" => 2 }, report["mocks"])
+  end
+
+  # ---- diff rules --------------------------------------------------------
+
+  def test_a_removed_assertion_is_reported_for_the_changed_test_only
+    needs_walker
+    report = diff_report("diff_removed")
+    hits = rules(report, rule: "assertion_removed")
+
+    assert_equal [ "totals the cart" ], hits.map { |s| s["test"] }
+    refute hits.first["exact"]
+    assert_equal "added", hits.first["scope"]
+  end
+
+  def test_a_changed_expected_value_under_the_same_title_is_reported
+    needs_walker
+    hits = rules(diff_report("diff_expected"), rule: "expected_changed")
+
+    assert_equal [ "prices an item" ], hits.map { |s| s["test"] }
+    assert_match(/20 became 25/, hits.first["detail"])
+  end
+
+  def test_signals_over_untouched_markers_reports_none_and_audit_reports_them
+    needs_walker
+    report = diff_report("diff_untouched")
+
+    assert_empty rules(report, rule: "focused_test")
+    assert_empty rules(report, rule: "skipped_test")
+    assert_equal({ "has_assertion" => 1, "no_assertion" => 0, "unknown" => 0 }, report["assertion_states"])
+    assert_empty report["not_applicable"]
+  end
+
+  def test_audit_reports_present_markers_marks_diff_rules_not_applicable_and_counts_unchecked_languages
+    needs_walker
+    report = audit_report("audit_langs")
+
+    assert_equal [ "focused_test", "skipped_test" ], rules(report).map { |s| s["rule"] }.sort
+    assert(rules(report).all? { |s| s["scope"] == "present" })
+    assert_equal %w[assertion_removed expected_changed], report["not_applicable"].map { |n| n["rule"] }
+    assert_equal({ "ruby" => 1, "python" => 1, "php" => 1, "other" => 0 }, report["unchecked"]["languages"])
+  end
+
+  def test_a_file_that_does_not_parse_is_noted_not_guessed
+    needs_walker
+    report = audit_report
+
+    assert(report["notes"].any? { |n| n.include?("src/broken.test.ts") })
+  end
+
+  # ---- failure modes -----------------------------------------------------
+
+  def run_cli(*args, env: {})
+    Open3.capture3(env, RbConfig.ruby, SCRIPT, *args)
+  end
+
+  def test_exit_zero_with_a_note_when_node_is_missing
+    dir = new_repo
+    commit_tree(dir, File.join(FIXTURES, "audit_langs"))
+    bin = Dir.mktmpdir
+    @dirs << bin
+    File.symlink(`command -v git`.strip, File.join(bin, "git"))
+    File.symlink(`command -v tar`.strip, File.join(bin, "tar"))
+    out, _err, status = run_cli("audit", "--repo", dir, "--json", env: { "PATH" => bin })
+    report = JSON.parse(out)
+
+    assert_equal 0, status.exitstatus
+    assert_nil report["assertion_states"]
+    assert_nil report["mocks"]
+    assert_match(/unavailable: node not found/, report["unchecked"]["typescript_walker"])
+    assert_equal 1, report["unchecked"]["languages"]["ruby"]
+  end
+
+  def test_exit_zero_with_a_note_when_the_repo_has_no_typescript
+    skip "node is not installed here" unless system("node", "--version", out: File::NULL, err: File::NULL)
+    dir = Dir.mktmpdir
+    @dirs << dir
+    GitFixture.git_init(dir, "-b", "main")
+    GitFixture.git(dir, "config", "user.email", "fixture@example.com")
+    GitFixture.git(dir, "config", "user.name", "Fixture")
+    commit_tree(dir, File.join(FIXTURES, "audit_langs"))
+    out, _err, status = run_cli("audit", "--repo", dir, "--json")
+
+    assert_equal 0, status.exitstatus
+    assert_match(/unavailable: typescript not found/, JSON.parse(out)["unchecked"]["typescript_walker"])
+  end
+
+  def test_a_usage_error_exits_two_and_everything_else_exits_zero
+    assert_equal 2, run_cli.last.exitstatus
+    assert_equal 2, run_cli("signals").last.exitstatus
+    assert_equal 2, run_cli("audit", "--bogus").last.exitstatus
+    assert_equal 2, run_cli("signals", "--base", "no-such-ref", "--repo", ROOT).last.exitstatus
+  end
+
+  def test_the_json_report_has_the_documented_shape
+    needs_walker
+    dir = new_repo
+    commit_tree(dir, File.join(FIXTURES, "diff_untouched", "base"))
+    commit_tree(dir, File.join(FIXTURES, "diff_untouched", "head"))
+    out, _err, status = run_cli("signals", "--base", "HEAD~1", "--head", "HEAD", "--repo", dir, "--json")
+    report = JSON.parse(out)
+
+    assert_equal 0, status.exitstatus
+    assert_equal %w[version mode base head files signals assertion_states mocks not_applicable unchecked notes], report.keys
+    assert_equal 1, report["version"]
+    assert_equal "ran", report["unchecked"]["typescript_walker"]
+  end
+end
