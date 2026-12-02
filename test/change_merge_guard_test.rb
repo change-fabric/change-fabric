@@ -32,7 +32,7 @@ class StubMergeGuard < ChangeMergeGuard
   def repo_root = @root
   def pr_facts = @pr
   # The PR touches no policy file unless a test says otherwise.
-  def changed_files(_url) = []
+  def changed_files(_url, _base = nil, _head = nil) = []
 
   def base_policy(root, _base, _repo = nil)
     @stub_base_policy == :same_as_root ? ChangePolicy.for_repo(root) : @stub_base_policy
@@ -384,7 +384,7 @@ class ChangeMergeGuardCarveOutTest < Minitest::Test
 
     private
 
-    def changed_files(url) = @files.respond_to?(:call) ? @files.call(url) : @files
+    def changed_files(url, _base = nil, _head = nil) = @files.respond_to?(:call) ? @files.call(url) : @files
     def proof_store = @proof_store
   end
 
@@ -472,26 +472,6 @@ class ChangeMergeGuardCarveOutTest < Minitest::Test
   def test_a_gh_failure_while_classifying_is_denied
     failing = ->(_url) { raise ChangePrFacts::Unreadable, "gh api failed" }
     assert_match(/could not be classified \(gh api failed\)/, verdict(files: failing))
-  end
-
-  def fake_gh(count:, entries:)
-    lambda do |*args|
-      args.include?("--jq") ? "#{count}\n" : JSON.generate([ entries ])
-    end
-  end
-
-  def test_three_thousand_files_and_a_truncated_page_are_denied
-    entry = { "filename" => "docs/a.md" }
-    big = ->(url) { ChangePrFacts.files(url, runner: fake_gh(count: 3000, entries: [ entry ])) }
-    cut = ->(url) { ChangePrFacts.files(url, runner: fake_gh(count: 2, entries: [ entry ])) }
-    assert_match(/at most 3000/, verdict(files: big))
-    assert_match(/truncated/, verdict(files: cut))
-  end
-
-  def test_a_rename_into_a_carve_out_path_is_caught_by_its_previous_name
-    entries = [ { "filename" => "docs/old.md", "previous_filename" => "CHANGE.md" } ]
-    renamed = ->(url) { ChangePrFacts.files(url, runner: fake_gh(count: 1, entries: entries)) }
-    assert_match(/carve-out \(CHANGE.md\)/, verdict(files: renamed))
   end
 
   def test_a_pr_outside_the_carve_out_paths_is_unchanged
@@ -704,5 +684,145 @@ class ChangeMergeGuardCarveOutTest < Minitest::Test
         assert_match(/no passing .*cf:change run/, io.string)
       end
     end
+  end
+end
+
+require_relative "support/pr_git_fixture"
+
+# The file list the guard classifies from is computed locally for the exact
+# head being merged (P2): a real fixture repo stands in for the PR's
+# repository, gh's two reads are scripted, and nothing comes from an API list.
+class ChangeMergeGuardHeadBoundTest < Minitest::Test
+  include PhoneConsole
+  include PrGitFixture
+
+  PR_URL = "https://github.com/acme/widgets/pull/612"
+  REPO = "repo:github.com/acme/widgets"
+  GUARD_FILE = "scripts/change_merge_guard.rb"
+
+  # `reads` are what gh would answer to successive `pr view` calls, the last
+  # one repeating.
+  class LocalGuard < ChangeMergeGuard
+    def initialize(event, root:, reads:, base_policy:, proof_store:)
+      super(event)
+      @root = root
+      @reads = reads.dup
+      @base_policy = base_policy
+      @proof_store = proof_store
+    end
+
+    private
+
+    def repo_root = @root
+    def pr_facts = @reads.size > 1 ? @reads.shift : @reads.first
+    def base_policy(*) = @base_policy
+    def proof_store = @proof_store
+  end
+
+  def setup
+    @home = File.realpath(Dir.mktmpdir)
+    @prev = ENV["HOME"]
+    ENV["HOME"] = @home
+    ENV.delete("CF_ALLOW_UNGATED_MERGE")
+    start_phone_console
+    @fx = build_pr_fixture(File.join(@home, "fx").tap { |d| FileUtils.mkdir_p(d) }, pr_files: { "docs/a.md" => "x\n" })
+  end
+
+  def teardown
+    ENV["HOME"] = @prev
+    FileUtils.remove_entry(@home)
+  end
+
+  def policy
+    ChangePolicy.new({ "approval_pins" => authoritative_pins, "admin_bypass" => { "carve_out_paths" => [ "scripts/*guard*.rb", "CHANGE.md" ] },
+                       "promotion" => { "main" => { "require_change_pass" => false } } }, nil)
+  end
+
+  # Pushes a PR head that also touches the guard; returns its sha.
+  def head_touching_the_guard
+    git!(@fx[:origin], "checkout", "-q", "pr")
+    write_files!(@fx[:origin], GUARD_FILE => "# changed\n")
+    git!(@fx[:origin], "add", "-A")
+    git!(@fx[:origin], "commit", "-q", "-m", "guard")
+    sha = git!(@fx[:origin], "rev-parse", "HEAD")
+    git!(@fx[:origin], "checkout", "-q", "main")
+    sha
+  end
+
+  def verdict(head, reads: nil, command: nil)
+    command ||= "gh pr merge 612 --squash --match-head-commit #{head}"
+    event = { "tool_name" => "Bash", "tool_input" => { "command" => command } }
+    io = StringIO.new
+    guard = LocalGuard.new(event, root: @fx[:checkout], reads: reads || [ [ "main", head, PR_URL ] ], base_policy: policy, proof_store: @store)
+    guard.emit(io)
+    io.string.empty? ? nil : JSON.parse(io.string).dig("hookSpecificOutput", "permissionDecisionReason")
+  end
+
+  def approve(head, files)
+    attrs = { "type" => "carve-out", "repo" => REPO, "sha" => head, "profile" => nil, "summary" => "merge", "pr_url" => PR_URL,
+              "pr_title" => "Guard change", "base" => "main", "files" => files }
+    ChangeCarveOutStore.new.record(repo: REPO, pr: "612", sha: head, proof: phone_proof(attrs), policy_sha: POLICY_SHA, recorded_by: "t")
+  end
+
+  def test_a_guardrail_file_present_only_in_the_real_head_is_classified_locked_and_a_carve_out
+    head = head_touching_the_guard
+    files = ChangePrFacts.local_change(@fx[:checkout], head_sha: head, base_branch: "main", remote: PrGitFixture::PR_REPO_URL)
+    assert_includes files, GUARD_FILE
+    assert ChangeAutopilot.locked_path?(GUARD_FILE)
+    assert_match(/carve-out \(#{Regexp.escape(GUARD_FILE)}\): no phone-approved carve-out is recorded/, verdict(head))
+  end
+
+  def test_the_same_guard_edit_is_not_a_carve_out_at_the_earlier_head
+    head_touching_the_guard
+    assert_nil verdict(@fx[:head_sha])
+  end
+
+  def test_an_existing_receipt_over_the_same_list_still_verifies
+    head = head_touching_the_guard
+    approve(head, [ "docs/a.md", GUARD_FILE ])
+    assert_nil verdict(head)
+  end
+
+  def test_a_receipt_over_a_different_list_is_refused
+    head = head_touching_the_guard
+    approve(head, [ GUARD_FILE ])
+    assert_match(/files does not match/, verdict(head))
+  end
+
+  def test_a_pr_touching_no_carve_out_path_merges_with_no_carve_out_question
+    assert_nil verdict(@fx[:head_sha])
+  end
+
+  def test_a_head_that_changes_between_reads_is_refused
+    head = head_touching_the_guard
+    reads = [ [ "main", head, PR_URL ], [ "main", @fx[:head_sha], PR_URL ] ]
+    assert_match(/could not be classified \(the PR head changed while it was being checked\)/, verdict(head, reads: reads))
+  end
+
+  def test_a_base_retargeted_between_reads_is_refused
+    reads = [ [ "main", @fx[:head_sha], PR_URL ], [ "release", @fx[:head_sha], PR_URL ] ]
+    assert_match(/could not be classified \(the PR base changed while it was being checked\)/, verdict(@fx[:head_sha], reads: reads))
+  end
+
+  def test_a_second_read_that_fails_is_refused
+    reads = [ [ "main", @fx[:head_sha], PR_URL ], nil ]
+    assert_match(/could not be read again/, verdict(@fx[:head_sha], reads: reads))
+  end
+
+  def test_an_unreachable_remote_denies_the_merge
+    git!(@fx[:checkout], "config", "url.#{File.join(@home, 'gone')}.insteadOf", PrGitFixture::PR_REPO_URL)
+    git!(@fx[:checkout], "config", "--unset-all", "url.#{@fx[:origin]}.insteadOf")
+    assert_match(/could not be classified \(fetch of main/, verdict(@fx[:head_sha]))
+  end
+
+  def test_an_unfetchable_match_head_commit_denies_the_merge
+    unknown = "e" * 40
+    assert_match(/could not be classified/, verdict(@fx[:head_sha], command: "gh pr merge 612 --squash --match-head-commit #{unknown}"))
+  end
+
+  def test_the_list_comes_from_the_match_head_commit_when_it_is_a_full_sha
+    head = head_touching_the_guard
+    reads = [ [ "main", @fx[:head_sha], PR_URL ] ]
+    assert_match(/carve-out \(#{Regexp.escape(GUARD_FILE)}\)/, verdict(@fx[:head_sha], reads: reads, command: "gh pr merge 612 --squash --match-head-commit #{head}"))
   end
 end

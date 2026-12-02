@@ -9,6 +9,7 @@ require_relative "../approval_console/infra/lambda/console"
 require_relative "support/soft_authenticator"
 require_relative "support/console_fakes"
 require_relative "support/totp_enrollment"
+require_relative "support/pr_git_fixture"
 require_relative "../scripts/approval_console"
 require_relative "../scripts/approval_console/terminal_prompt"
 require_relative "../scripts/change_gate_check"
@@ -18,6 +19,7 @@ require_relative "../scripts/change_gate_check"
 # in-memory store and KMS fakes. Nothing touches the network or AWS.
 class ApprovalConsoleRemoteTest < Minitest::Test
   include TotpEnrollment
+  include PrGitFixture
 
   Canonical = ApprovalConsole::Canonical
   Totp = ApprovalConsole::Totp
@@ -483,14 +485,18 @@ class ApprovalConsoleRemoteTest < Minitest::Test
 
   PR = "https://github.com/a/b/pull/1"
 
-  # A stand-in for `gh`: pr view, the changed_files count, and the file pages.
-  def fake_gh(head: SHA, files: [ { "filename" => "scripts/z.rb" }, { "filename" => "a.md" } ], changed: nil)
-    lambda do |*args|
-      if args.first(2) == %w[pr view] then JSON.generate("headRefOid" => head, "baseRefName" => "main", "title" => "Add a thing")
-      elsif args.include?("--jq") then "#{changed || files.size}\n"
-      else JSON.generate([ files ])
-      end
-    end
+  # A stand-in for `gh pr view`. The changed files are never asked of gh: the
+  # request computes them locally for the head (see fixture_pr).
+  def fake_gh(head: SHA)
+    ->(*_args) { JSON.generate("headRefOid" => head, "baseRefName" => "main", "title" => "Add a thing") }
+  end
+
+  # A checkout whose PR (https://github.com/a/b/pull/1) is a local fixture
+  # repo: main, and a head that adds scripts/z.rb and a.md. Returns the fixture.
+  def fixture_pr
+    dir = File.join(@home, "fx")
+    FileUtils.mkdir_p(dir)
+    build_pr_fixture(dir, url: "https://github.com/a/b.git", pr_files: { "scripts/z.rb" => "z\n", "a.md" => "a\n" })
   end
 
   def approving_sleeper(seen = [])
@@ -503,41 +509,52 @@ class ApprovalConsoleRemoteTest < Minitest::Test
   end
 
   def test_request_for_a_carve_out_waits_and_prints_the_verified_proof
+    fx = fixture_pr
     seen = []
-    status, out, err = cli(%W[request --type carve-out --summary merge --pr-url #{PR} --sha #{SHA} --repo #{@repo}],
-                           io: { sleeper: approving_sleeper(seen), gh: fake_gh })
+    status, out, err = cli(%W[request --type carve-out --summary merge --pr-url #{PR} --sha #{fx[:head_sha]} --repo #{fx[:checkout]}],
+                           io: { sleeper: approving_sleeper(seen), gh: fake_gh(head: fx[:head_sha]) })
     assert_equal 0, status, err
     assert_equal "webauthn+totp", JSON.parse(out)["kind"]
     assert_match(/approve on your phone/, err)
     body = Canonical.parse(seen.first)
     assert_equal "repo:github.com/a/b", body["repo"], "the repo comes from the PR URL, not the local origin"
-    assert_equal SHA, body["sha"]
+    assert_equal fx[:head_sha], body["sha"]
     assert_equal "main", body["base"]
     assert_equal "Add a thing", body["pr_title"]
-    assert_equal [ "a.md", "scripts/z.rb" ], body["files"]
+    assert_equal [ "a.md", "scripts/z.rb" ], body["files"], "the signed list is the local diff of the head"
   end
 
   def test_request_for_a_carve_out_binds_the_pr_head_and_refuses_another_sha
+    fx = fixture_pr
     other = "c" * 40
-    status, _, err = cli(%W[request --type carve-out --summary merge --pr-url #{PR} --sha #{other} --repo #{@repo}], io: { gh: fake_gh })
+    status, _, err = cli(%W[request --type carve-out --summary merge --pr-url #{PR} --sha #{other} --repo #{fx[:checkout]}], io: { gh: fake_gh(head: fx[:head_sha]) })
     assert_equal 2, status
-    assert_match(/not the PR head #{SHA}/, err)
+    assert_match(/not the PR head #{fx[:head_sha]}/, err)
     seen = []
-    status, = cli(%W[request --type carve-out --summary merge --pr-url #{PR} --repo #{@repo}], io: { sleeper: approving_sleeper(seen), gh: fake_gh(head: other) })
+    status, = cli(%W[request --type carve-out --summary merge --pr-url #{PR} --repo #{fx[:checkout]}],
+                  io: { sleeper: approving_sleeper(seen), gh: fake_gh(head: fx[:head_sha]) })
     assert_equal 0, status
-    assert_equal other, Canonical.parse(seen.first)["sha"], "no --sha: the PR head, never the working tree HEAD"
+    assert_equal fx[:head_sha], Canonical.parse(seen.first)["sha"], "no --sha: the PR head, never the working tree HEAD"
   end
 
   def test_request_for_a_carve_out_refuses_when_the_head_moves_while_the_files_are_read
-    heads = [ SHA, "c" * 40 ]
-    moving = lambda do |*args|
-      next fake_gh(head: heads.shift || "c" * 40).call(*args) if args.first(2) == %w[pr view]
-
-      fake_gh.call(*args)
-    end
-    status, _, err = cli(%W[request --type carve-out --summary merge --pr-url #{PR} --repo #{@repo}], io: { gh: moving })
+    fx = fixture_pr
+    heads = [ fx[:head_sha], "c" * 40 ]
+    moving = ->(*args) { fake_gh(head: heads.shift || "c" * 40).call(*args) }
+    status, _, err = cli(%W[request --type carve-out --summary merge --pr-url #{PR} --repo #{fx[:checkout]}], io: { gh: moving })
     assert_equal 2, status
     assert_match(/head moved/, err)
+  end
+
+  def test_request_for_a_carve_out_refuses_from_a_checkout_that_cannot_fetch_the_pr
+    fx = fixture_pr
+    git!(fx[:checkout], "config", "--unset-all", "url.#{fx[:origin]}.insteadOf")
+    status, _, err = cli(%W[request --type carve-out --summary merge --pr-url #{PR} --repo #{fx[:checkout]}], io: { gh: fake_gh(head: fx[:head_sha]) })
+    assert_equal 2, status
+    assert_match(/run the request from a checkout of the PR's repository/, err)
+    status, _, err = cli(%W[request --type carve-out --summary merge --pr-url #{PR} --repo #{@repo}], io: { gh: fake_gh(head: fx[:head_sha]) })
+    assert_equal 2, status
+    assert_match(/run the request from a checkout/, err)
   end
 
   def test_the_client_refuses_a_request_over_the_shared_limit_before_sending
@@ -562,13 +579,11 @@ class ApprovalConsoleRemoteTest < Minitest::Test
     refute sent
   end
 
-  def test_request_for_a_carve_out_fails_closed_when_the_pr_facts_are_unreadable
-    big = Array.new(3) { |i| { "filename" => "f#{i}" } }
-    [ fake_gh(files: big, changed: 3000), fake_gh(files: big, changed: 5), ->(*) { raise ChangePrFacts::Unreadable, "gh down" } ].each do |gh|
-      status, _, err = cli(%W[request --type carve-out --summary merge --pr-url #{PR} --repo #{@repo}], io: { gh: gh })
-      assert_equal 2, status
-      assert_match(/refusing request/, err)
-    end
+  def test_request_for_a_carve_out_fails_closed_when_gh_cannot_read_the_pr
+    gh = ->(*) { raise ChangePrFacts::Unreadable, "gh down" }
+    status, _, err = cli(%W[request --type carve-out --summary merge --pr-url #{PR} --repo #{@repo}], io: { gh: gh })
+    assert_equal 2, status
+    assert_match(/refusing request/, err)
   end
 
   def test_request_for_a_release_signs_the_tag_and_the_commit

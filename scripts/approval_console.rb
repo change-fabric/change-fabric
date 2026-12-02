@@ -383,7 +383,7 @@ module ApprovalConsoleCli
   def request_attrs(opts, gh = nil)
     root = File.expand_path(opts[:repo] || Dir.pwd)
     return run_script_attrs(opts, root) if opts[:type] == 'run-script'
-    return carve_out_attrs(opts, gh || ChangePrFacts.method(:gh)) if opts[:type] == 'carve-out'
+    return carve_out_attrs(opts, gh || ChangePrFacts.method(:gh), root) if opts[:type] == 'carve-out'
     return grant_attrs(opts, root) if opts[:type] == 'grant'
     return autopilot_attrs(opts, root) if opts[:type] == 'autopilot'
 
@@ -433,19 +433,29 @@ module ApprovalConsoleCli
   end
 
   # The sha is the PR's head as GitHub reports it, never the working tree's
-  # HEAD; a --sha that differs is refused. The repo comes from the PR URL, and
-  # the changed files and base are signed so the phone shows what GitHub has.
-  def carve_out_attrs(opts, gh)
+  # HEAD; a --sha that differs is refused. The repo comes from the PR URL. The
+  # signed files are computed in this checkout for that exact head, the same
+  # way the merge guard does, so request and guard agree.
+  def carve_out_attrs(opts, gh, root)
     head = ChangePrFacts.head(opts[:pr_url], runner: gh)
     raise RequestRefused, "--sha #{opts[:sha]} is not the PR head #{head[:sha]}" if opts[:sha] && opts[:sha] != head[:sha]
 
-    files = ChangePrFacts.files(opts[:pr_url], runner: gh)
-    # A push or rebase between the two reads would pair this sha with another
-    # head's files, so the head read again must be the same.
+    files = carve_out_files(opts[:pr_url], head, root)
+    # A push, rebase or retarget between the two reads would pair this sha with
+    # another head's files, so the head read again must be the same.
     raise RequestRefused, 'the PR head moved while its files were read; run the request again' unless ChangePrFacts.head(opts[:pr_url], runner: gh) == head
 
     { 'type' => 'carve-out', 'repo' => ChangePrFacts.repo_id(opts[:pr_url]), 'sha' => head[:sha], 'profile' => opts[:profile],
       'summary' => opts[:summary], 'pr_url' => opts[:pr_url], 'pr_title' => head[:title], 'base' => head[:base], 'files' => files }
+  end
+
+  # The files the exact head changes against its base, from the same local
+  # computation the merge guard uses (ChangePrFacts.local_change).
+  def carve_out_files(pr_url, head, root)
+    remote = ChangePolicy::Source.for_pr_url(root, pr_url).remote
+    ChangePrFacts.local_change(root, head_sha: head[:sha], base_branch: head[:base], remote: remote)
+  rescue ChangePrFacts::Unreadable, ChangePolicy::Unreadable
+    raise RequestRefused, "run the request from a checkout of the PR's repository"
   end
 
   def git_head(root)

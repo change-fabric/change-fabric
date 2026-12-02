@@ -3,6 +3,7 @@
 
 require 'json'
 require 'open3'
+require 'securerandom'
 
 # Shared plumbing for the two content-diff merge hooks (change_stale_remind.rb,
 # change_post_merge_check.rb): resolving the repo root, the PR a `gh pr merge`
@@ -39,23 +40,60 @@ module ChangePrFacts
     raise Unreadable, "gh pr view returned unreadable JSON (#{e.message})"
   end
 
-  # The sorted, unique file names a PR changes, both `filename` and
-  # `previous_filename` for a rename. Fails closed (Unreadable) at 3000 files
-  # (the API limit), when the PR's own changed_files count is not matched by
-  # the pages (a truncated page), or on any gh or JSON error.
-  def files(url, runner: method(:gh))
-    host, owner, name, number = require_pr_url(url)
-    path = "repos/#{owner}/#{name}/pulls/#{number}"
-    args = host == 'github.com' ? [] : [ '--hostname', host ]
-    count = Integer(runner.call('api', *args, path, '--jq', '.changed_files').strip, 10)
-    raise Unreadable, "#{url} changes #{count} files; the API lists at most #{MAX_FILES}" if count >= MAX_FILES
+  FULL_SHA = /\A(\h{40}|\h{64})\z/
+  GIT_ENV = { 'GIT_TERMINAL_PROMPT' => '0' }.freeze
 
-    entries = JSON.parse(runner.call('api', *args, "#{path}/files", '--paginate', '--slurp')).flatten
-    raise Unreadable, "the file list for #{url} is truncated (#{entries.size} of #{count})" unless entries.size == count
+  # The sorted, unique file names the exact commit `head_sha` changes against
+  # its merge base with the PR's base branch, computed in the local checkout:
+  # nothing about the head, base or file list is taken from the PR API except
+  # the base branch's name. Fetches `refs/heads/<base_branch>` and `head_sha`
+  # from `remote` (the PR's own repository), requires the fetched head to be
+  # exactly `head_sha`, computes the merge base locally and requires it to be an
+  # ancestor of the fetched base tip. `--no-renames` lists both names of a
+  # rename. Any failure raises Unreadable, so a caller fails closed. `git` is
+  # the runner, `(root, *args) -> [stdout, ok]`.
+  def local_change(root, head_sha:, base_branch:, remote:, git: method(:run_git))
+    raise Unreadable, "#{head_sha.inspect} is not a full commit sha" unless FULL_SHA.match?(head_sha.to_s)
 
-    entries.flat_map { |entry| [ entry['filename'], entry['previous_filename'] ] }.compact.uniq.sort
-  rescue JSON::ParserError, ArgumentError, TypeError => e
-    raise Unreadable, "the file list for #{url} is unreadable (#{e.message})"
+    base = base_branch.to_s
+    ok = !base.empty? && !base.start_with?('-') && git.call(root, 'check-ref-format', "refs/heads/#{base}").last
+    raise Unreadable, "#{base.inspect} is not a usable base branch name" unless ok
+
+    tip = fetch_base_and_head(root, remote, base, head_sha, git)
+    raise Unreadable, "#{head_sha} is not the commit fetched from #{remote}" unless checked(git, root, 'rev-parse', '--verify', "#{head_sha}^{commit}") == head_sha
+
+    merge_base = checked(git, root, 'merge-base', tip, head_sha)
+    raise Unreadable, "the merge base #{merge_base} is not an ancestor of the base tip" unless git.call(root, 'merge-base', '--is-ancestor', merge_base, tip).last
+
+    names = checked(git, root, 'diff', '--name-only', '--no-renames', '--no-ext-diff', '--ignore-submodules=none', '-z', merge_base, head_sha, '--', strip: false)
+    files = names.split("\0").reject(&:empty?).uniq.sort
+    raise Unreadable, "#{head_sha} changes #{files.size} files; at most #{MAX_FILES} can be signed" if files.size > MAX_FILES
+
+    files
+  end
+
+  # Fetches the base branch into a private ref (removed again) and the head by
+  # sha, and returns the base tip the fetch brought.
+  def fetch_base_and_head(root, remote, base, head_sha, git)
+    ref = "refs/cf/merge-guard/#{Process.pid}-#{SecureRandom.hex(6)}"
+    checked(git, root, 'fetch', '--quiet', '--no-tags', '--', remote.to_s, "+refs/heads/#{base}:#{ref}", head_sha, what: "fetch of #{base} and #{head_sha} from #{remote}")
+    checked(git, root, 'rev-parse', '--verify', "#{ref}^{commit}")
+  ensure
+    git.call(root, 'update-ref', '-d', ref) if ref
+  end
+
+  def checked(git, root, *args, strip: true, what: "git #{args.first}")
+    out, ok = git.call(root, *args)
+    raise Unreadable, "#{what} failed" unless ok
+
+    strip ? out.strip : out
+  end
+
+  def run_git(root, *args)
+    out, _err, status = Open3.capture3(GIT_ENV, 'git', '-C', root.to_s, *args)
+    [ out, status.success? ]
+  rescue SystemCallError => e
+    raise Unreadable, "git is unavailable (#{e.message})"
   end
 
   def require_pr_url(url) = parse_url(url) || raise(Unreadable, "#{url} is not a pull request URL")

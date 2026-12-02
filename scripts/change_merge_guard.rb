@@ -105,7 +105,7 @@ class ChangeMergeGuard
   # always classified, since every governed repo has policy files. A standing
   # override does not waive it.
   def carve_out_violation(policy, base, sha, url)
-    files = changed_files(url)
+    files = changed_files(url, base, sha)
     hits = files.select { |file| policy.carve_out?(file) }
     return nil if hits.empty?
 
@@ -164,7 +164,23 @@ class ChangeMergeGuard
     ChangeAutopilot.waive!(gate, project: root, guard: 'change_merge_guard', detail: detail, command: command, session: @event['session_id'])
   end
 
-  def changed_files(url) = ChangePrFacts.files(url)
+  # The PR's changed files, computed locally for the exact commit being merged
+  # (ChangePrFacts.local_change): the `--match-head-commit` sha when it is a full
+  # sha, else the head just read. The base branch and head are then read again
+  # and must not have changed, so the list describes the head and base the PR
+  # still has. Unreadable (no fetch, a moved head or base) denies the merge.
+  def changed_files(url, base, head)
+    root = repo_root or raise ChangePrFacts::Unreadable, 'no git checkout to compute the change in'
+    given = match_head_commit(command)
+    head_sha = given.to_s.match?(ChangePrFacts::FULL_SHA) ? given : head
+    files = ChangePrFacts.local_change(root, head_sha: head_sha, base_branch: base, remote: ChangePolicy::Source.for_pr_url(root, url).remote)
+    again = pr_facts or raise ChangePrFacts::Unreadable, 'the PR could not be read again after its files were computed'
+    raise ChangePrFacts::Unreadable, 'the PR base changed while it was being checked' unless again[0] == base
+    raise ChangePrFacts::Unreadable, 'the PR head changed while it was being checked' unless again[1] == head
+
+    files
+  end
+
   def carve_out_store = ChangeCarveOutStore.new
   def proof_store = ApprovalConsole::LocalStore.new
 

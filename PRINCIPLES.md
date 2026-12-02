@@ -135,7 +135,10 @@ carve-out (paths in `CHANGE.md`). The policy files are always carve-outs, listed
 or not: the repo-root `CHANGE.md` and every app config `change_config.apps`
 registers, and no autopilot waives them. The merge guard merges it only at the head
 Patrick's phone approved, with `--match-head-commit <sha>`, failing closed on
-a gh error.
+a gh error. Whether a PR is a carve-out is decided from a local
+`git diff --name-only` of that exact head against a locally computed merge
+base (base branch and head fetched by name and sha), never from the API file
+list; a head or base that changes between reads, or a fetch that fails, denies.
 
 Enforcer: scripts/change_merge_guard.rb, scripts/change_policy.rb, CHANGE.md
 
