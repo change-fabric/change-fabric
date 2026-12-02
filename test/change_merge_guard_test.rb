@@ -33,6 +33,9 @@ class StubMergeGuard < ChangeMergeGuard
   def pr_facts = @pr
   # The PR touches no policy file unless a test says otherwise.
   def changed_files(_url, _base = nil, _head = nil) = []
+  # The policy tests below are not about the exact-head flag; the carve-out and
+  # head-bound classes test it with the real check.
+  def match_head_violation(_sha) = nil
 
   def base_policy(root, _base, _repo = nil)
     @stub_base_policy == :same_as_root ? ChangePolicy.for_repo(root) : @stub_base_policy
@@ -385,6 +388,7 @@ class ChangeMergeGuardCarveOutTest < Minitest::Test
     private
 
     def changed_files(url, _base = nil, _head = nil) = @files.respond_to?(:call) ? @files.call(url) : @files
+    def match_head_violation(sha) = ChangeMergeGuard.instance_method(:match_head_violation).bind_call(self, sha)
     def proof_store = @proof_store
   end
 
@@ -475,11 +479,11 @@ class ChangeMergeGuardCarveOutTest < Minitest::Test
   end
 
   def test_a_pr_outside_the_carve_out_paths_is_unchanged
-    assert_nil verdict("gh pr merge 612 --squash", files: [ "docs/a.md" ])
+    assert_nil verdict("gh pr merge 612 --squash --match-head-commit #{HEAD}", files: [ "docs/a.md" ])
   end
 
   def test_a_repo_without_a_carve_out_list_is_unaffected
-    event = { "tool_name" => "Bash", "tool_input" => { "command" => "gh pr merge 612 --squash" } }
+    event = { "tool_name" => "Bash", "tool_input" => { "command" => "gh pr merge 612 --squash --match-head-commit #{HEAD}" } }
     io = StringIO.new
     Guard.new(event, root: @root, pr: [ "main", HEAD, PR_URL ], base_policy: policy(paths: []), files: CARVE, proof_store: @store).emit(io)
     assert_empty io.string
@@ -506,12 +510,12 @@ class ChangeMergeGuardCarveOutTest < Minitest::Test
   end
 
   def test_an_unlisted_repo_still_merges_other_files_freely
-    assert_nil unlisted_verdict([ "README.md", "scripts/x.rb" ], command: "gh pr merge 612 --squash")
+    assert_nil unlisted_verdict([ "README.md", "scripts/x.rb" ], command: "gh pr merge 612 --squash --match-head-commit #{HEAD}")
   end
 
   def test_a_registered_app_config_edit_is_denied
     assert_match(%r{carve-out \(apps/web/CHANGE.app.yml\)}, unlisted_verdict([ "apps/web/CHANGE.app.yml" ], base_policy: app_policy))
-    assert_nil unlisted_verdict([ "apps/other/CHANGE.app.yml" ], base_policy: app_policy, command: "gh pr merge 612 --squash")
+    assert_nil unlisted_verdict([ "apps/other/CHANGE.app.yml" ], base_policy: app_policy, command: "gh pr merge 612 --squash --match-head-commit #{HEAD}")
   end
 
   def test_an_explicit_list_adds_to_the_policy_files
@@ -519,7 +523,7 @@ class ChangeMergeGuardCarveOutTest < Minitest::Test
     assert_match(/carve-out \(hooks\/a.rb\)/, unlisted_verdict([ "hooks/a.rb" ], base_policy: both))
     assert_match(/carve-out \(CHANGE.md\)/, unlisted_verdict([ "CHANGE.md" ], base_policy: both))
     assert_match(%r{carve-out \(apps/web/CHANGE.app.yml\)}, unlisted_verdict([ "apps/web/CHANGE.app.yml" ], base_policy: both))
-    assert_nil unlisted_verdict([ "docs/a.md" ], base_policy: both, command: "gh pr merge 612 --squash")
+    assert_nil unlisted_verdict([ "docs/a.md" ], base_policy: both, command: "gh pr merge 612 --squash --match-head-commit #{HEAD}")
   end
 
   def test_an_unlisted_repo_fails_closed_when_files_cannot_be_classified
@@ -545,12 +549,12 @@ class ChangeMergeGuardCarveOutTest < Minitest::Test
     seen = []
     stub = lambda do |*args|
       seen << args
-      [ "main\t#{HEAD}\t#{PR_URL}\n", "", Struct.new(:success?).new(true) ]
+      [ "main\t#{HEAD}\t#{PR_URL}\t3\n", "", Struct.new(:success?).new(true) ]
     end
     original = Open3.method(:capture3)
     Open3.define_singleton_method(:capture3, &stub)
     begin
-      assert_equal [ "main", HEAD, PR_URL ], guard.send(:pr_facts)
+      assert_equal [ "main", HEAD, PR_URL, "3" ], guard.send(:pr_facts)
     ensure
       Open3.define_singleton_method(:capture3, original)
     end
@@ -690,33 +694,35 @@ end
 require_relative "support/pr_git_fixture"
 
 # The file list the guard classifies from is computed locally for the exact
-# head being merged (P2): a real fixture repo stands in for the PR's
-# repository, gh's two reads are scripted, and nothing comes from an API list.
+# head it read from the PR (P2): a real fixture repo stands in for the PR's
+# repository (through the constructor's fetch_url seam, never git config), gh's
+# reads are scripted, and nothing comes from an API list.
 class ChangeMergeGuardHeadBoundTest < Minitest::Test
   include PhoneConsole
   include PrGitFixture
 
-  PR_URL = "https://github.com/acme/widgets/pull/612"
   REPO = "repo:github.com/acme/widgets"
   GUARD_FILE = "scripts/change_merge_guard.rb"
 
   # `reads` are what gh would answer to successive `pr view` calls, the last
-  # one repeating.
+  # one repeating. `api` answers the API's base ref.
   class LocalGuard < ChangeMergeGuard
-    def initialize(event, root:, reads:, base_policy:, proof_store:)
-      super(event)
+    def initialize(event, root:, reads:, base_policy:, proof_store:, api:, fetch_url:)
+      super(event, fetch_url: fetch_url)
       @root = root
       @reads = reads.dup
       @base_policy = base_policy
       @proof_store = proof_store
+      @api = api
     end
 
     private
 
     def repo_root = @root
-    def pr_facts = @reads.size > 1 ? @reads.shift : @reads.first
+    def pr_facts = @reads.size > 1 ? @reads.shift : (raise @reads.first if @reads.first.is_a?(Exception); @reads.first)
     def base_policy(*) = @base_policy
     def proof_store = @proof_store
+    def api_runner = @api
   end
 
   def setup
@@ -726,6 +732,7 @@ class ChangeMergeGuardHeadBoundTest < Minitest::Test
     ENV.delete("CF_ALLOW_UNGATED_MERGE")
     start_phone_console
     @fx = build_pr_fixture(File.join(@home, "fx").tap { |d| FileUtils.mkdir_p(d) }, pr_files: { "docs/a.md" => "x\n" })
+    File.write(File.join(@fx[:checkout], "CHANGE.md"), "---\nchange_policy: {}\n---\n")
   end
 
   def teardown
@@ -749,27 +756,35 @@ class ChangeMergeGuardHeadBoundTest < Minitest::Test
     sha
   end
 
-  def verdict(head, reads: nil, command: nil)
+  def read(head, count: 1, base: "main") = [ base, head, PrGitFixture::PR_URL, count.to_s ]
+
+  def guard(head, reads: nil, command: nil, fetch_url: @fx[:origin], root: @fx[:checkout])
     command ||= "gh pr merge 612 --squash --match-head-commit #{head}"
     event = { "tool_name" => "Bash", "tool_input" => { "command" => command } }
+    LocalGuard.new(event, root: root, reads: reads || [ read(head) ], base_policy: policy, proof_store: @store,
+                          api: fake_api(@fx), fetch_url: fetch_url)
+  end
+
+  def verdict(head, **opts)
     io = StringIO.new
-    guard = LocalGuard.new(event, root: @fx[:checkout], reads: reads || [ [ "main", head, PR_URL ] ], base_policy: policy, proof_store: @store)
-    guard.emit(io)
+    guard(head, **opts).emit(io)
     io.string.empty? ? nil : JSON.parse(io.string).dig("hookSpecificOutput", "permissionDecisionReason")
   end
 
   def approve(head, files)
-    attrs = { "type" => "carve-out", "repo" => REPO, "sha" => head, "profile" => nil, "summary" => "merge", "pr_url" => PR_URL,
+    attrs = { "type" => "carve-out", "repo" => REPO, "sha" => head, "profile" => nil, "summary" => "merge", "pr_url" => PrGitFixture::PR_URL,
               "pr_title" => "Guard change", "base" => "main", "files" => files }
     ChangeCarveOutStore.new.record(repo: REPO, pr: "612", sha: head, proof: phone_proof(attrs), policy_sha: POLICY_SHA, recorded_by: "t")
   end
 
+  # ----- classification from the real head ---------------------------------
+
   def test_a_guardrail_file_present_only_in_the_real_head_is_classified_locked_and_a_carve_out
     head = head_touching_the_guard
-    files = ChangePrFacts.local_change(@fx[:checkout], head_sha: head, base_branch: "main", remote: PrGitFixture::PR_REPO_URL)
+    files = guard(head, reads: [ read(head, count: 2) ]).send(:changed_files, PrGitFixture::PR_URL, "main", head)
     assert_includes files, GUARD_FILE
     assert ChangeAutopilot.locked_path?(GUARD_FILE)
-    assert_match(/carve-out \(#{Regexp.escape(GUARD_FILE)}\): no phone-approved carve-out is recorded/, verdict(head))
+    assert_match(/carve-out \(#{Regexp.escape(GUARD_FILE)}\): no phone-approved carve-out is recorded/, verdict(head, reads: [ read(head, count: 2) ]))
   end
 
   def test_the_same_guard_edit_is_not_a_carve_out_at_the_earlier_head
@@ -780,49 +795,108 @@ class ChangeMergeGuardHeadBoundTest < Minitest::Test
   def test_an_existing_receipt_over_the_same_list_still_verifies
     head = head_touching_the_guard
     approve(head, [ "docs/a.md", GUARD_FILE ])
-    assert_nil verdict(head)
+    assert_nil verdict(head, reads: [ read(head, count: 2) ])
   end
 
   def test_a_receipt_over_a_different_list_is_refused
     head = head_touching_the_guard
     approve(head, [ GUARD_FILE ])
-    assert_match(/files does not match/, verdict(head))
+    assert_match(/files does not match/, verdict(head, reads: [ read(head, count: 2) ]))
   end
 
   def test_a_pr_touching_no_carve_out_path_merges_with_no_carve_out_question
     assert_nil verdict(@fx[:head_sha])
   end
 
+  # ----- P0-1: the classified commit is the head read, never the flag ------
+
+  def test_the_flag_may_not_name_another_commit_than_the_head_the_guard_read
+    head = head_touching_the_guard
+    # the flag names the harmless earlier head while the PR head touches the guard
+    assert_match(/must carry --match-head-commit #{head} exactly once/,
+                 verdict(head, command: "gh pr merge 612 --squash --match-head-commit #{@fx[:head_sha]}"))
+  end
+
+  def test_two_flags_are_refused_whichever_comes_first_and_in_every_spelling
+    head = head_touching_the_guard
+    other = @fx[:head_sha]
+    [ "--match-head-commit #{other} --match-head-commit #{head}", "--match-head-commit #{head} --match-head-commit #{other}",
+      "--match-head-commit=#{other} --match-head-commit=#{head}", "--match-head-commit #{other} --match-head-commit=#{head}",
+      "--match-head-commit #{head} --match-head-commit #{head}" ].each do |flags|
+      assert_match(/exactly once/, verdict(head, command: "gh pr merge 612 --squash #{flags}"), flags)
+    end
+  end
+
+  def test_a_short_sha_and_shell_syntax_in_the_flag_are_refused
+    head = head_touching_the_guard
+    [ head[0, 12], head.upcase, "$HEAD_SHA", "$(git rev-parse HEAD)", "`echo #{head}`", "#{head}$X", "${H:-#{head}}", "" ].each do |value|
+      assert_match(/exactly once/, verdict(head, command: "gh pr merge 612 --squash --match-head-commit=#{value}"), value.inspect)
+    end
+    assert_match(/exactly once/, verdict(head, command: 'gh pr merge 612 --squash --match-head-commit "$SHA"'))
+  end
+
+  def test_the_flag_in_either_spelling_with_the_head_read_is_accepted
+    assert_nil verdict(@fx[:head_sha], command: "gh pr merge 612 --squash --match-head-commit=#{@fx[:head_sha]}")
+    assert_nil verdict(@fx[:head_sha], command: "gh pr merge 612 --squash --match-head-commit #{@fx[:head_sha]}")
+  end
+
+  # ----- P1-2: every governed merge is bound to the classified head --------
+
+  def test_a_merge_without_the_flag_is_refused_even_when_no_carve_out_path_is_touched
+    assert_match(/must carry --match-head-commit #{@fx[:head_sha]} exactly once/, verdict(@fx[:head_sha], command: "gh pr merge 612 --squash"))
+    assert_match(/exactly once/, verdict(@fx[:head_sha], command: "gh pr merge 612 --squash --auto"))
+  end
+
+  # ----- reads and the remote ----------------------------------------------
+
   def test_a_head_that_changes_between_reads_is_refused
     head = head_touching_the_guard
-    reads = [ [ "main", head, PR_URL ], [ "main", @fx[:head_sha], PR_URL ] ]
+    reads = [ read(head, count: 2), read(@fx[:head_sha]) ]
     assert_match(/could not be classified \(the PR head changed while it was being checked\)/, verdict(head, reads: reads))
   end
 
   def test_a_base_retargeted_between_reads_is_refused
-    reads = [ [ "main", @fx[:head_sha], PR_URL ], [ "release", @fx[:head_sha], PR_URL ] ]
+    reads = [ read(@fx[:head_sha]), read(@fx[:head_sha], base: "release") ]
     assert_match(/could not be classified \(the PR base changed while it was being checked\)/, verdict(@fx[:head_sha], reads: reads))
   end
 
   def test_a_second_read_that_fails_is_refused
-    reads = [ [ "main", @fx[:head_sha], PR_URL ], nil ]
-    assert_match(/could not be read again/, verdict(@fx[:head_sha], reads: reads))
+    assert_match(/could not be read again/, verdict(@fx[:head_sha], reads: [ read(@fx[:head_sha]), nil ]))
   end
 
   def test_an_unreachable_remote_denies_the_merge
-    git!(@fx[:checkout], "config", "url.#{File.join(@home, 'gone')}.insteadOf", PrGitFixture::PR_REPO_URL)
-    git!(@fx[:checkout], "config", "--unset-all", "url.#{@fx[:origin]}.insteadOf")
-    assert_match(/could not be classified \(fetch of main/, verdict(@fx[:head_sha]))
+    assert_match(/could not be classified \(fetch of main/, verdict(@fx[:head_sha], fetch_url: File.join(@home, "gone")))
   end
 
-  def test_an_unfetchable_match_head_commit_denies_the_merge
+  def test_an_unfetchable_head_denies_the_merge
     unknown = "e" * 40
-    assert_match(/could not be classified/, verdict(@fx[:head_sha], command: "gh pr merge 612 --squash --match-head-commit #{unknown}"))
+    assert_match(/could not be classified/, verdict(unknown, reads: [ read(unknown) ]))
   end
 
-  def test_the_list_comes_from_the_match_head_commit_when_it_is_a_full_sha
-    head = head_touching_the_guard
-    reads = [ [ "main", @fx[:head_sha], PR_URL ] ]
-    assert_match(/carve-out \(#{Regexp.escape(GUARD_FILE)}\)/, verdict(@fx[:head_sha], reads: reads, command: "gh pr merge 612 --squash --match-head-commit #{head}"))
+  def test_the_callers_checkout_is_not_consulted_for_the_change
+    FileUtils.rm_rf(File.join(@fx[:checkout], ".git"))
+    assert_nil verdict(@fx[:head_sha])
+  end
+
+  # ----- tripwire: the API's count must agree ------------------------------
+
+  def test_an_empty_local_list_for_a_pr_the_api_says_changes_files_is_refused
+    git!(@fx[:origin], "checkout", "-q", "main")
+    same_as_base = git!(@fx[:origin], "rev-parse", "main")
+    assert_match(/API but none were found locally/, verdict(same_as_base, reads: [ read(same_as_base, count: 3) ]))
+  end
+
+  def test_a_differing_count_is_refused
+    assert_match(/the API counts 5 changed files, the local diff 1/, verdict(@fx[:head_sha], reads: [ read(@fx[:head_sha], count: 5) ]))
+    assert_match(/count could not be read/, verdict(@fx[:head_sha], reads: [ [ "main", @fx[:head_sha], PrGitFixture::PR_URL, nil ] ]))
+  end
+
+  # ----- P1-1: a failure of the guard itself fails closed ------------------
+
+  def test_a_crash_denies_for_a_governed_repo_and_allows_an_ungoverned_one
+    reads = [ RuntimeError.new("boom") ]
+    assert_match(/the merge guard failed \(RuntimeError\)/, verdict(@fx[:head_sha], reads: reads))
+    FileUtils.rm(File.join(@fx[:checkout], "CHANGE.md"))
+    assert_nil verdict(@fx[:head_sha], reads: reads)
   end
 end

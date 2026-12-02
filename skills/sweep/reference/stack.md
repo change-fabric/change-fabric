@@ -167,7 +167,7 @@ Read `ChangePolicy.for_repo(root)`.
 - `change_policy.gate.require_on` is available from spec 0.14.0. When it is
   absent the gate applies to every merge (`every_merge`); `promotion` skips
   the gate for a PR merge into trunk.
-- Then `gh pr merge <n> --squash --admin`.
+- Then `gh pr merge <n> --squash --admin --match-head-commit <head sha>`.
 
 **Landing your first change_policy.** cf:change runs a `boot` step or a
 `command` lane entry only when it matches origin/<trunk>, or when a human has

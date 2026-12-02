@@ -32,8 +32,11 @@ require_relative 'approval_console/proof_check'
 class ChangeMergeGuard
   EVENT = 'PreToolUse'
 
-  def initialize(event)
+  # `fetch_url` replaces the canonical https URL the change is fetched from; only
+  # tests pass it, there is no environment or config way to set it.
+  def initialize(event, fetch_url: nil)
     @event = event
+    @fetch_url = fetch_url
   end
 
   def emit(io = $stdout)
@@ -43,8 +46,9 @@ class ChangeMergeGuard
 
     reason = violation
     io.puts(JSON.generate(deny(reason))) if reason
-  rescue StandardError
-    nil
+  rescue StandardError => e
+    # A governed repo fails closed on any failure of the guard itself.
+    io.puts(JSON.generate(deny(crash_violation(e)))) if governed?
   end
 
   private
@@ -64,6 +68,9 @@ class ChangeMergeGuard
     policy = base_policy(root, base, url)
     return unreadable_violation(root, base) if policy == :unreadable
     return nil if policy.nil?
+
+    unbound = match_head_violation(sha)
+    return unbound if unbound
 
     carve_out = carve_out_violation(policy, base, sha, url)
     return carve_out if carve_out
@@ -122,7 +129,6 @@ class ChangeMergeGuard
 
   def carve_out_problem(policy, base, sha, url, files)
     return "a carve-out must merge now, not with --auto: auto-merge lands a later head than the one approved." if GuardedCommand.tokens(command).include?('--auto')
-    return "the merge must carry --match-head-commit #{sha} (the head the approval binds)." unless match_head_commit(command) == sha
     return nil if autopilot_waives?(policy, files, sha, url)
 
     repo = ChangePrFacts.repo_id(url)
@@ -164,34 +170,60 @@ class ChangeMergeGuard
     ChangeAutopilot.waive!(gate, project: root, guard: 'change_merge_guard', detail: detail, command: command, session: @event['session_id'])
   end
 
-  # The PR's changed files, computed locally for the exact commit being merged
-  # (ChangePrFacts.local_change): the `--match-head-commit` sha when it is a full
-  # sha, else the head just read. The base branch and head are then read again
-  # and must not have changed, so the list describes the head and base the PR
-  # still has. Unreadable (no fetch, a moved head or base) denies the merge.
+  # The PR's changed files, computed locally (ChangePrFacts.local_change) for the
+  # head the guard read from the PR, never for a value the command supplies. The
+  # PR is then read again: its base branch and head must be what was classified,
+  # and the API's changed-file count must agree with the local one (an empty local
+  # list for a PR the API says changes files, or any count difference, denies).
+  # Unreadable (no fetch, a deadline, a moved head or base) denies the merge.
   def changed_files(url, base, head)
-    root = repo_root or raise ChangePrFacts::Unreadable, 'no git checkout to compute the change in'
-    given = match_head_commit(command)
-    head_sha = given.to_s.match?(ChangePrFacts::FULL_SHA) ? given : head
-    files = ChangePrFacts.local_change(root, head_sha: head_sha, base_branch: base, remote: ChangePolicy::Source.for_pr_url(root, url).remote)
+    change = ChangePrFacts.local_change(url: url, head_sha: head, base_branch: base, gh: api_runner, remote_url: @fetch_url)
     again = pr_facts or raise ChangePrFacts::Unreadable, 'the PR could not be read again after its files were computed'
     raise ChangePrFacts::Unreadable, 'the PR base changed while it was being checked' unless again[0] == base
     raise ChangePrFacts::Unreadable, 'the PR head changed while it was being checked' unless again[1] == head
 
-    files
+    count = Integer(again[3].to_s, 10)
+    raise ChangePrFacts::Unreadable, "the PR has #{count} changed files by the API but none were found locally" if change.files.empty? && count.positive?
+    raise ChangePrFacts::Unreadable, "the API counts #{count} changed files, the local diff #{change.entries}" unless count == change.entries
+
+    change.files
+  rescue ArgumentError
+    raise ChangePrFacts::Unreadable, 'the PR changed-file count could not be read'
+  end
+
+  def api_runner = ChangePrFacts.method(:gh)
+
+  # Every merge into a governed repo must carry exactly one `--match-head-commit`
+  # whose value is the full sha of the head the guard read, so GitHub merges the
+  # commit that was classified. A duplicate, a spaced and an `=` form together, a
+  # short sha, anything with shell syntax in it, or another sha denies.
+  def match_head_violation(sha)
+    values = match_head_values(command)
+    return nil if values.size == 1 && values.first.match?(/\A\h{40}\z/) && values.first == sha
+
+    "the merge must carry --match-head-commit #{sha} exactly once: the full sha of the head the guard read, spelled out " \
+      "(no variable or substitution), so GitHub merges the commit that was checked. #{escape_note}"
+  end
+
+  # Every value given to `--match-head-commit` (spaced or `=` form), in order.
+  def match_head_values(cmd)
+    tokens = GuardedCommand.tokens(cmd)
+    tokens.each_with_index.filter_map do |token, index|
+      if token == '--match-head-commit' then tokens[index + 1].to_s
+      elsif token.start_with?('--match-head-commit=') then token.split('=', 2).last.to_s
+      end
+    end
+  end
+
+  # A governed repo (CHANGE.md in the checkout) whose guard failed outright is denied.
+  def governed? = !repo_root.nil? && File.exist?(File.join(repo_root, 'CHANGE.md'))
+
+  def crash_violation(error)
+    "the merge guard failed (#{error.class}) and fails closed for this governed repo. #{escape_note}"
   end
 
   def carve_out_store = ChangeCarveOutStore.new
   def proof_store = ApprovalConsole::LocalStore.new
-
-  # The sha after `--match-head-commit` (or `=`) on the merge command, or nil.
-  def match_head_commit(cmd)
-    tokens = GuardedCommand.tokens(cmd)
-    idx = tokens.index('--match-head-commit')
-    return tokens[idx + 1] if idx
-
-    tokens.find { |token| token.start_with?('--match-head-commit=') }&.split('=', 2)&.last
-  end
 
   # Fail-closed only when this repo is otherwise governed at all (a
   # working-tree CHANGE.md exists); an unrelated repo that never opted into
@@ -327,12 +359,13 @@ class ChangeMergeGuard
     ref = merge_ref(command)
     args = [ 'gh', 'pr', 'view' ]
     args << ref if ref
-    args += [ '--json', 'baseRefName,headRefOid,url', '-q', '.baseRefName + "\t" + .headRefOid + "\t" + .url' ]
+    args += [ '--json', 'baseRefName,headRefOid,url,changedFiles',
+              '-q', '.baseRefName + "\t" + .headRefOid + "\t" + .url + "\t" + (.changedFiles | tostring)' ]
     out, _err, status = Open3.capture3(*args, chdir: repo_root || command_dir)
     return nil unless status.success?
 
-    base, sha, url = out.strip.split("\t", 3)
-    base && sha ? [ base, sha, url ] : nil
+    base, sha, url, count = out.strip.split("\t", 4)
+    base && sha ? [ base, sha, url, count ] : nil
   rescue StandardError
     nil
   end

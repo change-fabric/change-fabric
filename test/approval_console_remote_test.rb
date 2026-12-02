@@ -485,19 +485,29 @@ class ApprovalConsoleRemoteTest < Minitest::Test
 
   PR = "https://github.com/a/b/pull/1"
 
-  # A stand-in for `gh pr view`. The changed files are never asked of gh: the
-  # request computes them locally for the head (see fixture_pr).
-  def fake_gh(head: SHA)
-    ->(*_args) { JSON.generate("headRefOid" => head, "baseRefName" => "main", "title" => "Add a thing") }
+  # A stand-in for `gh`: pr view, and the API's ref for the base branch. The
+  # changed files are never asked of gh: the request computes them for the head
+  # in a scratch repository (see fixture_pr).
+  def fake_gh(head: SHA, tip: nil)
+    lambda do |*args|
+      next "#{tip}\n" if args.first == "api" && tip
+
+      raise ChangePrFacts::Unreadable, "unexpected gh call #{args.first(2)}" unless args.first(2) == %w[pr view]
+
+      JSON.generate("headRefOid" => head, "baseRefName" => "main", "title" => "Add a thing")
+    end
   end
 
-  # A checkout whose PR (https://github.com/a/b/pull/1) is a local fixture
-  # repo: main, and a head that adds scripts/z.rb and a.md. Returns the fixture.
+  # A fixture PR (https://github.com/a/b/pull/1): main, and a head adding
+  # scripts/z.rb and a.md. The request fetches from the fixture through the
+  # fetch_url seam.
   def fixture_pr
     dir = File.join(@home, "fx")
     FileUtils.mkdir_p(dir)
-    build_pr_fixture(dir, url: "https://github.com/a/b.git", pr_files: { "scripts/z.rb" => "z\n", "a.md" => "a\n" })
+    build_pr_fixture(dir, pr_files: { "scripts/z.rb" => "z\n", "a.md" => "a\n" })
   end
+
+  def request_io(fx, **extra) = { gh: fake_gh(head: fx[:head_sha], tip: fx[:base_sha]), fetch_url: fx[:origin] }.merge(extra)
 
   def approving_sleeper(seen = [])
     lambda do |_s|
@@ -511,8 +521,8 @@ class ApprovalConsoleRemoteTest < Minitest::Test
   def test_request_for_a_carve_out_waits_and_prints_the_verified_proof
     fx = fixture_pr
     seen = []
-    status, out, err = cli(%W[request --type carve-out --summary merge --pr-url #{PR} --sha #{fx[:head_sha]} --repo #{fx[:checkout]}],
-                           io: { sleeper: approving_sleeper(seen), gh: fake_gh(head: fx[:head_sha]) })
+    status, out, err = cli(%W[request --type carve-out --summary merge --pr-url #{PR} --sha #{fx[:head_sha]} --repo #{@repo}],
+                           io: request_io(fx, sleeper: approving_sleeper(seen)))
     assert_equal 0, status, err
     assert_equal "webauthn+totp", JSON.parse(out)["kind"]
     assert_match(/approve on your phone/, err)
@@ -521,18 +531,17 @@ class ApprovalConsoleRemoteTest < Minitest::Test
     assert_equal fx[:head_sha], body["sha"]
     assert_equal "main", body["base"]
     assert_equal "Add a thing", body["pr_title"]
-    assert_equal [ "a.md", "scripts/z.rb" ], body["files"], "the signed list is the local diff of the head"
+    assert_equal [ "a.md", "scripts/z.rb" ], body["files"], "the signed list is the local diff of the head, from a scratch repository"
   end
 
   def test_request_for_a_carve_out_binds_the_pr_head_and_refuses_another_sha
     fx = fixture_pr
     other = "c" * 40
-    status, _, err = cli(%W[request --type carve-out --summary merge --pr-url #{PR} --sha #{other} --repo #{fx[:checkout]}], io: { gh: fake_gh(head: fx[:head_sha]) })
+    status, _, err = cli(%W[request --type carve-out --summary merge --pr-url #{PR} --sha #{other} --repo #{@repo}], io: request_io(fx))
     assert_equal 2, status
     assert_match(/not the PR head #{fx[:head_sha]}/, err)
     seen = []
-    status, = cli(%W[request --type carve-out --summary merge --pr-url #{PR} --repo #{fx[:checkout]}],
-                  io: { sleeper: approving_sleeper(seen), gh: fake_gh(head: fx[:head_sha]) })
+    status, = cli(%W[request --type carve-out --summary merge --pr-url #{PR} --repo #{@repo}], io: request_io(fx, sleeper: approving_sleeper(seen)))
     assert_equal 0, status
     assert_equal fx[:head_sha], Canonical.parse(seen.first)["sha"], "no --sha: the PR head, never the working tree HEAD"
   end
@@ -540,21 +549,27 @@ class ApprovalConsoleRemoteTest < Minitest::Test
   def test_request_for_a_carve_out_refuses_when_the_head_moves_while_the_files_are_read
     fx = fixture_pr
     heads = [ fx[:head_sha], "c" * 40 ]
-    moving = ->(*args) { fake_gh(head: heads.shift || "c" * 40).call(*args) }
-    status, _, err = cli(%W[request --type carve-out --summary merge --pr-url #{PR} --repo #{fx[:checkout]}], io: { gh: moving })
+    inner = fake_gh(head: fx[:head_sha], tip: fx[:base_sha])
+    moving = lambda do |*args|
+      next fake_gh(head: heads.shift || "c" * 40).call(*args) if args.first(2) == %w[pr view]
+
+      inner.call(*args)
+    end
+    status, _, err = cli(%W[request --type carve-out --summary merge --pr-url #{PR} --repo #{@repo}], io: request_io(fx, gh: moving))
     assert_equal 2, status
     assert_match(/head moved/, err)
   end
 
-  def test_request_for_a_carve_out_refuses_from_a_checkout_that_cannot_fetch_the_pr
+  def test_request_for_a_carve_out_refuses_when_the_pr_files_cannot_be_computed
     fx = fixture_pr
-    git!(fx[:checkout], "config", "--unset-all", "url.#{fx[:origin]}.insteadOf")
-    status, _, err = cli(%W[request --type carve-out --summary merge --pr-url #{PR} --repo #{fx[:checkout]}], io: { gh: fake_gh(head: fx[:head_sha]) })
+    status, _, err = cli(%W[request --type carve-out --summary merge --pr-url #{PR} --repo #{@repo}],
+                         io: request_io(fx, fetch_url: File.join(@home, "gone")))
     assert_equal 2, status
-    assert_match(/run the request from a checkout of the PR's repository/, err)
-    status, _, err = cli(%W[request --type carve-out --summary merge --pr-url #{PR} --repo #{@repo}], io: { gh: fake_gh(head: fx[:head_sha]) })
+    assert_match(/files could not be computed from its repository/, err)
+    status, _, err = cli(%W[request --type carve-out --summary merge --pr-url #{PR} --repo #{@repo}],
+                         io: request_io(fx, gh: fake_gh(head: fx[:head_sha], tip: "9" * 40)))
     assert_equal 2, status
-    assert_match(/run the request from a checkout/, err)
+    assert_match(/is not the API's/, err)
   end
 
   def test_the_client_refuses_a_request_over_the_shared_limit_before_sending

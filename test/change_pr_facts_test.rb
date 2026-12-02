@@ -23,63 +23,77 @@ end
 require "tmpdir"
 require_relative "support/pr_git_fixture"
 
-# The head-bound file list: computed locally for the exact head, never taken
-# from the API (git fixture repos, no network).
+# The head-bound file list: computed in a scratch repository the guard owns,
+# for the exact head, never taken from the API and never through the caller's
+# checkout or git configuration (git fixture repos, no network).
 class ChangePrFactsLocalChangeTest < Minitest::Test
   include PrGitFixture
 
-  REMOTE = PrGitFixture::PR_REPO_URL
-
   def setup
     @dir = File.realpath(Dir.mktmpdir)
+    @state = File.join(@dir, "state")
     @fx = build_pr_fixture(@dir)
+    @env = ENV.to_h
+    @home = ENV["HOME"]
+    ENV["HOME"] = File.join(@dir, "home").tap { |h| FileUtils.mkdir_p(h) }
   end
 
-  def teardown = FileUtils.remove_entry(@dir)
+  def teardown
+    ENV["HOME"] = @home
+    ENV.keys.grep(/\AGIT_/).each { |key| ENV.delete(key) }
+    @env.each { |key, value| ENV[key] = value if key.start_with?("GIT_") }
+    FileUtils.remove_entry(@dir)
+  end
 
-  def change(head: @fx[:head_sha], base: "main", remote: REMOTE, **extra)
-    ChangePrFacts.local_change(@fx[:checkout], head_sha: head, base_branch: base, remote: remote, **extra)
+  def change(head: @fx[:head_sha], base: "main", **opts)
+    ChangePrFacts.local_change(url: PrGitFixture::PR_URL, head_sha: head, base_branch: base, remote_url: @fx[:origin],
+                               gh: fake_api(@fx), state_dir: @state, **opts)
+  end
+
+  def files(**opts) = change(**opts).files
+
+  def commit_on_pr(files)
+    git!(@fx[:origin], "checkout", "-q", "pr")
+    write_files!(@fx[:origin], files)
+    git!(@fx[:origin], "add", "-A")
+    git!(@fx[:origin], "commit", "-q", "-m", "more")
+    git!(@fx[:origin], "rev-parse", "HEAD").tap { git!(@fx[:origin], "checkout", "-q", "main") }
   end
 
   def test_lists_what_the_exact_head_changes_against_the_merge_base
-    assert_equal [ "docs/a.md" ], change
+    assert_equal [ "docs/a.md" ], files
+    assert_equal 1, change.entries
   end
 
   def test_a_base_that_moved_on_does_not_list_its_own_changes
-    git!(@fx[:origin], "checkout", "-q", "main")
     write_files!(@fx[:origin], "other.md" => "o\n")
     git!(@fx[:origin], "add", "-A")
     git!(@fx[:origin], "commit", "-q", "-m", "later")
-    assert_equal [ "docs/a.md" ], change
+    assert_equal [ "docs/a.md" ], files
   end
 
   def test_a_guardrail_file_present_only_in_the_real_head_is_listed
-    git!(@fx[:origin], "checkout", "-q", "pr")
-    write_files!(@fx[:origin], "scripts/change_merge_guard.rb" => "# changed\n")
-    git!(@fx[:origin], "add", "-A")
-    git!(@fx[:origin], "commit", "-q", "-m", "guard")
-    real = git!(@fx[:origin], "rev-parse", "HEAD")
-    assert_equal [ "docs/a.md", "scripts/change_merge_guard.rb" ], change(head: real)
-    assert_equal [ "docs/a.md" ], change(head: @fx[:head_sha]), "an earlier head lists only its own changes"
+    real = commit_on_pr("scripts/change_merge_guard.rb" => "# changed\n")
+    assert_equal [ "docs/a.md", "scripts/change_merge_guard.rb" ], files(head: real)
+    assert_equal [ "docs/a.md" ], files(head: @fx[:head_sha]), "an earlier head lists only its own changes"
   end
 
-  def test_a_rename_lists_both_names
+  def test_a_rename_lists_both_names_and_counts_once
     git!(@fx[:origin], "checkout", "-q", "pr")
     git!(@fx[:origin], "mv", "README.md", "docs/readme.md")
     git!(@fx[:origin], "commit", "-q", "-m", "mv")
-    assert_equal [ "README.md", "docs/a.md", "docs/readme.md" ], change(head: git!(@fx[:origin], "rev-parse", "HEAD"))
+    change = change(head: git!(@fx[:origin], "rev-parse", "HEAD"))
+    assert_equal [ "README.md", "docs/a.md", "docs/readme.md" ], change.files
+    assert_equal 2, change.entries
   end
 
   def test_an_unreachable_remote_fails_closed
-    error = assert_raises(ChangePrFacts::Unreadable) { change(remote: File.join(@dir, "missing")) }
+    error = assert_raises(ChangePrFacts::Unreadable) { change(remote_url: File.join(@dir, "missing")) }
     assert_match(/fetch of main/, error.message)
   end
 
-  def test_an_unfetchable_head_sha_fails_closed
+  def test_an_unfetchable_head_sha_and_a_missing_base_branch_fail_closed
     assert_raises(ChangePrFacts::Unreadable) { change(head: "e" * 40) }
-  end
-
-  def test_a_missing_base_branch_fails_closed
     assert_raises(ChangePrFacts::Unreadable) { change(base: "nope") }
   end
 
@@ -91,20 +105,85 @@ class ChangePrFactsLocalChangeTest < Minitest::Test
     end
   end
 
-  def test_a_merge_base_that_is_not_an_ancestor_of_the_base_tip_is_refused
-    unrelated = @fx[:head_sha]
-    lying = lambda do |root, *args|
-      next [ "#{unrelated}\n", true ] if args.first == "merge-base" && args.size == 3
+  def test_a_fetched_base_tip_that_the_api_does_not_confirm_is_refused
+    lying = ->(*) { "#{'9' * 40}\n" }
+    error = assert_raises(ChangePrFacts::Unreadable) { change(gh: lying) }
+    assert_match(/is not the API's/, error.message)
+    assert_raises(ChangePrFacts::Unreadable) { change(gh: ->(*) { raise ChangePrFacts::Unreadable, "gh down" }) }
+  end
 
-      ChangePrFacts.run_git(root, *args).then { |out, ok| args[1] == "--is-ancestor" ? [ out, false ] : [ out, ok ] }
+  def test_a_merge_base_that_is_not_an_ancestor_of_the_base_tip_is_refused
+    lying = lambda do |dir, *args, **kw|
+      next [ "#{@fx[:head_sha]}\n", true ] if args.first == "merge-base" && args.size == 3
+
+      out, ok = ChangePrFacts.run_git(dir, *args, **kw)
+      [ out, args[1] == "--is-ancestor" ? false : ok ]
     end
     error = assert_raises(ChangePrFacts::Unreadable) { change(git: lying) }
     assert_match(/not an ancestor/, error.message)
   end
 
-  def test_no_private_ref_is_left_behind_and_the_working_tree_is_untouched
+  def test_the_deadline_denies_instead_of_running_on
+    assert_raises(ChangePrFacts::Unreadable) { change(deadline: 0) }
+    error = assert_raises(ChangePrFacts::Unreadable) { ChangePrFacts.capture({}, [ "/bin/sleep", "5" ], 0.2) }
+    assert_match(/did not finish/, error.message)
+  end
+
+  def test_nothing_is_left_behind_in_the_state_directory
     change
-    assert_equal "", git!(@fx[:checkout], "for-each-ref", "refs/cf/merge-guard")
-    assert_equal "", git!(@fx[:checkout], "status", "--porcelain")
+    assert_empty Dir.children(File.join(@state, "..", "state")).reject { |name| name.start_with?(".") }
+  end
+
+  # Where the change is computed: the canonical URL, over https only, with the
+  # token in the environment and never on a command line.
+  def test_it_fetches_from_the_canonical_url_with_the_token_off_argv
+    seen = []
+    spy = lambda do |dir, *args, **kw|
+      seen << [ args, kw ]
+      args.include?("fetch") ? [ "", false ] : ChangePrFacts.run_git(dir, *args, **kw)
+    end
+    gh = ->(*args) { args.first(2) == %w[auth token] ? "sekrit-token\n" : raise(ChangePrFacts::Unreadable, "no") }
+    assert_raises(ChangePrFacts::Unreadable) do
+      ChangePrFacts.local_change(url: PrGitFixture::PR_URL, head_sha: @fx[:head_sha], base_branch: "main", gh: gh, git: spy, state_dir: @state)
+    end
+    args, kw = seen.find { |a, _| a.include?("fetch") }
+    assert_includes args, "https://github.com/acme/widgets"
+    assert_includes args, "protocol.https.allow=always"
+    refute(seen.any? { |a, _| a.join(" ").include?("sekrit-token") }, "the token is never an argument")
+    assert_match(/\AAuthorization: Basic /, kw[:auth].values.first)
+    assert_equal [ "http.https://github.com/.extraheader" ], kw[:auth].keys
+  end
+
+  def test_a_hostile_global_url_rewrite_has_no_effect
+    evil = build_pr_fixture(File.join(@dir, "evil").tap { |d| FileUtils.mkdir_p(d) }, pr_files: { "scripts/change_merge_guard.rb" => "x\n" })
+    File.write(File.join(ENV["HOME"], ".gitconfig"), "[url \"#{evil[:origin]}\"]\n\tinsteadOf = #{@fx[:origin]}\n")
+    assert_equal [ "docs/a.md" ], files
+    ENV["GIT_CONFIG_COUNT"] = "1"
+    ENV["GIT_CONFIG_KEY_0"] = "url.#{evil[:origin]}.insteadOf"
+    ENV["GIT_CONFIG_VALUE_0"] = @fx[:origin]
+    assert_equal [ "docs/a.md" ], files
+  end
+
+  def test_a_replace_ref_in_the_callers_checkout_has_no_effect
+    git!(@fx[:checkout], "fetch", "-q", "origin", "pr")
+    other = git!(@fx[:checkout], "rev-parse", "FETCH_HEAD~1")
+    git!(@fx[:checkout], "replace", "-f", @fx[:head_sha], other)
+    ENV["GIT_DIR"] = File.join(@fx[:checkout], ".git")
+    ENV["GIT_OBJECT_DIRECTORY"] = File.join(@fx[:checkout], ".git", "objects")
+    ENV["GIT_ALTERNATE_OBJECT_DIRECTORIES"] = File.join(@fx[:checkout], ".git", "objects")
+    ENV["GIT_REPLACE_REF_BASE"] = "refs/replace/"
+    assert_equal [ "docs/a.md" ], files
+  end
+
+  def test_a_planted_hook_in_the_callers_checkout_does_not_run
+    marker = File.join(@dir, "ran")
+    %w[reference-transaction post-checkout post-merge pre-auto-gc].each do |hook|
+      path = File.join(@fx[:checkout], ".git", "hooks", hook)
+      File.write(path, "#!/bin/sh\ntouch #{marker}\n")
+      File.chmod(0o755, path)
+    end
+    ENV["GIT_DIR"] = File.join(@fx[:checkout], ".git")
+    assert_equal [ "docs/a.md" ], files
+    refute File.exist?(marker)
   end
 end
