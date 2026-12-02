@@ -260,6 +260,23 @@ would-be-approved local state, and since nothing landed, also skips step
 | DR-4 | Emit the `drive-result` block when nested | Always, with real-outcome `approved`/`ciGreen` (never assumed true) | N/A, always emitted |
 | DR-5 | Push a rebase commit to another contributor's branch (`rebase_then_merge`) | Allowed; drive performs the rebase and the push | N/A |
 
+### Bug-fix reproduction (advisory)
+
+On a bug-fix PR, before running the check, write a `## Bug reproduction` block
+in the PR body, one line per reproducing test:
+
+`<test path> :: <test title> :: <the assertion expected to fail on the base, in words and values> :: <the reported bug it corresponds to: issue reference and the sentence of the report it reproduces>`
+
+Then run `ruby ~/.claude/cf/bin/fail_before_fix.rb check --base <base> --head <head> --tests <paths> --run "<test command with {files}>" --json`
+and add the result and the observed assertion under the block. Write
+"observed", never "proved" or "proof": the script sees only that a test failed
+at the base with an assertion-class failure and passed at the head, not that the
+failing assertion is the reported bug. A reviewer who agrees the observed
+assertion is the named one, and that it matches the report, marks the line
+confirmed; only then is it a proof. `fail_before_fix.rb declared --body <file>
+--result <json>` lists reproducing tests missing from the block and declared
+lines that did not fail at the base. Report-only: no result blocks anything.
+
 ### Failure modes
 
 - No PR resolvable (non-PR scope: branch/file-list/semantic description):

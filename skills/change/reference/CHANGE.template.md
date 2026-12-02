@@ -304,6 +304,15 @@ change_config:
     #     - name: design-kit-check
     #       run: ruby "$HOME/.claude/cf/bin/prototype_kit.rb" check --target portal
     #       timeout_seconds: 600
+    #
+    # Advisory mutation testing on the changed files. Needs profiles.mutation
+    # under change_config.profiles (plus default_profile when there were none)
+    # and profiles: [mutation] on the entry, so stage 1 never runs it; see skills/test-quality/reference/mutation.md.
+    #     - name: mutation-changed
+    #       run: scripts/mutation-changed.sh
+    #       timeout_seconds: 3600
+    #       artifacts: ["reports/mutation/**"]
+    #       profiles: [mutation]
 
   # Optional (0.13.0): design governance for cf:design, cf:prototype, cf:roast,
   # and cf:walkthrough. tokens.css stays the one design source; Figma is read
