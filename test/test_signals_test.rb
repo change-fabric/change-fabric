@@ -458,4 +458,89 @@ class TestSignalsTest < Minitest::Test
 
     assert_equal 0, status.exitstatus
   end
+
+  # --- risk ---------------------------------------------------------------------
+
+  RISKY_CHANGE = "---\nchange_config:\n  test_quality:\n    risky_paths: [\"src/auth/**\", \"**/billing/**\", \"db/migrations/\"]\n---\n\nbody\n"
+
+  def risk_repo(change_md: RISKY_CHANGE, branch: "main", subject: "Add a thing", files: [])
+    dir = new_repo
+    File.write(File.join(dir, "CHANGE.md"), change_md) if change_md
+    File.write(File.join(dir, "README"), "x\n")
+    GitFixture.git(dir, "add", "-A")
+    GitFixture.git(dir, "commit", "-q", "-m", "base")
+    GitFixture.git(dir, "checkout", "-q", "-b", branch) unless branch == "main"
+    files.each do |path|
+      FileUtils.mkdir_p(File.dirname(File.join(dir, path)))
+      File.write(File.join(dir, path), "y\n")
+    end
+    GitFixture.git(dir, "add", "-A")
+    GitFixture.git(dir, "commit", "-q", "--allow-empty", "-m", subject)
+    dir
+  end
+
+  def risk_report(dir, **opts)
+    TestSignals.risk(repo: dir, base: "HEAD~1", head: "HEAD", **opts)
+  end
+
+  def test_risk_lists_the_changed_paths_that_match_the_declared_globs
+    dir = risk_repo(files: [ "src/auth/login.ts", "web/billing/invoice.ts", "billing/top.ts", "db/migrations/001.sql", "src/other.ts" ])
+    report = risk_report(dir)
+
+    assert_equal %w[billing/top.ts db/migrations/001.sql src/auth/login.ts web/billing/invoice.ts], report["risky_paths_hit"].sort
+    assert_equal [ "src/auth/**", "**/billing/**", "db/migrations/**" ], report["risky_paths_declared"]
+    refute report["bug_fix"]
+  end
+
+  def test_risk_is_empty_without_a_change_md_or_without_the_field
+    assert_empty risk_report(risk_repo(change_md: nil, files: [ "src/auth/x.ts" ]))["risky_paths_hit"]
+    assert_empty risk_report(risk_repo(change_md: "---\nchange_config:\n  lanes: {}\n---\n", files: [ "src/auth/x.ts" ]))["risky_paths_hit"]
+    assert_empty risk_report(risk_repo(change_md: "no frontmatter\n", files: [ "src/auth/x.ts" ]))["risky_paths_hit"]
+  end
+
+  def test_risk_ignores_a_malformed_field_with_a_note
+    bad = "---\nchange_config:\n  test_quality:\n    risky_paths: [\"/abs/**\"]\n---\n"
+    report = risk_report(risk_repo(change_md: bad, files: [ "abs/x.ts" ]))
+
+    assert_empty report["risky_paths_hit"]
+    assert_match(/risky_paths ignored/, report["notes"].join)
+  end
+
+  def test_risk_reads_the_declaration_at_the_base_not_the_head
+    dir = risk_repo(files: [ "src/auth/x.ts" ])
+    File.write(File.join(dir, "CHANGE.md"), "---\nchange_config:\n  test_quality:\n    risky_paths: []\n---\n")
+    GitFixture.git(dir, "commit", "-q", "-am", "shrink the list")
+
+    assert_equal [ "src/auth/x.ts" ], TestSignals.risk(repo: dir, base: "HEAD~2", head: "HEAD")["risky_paths_hit"]
+  end
+
+  def test_bug_fix_comes_from_the_branch_a_commit_subject_or_the_flag
+    assert risk_report(risk_repo(branch: "fix/login-crash"))["bug_fix"]
+    assert risk_report(risk_repo(subject: "fix(auth): reject empty token"))["bug_fix"]
+    assert risk_report(risk_repo(subject: "Fix the cart total"))["bug_fix"]
+    forced = risk_report(risk_repo, bug_fix: true)
+
+    assert forced["bug_fix"]
+    assert_equal [ "caller passed --bug-fix" ], forced["bug_fix_reasons"]
+  end
+
+  def test_a_name_that_only_starts_with_the_letters_fix_is_not_a_bug_fix
+    refute risk_report(risk_repo(branch: "fixtures-refresh", subject: "fixture data and prefix handling"))["bug_fix"]
+    refute risk_report(risk_repo(subject: "Add a prefix"))["bug_fix"]
+  end
+
+  def test_the_risk_cli_exits_zero_with_the_documented_json_and_two_on_misuse
+    dir = risk_repo(branch: "fix-bug", files: [ "src/auth/x.ts" ])
+    out, _err, status = run_cli("risk", "--base", "HEAD~1", "--repo", dir, "--json")
+    report = JSON.parse(out)
+
+    assert_equal 0, status.exitstatus
+    assert_equal %w[version mode base head bug_fix bug_fix_reasons risky_paths_declared risky_paths_hit notes], report.keys
+    assert_equal [ "src/auth/x.ts" ], report["risky_paths_hit"]
+    text, = run_cli("risk", "--base", "HEAD~1", "--repo", dir)
+
+    assert_match(/bug_fix true, 1 risky paths hit/, text)
+    assert_equal 2, run_cli("risk").last.exitstatus
+    assert_equal 0, run_cli("risk", "--base", "HEAD~1", "--repo", dir, "--bug-fix").last.exitstatus
+  end
 end

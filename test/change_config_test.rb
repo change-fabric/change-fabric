@@ -746,6 +746,43 @@ class ChangeConfigTest < Minitest::Test
     assert_design_rejected({ "roast" => { "budget" => 1 } }, /roast sets unknown key/)
   end
 
+  # --- test_quality.risky_paths (0.39.0) ----------------------------------------
+
+  def quality_config(block)
+    { "lanes" => { "k6" => { "enabled" => true } }, "test_quality" => block }
+  end
+
+  def assert_test_quality_rejected(block, pattern)
+    error = assert_raises(ChangeConfig::ConfigError) { with_config(quality_config(block)) { |_c| } }
+    assert_match(pattern, error.message)
+  end
+
+  def test_a_valid_test_quality_block_and_an_absent_one_load
+    globs = [ "apps/api/src/auth/**", "**/billing/**", "**/migrations/**" ]
+    with_config(quality_config("risky_paths" => globs)) { |config, _root| assert_equal [ "k6" ], config.enabled_lanes }
+    with_config(quality_config("risky_paths" => [])) { |config, _root| assert_equal [ "k6" ], config.enabled_lanes }
+    with_config({ "lanes" => { "k6" => { "enabled" => true } } }) { |config, _root| assert_equal [ "k6" ], config.enabled_lanes }
+  end
+
+  def test_an_unknown_test_quality_key_is_rejected
+    assert_test_quality_rejected({ "risky" => [ "a/**" ] }, /test_quality sets unknown key\(s\): risky/)
+  end
+
+  def test_risky_paths_must_be_a_list_of_repo_relative_globs
+    assert_test_quality_rejected({ "risky_paths" => "auth/**" }, /risky_paths must be a list/)
+    assert_test_quality_rejected({ "risky_paths" => [ 1 ] }, /risky_paths\[0\] must be a non-empty string/)
+    assert_test_quality_rejected({ "risky_paths" => [ " " ] }, /risky_paths\[0\] must be a non-empty string/)
+    assert_test_quality_rejected({ "risky_paths" => [ "ok/**", "/etc/**" ] }, /risky_paths\[1\] must be repo-relative/)
+    assert_test_quality_rejected({ "risky_paths" => [ "~/x" ] }, /risky_paths\[0\] must be repo-relative/)
+    assert_test_quality_rejected({ "risky_paths" => [ "C:/x/**" ] }, /risky_paths\[0\] must be repo-relative/)
+    assert_test_quality_rejected({ "risky_paths" => [ "a/../b/**" ] }, /risky_paths\[0\] must not contain a "\.\." segment/)
+    assert_test_quality_rejected({ "risky_paths" => [ "../x" ] }, /\.\./)
+  end
+
+  def test_test_quality_must_be_a_mapping
+    assert_test_quality_rejected([ "a" ], /test_quality must be a mapping/)
+  end
+
   # --- boot.add_hosts / boot.ignore_https_errors (0.15.0) ------------------------
 
   def local_https_config(boot)

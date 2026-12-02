@@ -1,6 +1,6 @@
 # CHANGE.md frontmatter specification
 
-Schema version: 0.38.0
+Schema version: 0.39.0
 
 Status: stable. This is the golden reference for authoring a repo's
 `CHANGE.md` frontmatter. A maintainer or an AI agent creating a new repo's
@@ -679,6 +679,24 @@ a flat `tokens` or `tailwind` into a target entry (`source: tokens` with
 to the app's CSS entry), delete the flat key, and add `kit`, `components` and
 `reference` as the app needs them. Keep `figma`, `parity`, `roast` and
 `critic_rounds` where they are; they apply to every target.
+
+### test_quality (0.39.0): paths a repo declares risky
+
+An optional `change_config.test_quality` block. It is a declaration only and
+report-only: tools read it to say which changed paths a repo marked risky (auth,
+money, data migrations), and nothing blocks a push, a PR or a merge on it. A
+`CHANGE.md` without the block behaves exactly as before. Unknown keys under it
+are a config error.
+
+```yaml
+change_config:
+  test_quality:
+    risky_paths: ["apps/api/src/auth/**", "**/billing/**", "**/migrations/**"]
+```
+
+| Field | Type | Required | Meaning |
+|---|---|---|---|
+| `change_config.test_quality.risky_paths` | list of string | no (default empty) | Repo-relative globs, matched with `**` across directories. Each entry must be a non-empty string, not an absolute path and without a `..` segment. `test_signals.rb risk` lists the changed paths that match. |
 
 ### execution, outbound, trackers (0.19.0): phases run outside the harness
 
@@ -2193,3 +2211,6 @@ root `RELEASING.md`.
   testcases lane can run the project's own Playwright suite on host Node
   against the pinned browser over CDP. YAML suite mode is unchanged and stays
   the default.
+- 0.39.0: additive. `change_config.test_quality.risky_paths`: an optional list
+  of repo-relative globs a repo declares risky. Report-only; a `CHANGE.md` with
+  no `test_quality` block is unaffected.

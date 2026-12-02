@@ -4,6 +4,8 @@
 require 'json'
 require 'open3'
 require 'tmpdir'
+require_relative 'change_frontmatter'
+require_relative 'change_schema'
 
 # Report-only test detector for the cf:test-quality rubric. It reads the tests
 # a git range adds or changes (signals) or every test file in a tree (audit)
@@ -46,6 +48,7 @@ module TestSignals
     usage: test_signals.rb signals --base REF [--head REF] [--repo DIR] [--json]
            test_signals.rb audit [--repo DIR] [--json]
            test_signals.rb reasons --base REF --body FILE [--head REF] [--repo DIR] [--json]
+           test_signals.rb risk --base REF [--head REF] [--repo DIR] [--bug-fix] [--json]
   TEXT
 
   module_function
@@ -431,6 +434,70 @@ module TestSignals
     entries.find { |e| e[:path] == signal['path'] && e[:title] == signal['test'] }
   end
 
+  # A branch name or commit subject that starts with `fix` (a conventional
+  # prefix, `fix:`, `fix(scope):`, `fix/` or the word Fix) marks a bug fix.
+  # `fixture` does not match.
+  BUG_FIX_PREFIX = /\Afix(?:es|ed)?\b/i
+
+  # Reports whether a range is a bug fix and which changed paths match the
+  # globs CHANGE.md declares risky at the base ref (the declaration in force
+  # before the change, so a branch cannot shrink its own list). Report-only: no
+  # CHANGE.md, no field or a malformed field means an empty list and a note.
+  def risk(repo:, base:, head:, bug_fix: false)
+    repo = Repo.new(repo)
+    base_sha = repo.rev(base)
+    head_sha = repo.rev(head)
+    reasons = bug_fix_reasons(repo, base_sha, head_sha, bug_fix)
+    globs = risky_globs(repo, base_sha)
+    paths = repo.git('diff', '--name-only', '-z', base_sha, head_sha).split("\0")
+    hits = paths.select { |path| globs.any? { |glob| File.fnmatch?(glob, path, GLOB_FLAGS) } }
+    {
+      'version' => VERSION, 'mode' => 'risk', 'base' => base_sha, 'head' => head_sha,
+      'bug_fix' => !reasons.empty?, 'bug_fix_reasons' => reasons,
+      'risky_paths_declared' => globs, 'risky_paths_hit' => hits, 'notes' => repo.notes
+    }
+  end
+
+  def bug_fix_reasons(repo, base, head, forced)
+    reasons = []
+    reasons << 'caller passed --bug-fix' if forced
+    branch = repo.git('rev-parse', '--abbrev-ref', 'HEAD').strip
+    reasons << "branch name #{branch}" if BUG_FIX_PREFIX.match?(branch)
+    repo.git('log', '--format=%s', "#{base}..#{head}").each_line do |line|
+      subject = line.chomp
+      reasons << "commit subject #{subject}" if BUG_FIX_PREFIX.match?(subject)
+    end
+    reasons
+  rescue StandardError
+    repo.note('branch and commit subjects unavailable')
+    reasons
+  end
+
+  # The declared globs, or [] with a note when CHANGE.md or the field is
+  # absent or does not validate. A directory glob ending in / covers its tree.
+  def risky_globs(repo, base)
+    text, _err, status = Open3.capture3('git', '-C', repo.dir, 'show', "#{base}:CHANGE.md")
+    return [] unless status.success?
+
+    block = ChangeFrontmatter.parse(text).dig('change_config', 'test_quality')
+    problems = ChangeSchema.test_quality_errors(block)
+    return Array(block && block['risky_paths']).map { |g| g.end_with?('/') ? "#{g}**" : g } if problems.empty?
+
+    repo.note("risky_paths ignored: #{problems.join('; ')}")
+    []
+  rescue StandardError
+    repo.note('risky_paths ignored: CHANGE.md frontmatter unreadable')
+    []
+  end
+
+  def format_risk(report)
+    lines = [ "test_signals risk: bug_fix #{report['bug_fix']}, #{report['risky_paths_hit'].size} risky paths hit" ]
+    report['bug_fix_reasons'].each { |r| lines << "  bug fix: #{r}" }
+    report['risky_paths_hit'].each { |path| lines << "  risky: #{path}" }
+    report['notes'].each { |n| lines << "note: #{n}" }
+    lines.join("\n")
+  end
+
   def format_reasons(report)
     lines = [ "test_signals reasons: #{report['weakenings']} weakenings, #{report['explained']} explained, #{report['unexplained'].size} unexplained" ]
     report['unexplained'].each do |s|
@@ -461,7 +528,7 @@ module TestSignals
   # Command line. Always exits 0 except 2 on a usage error.
   module CLI
     VALUE_FLAGS = %w[--base --head --repo --body].freeze
-    COMMANDS = %w[signals audit reasons].freeze
+    COMMANDS = %w[signals audit reasons risk].freeze
 
     def self.run(argv, out: $stdout, err: $stderr)
       command, *rest = argv
@@ -490,6 +557,9 @@ module TestSignals
       when 'signals'
         report = TestSignals.signals(repo:, base: flags['base'], head:)
         [ report, TestSignals.format_report(report) ]
+      when 'risk'
+        report = TestSignals.risk(repo:, base: flags['base'], head:, bug_fix: flags.key?('bug-fix'))
+        [ report, TestSignals.format_risk(report) ]
       when 'reasons'
         report = TestSignals.reasons(repo:, base: flags['base'], head:, body: read_body(flags['body']))
         [ report, TestSignals.format_reasons(report) ]
@@ -512,8 +582,8 @@ module TestSignals
       queue = args.dup
       until queue.empty?
         flag = queue.shift
-        if flag == '--json'
-          flags['json'] = true
+        if %w[--json --bug-fix].include?(flag)
+          flags[flag.delete_prefix('--')] = true
         elsif VALUE_FLAGS.include?(flag) && (value = queue.shift)
           flags[flag.delete_prefix('--')] = value
         else

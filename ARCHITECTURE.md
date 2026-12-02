@@ -171,7 +171,8 @@ that hook (the runtime makes them, not an Agent tool call), so
 stay outside the map; they choose an OpenAI model themselves.
 
 `scripts/test_signals.rb` is the report-only test detector behind `cf:test-quality`
-(`signals` over a range, `audit` over a tree). It always exits 0 and gates nothing;
+(`signals` over a range, `audit` over a tree, `risk` for bug-fix and
+`change_config.test_quality.risky_paths` hits). It always exits 0 and gates nothing;
 `scripts/test_signals_ts.cjs` parses TypeScript with the target repo's own `typescript`.
 
 ### cf:change

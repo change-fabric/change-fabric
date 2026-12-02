@@ -18,7 +18,7 @@
 require_relative 'figma_url'
 
 module ChangeSchema
-  VERSION = '0.38.0'
+  VERSION = '0.39.0'
 
   # The six lanes, the authoritative list the config validator enforces: five
   # dockerized audit lanes plus a host-run command lane (0.17.0).
@@ -344,6 +344,11 @@ module ChangeSchema
     'change_config.design.roast.kind',
     'change_config.design.roast.audience',
     'change_config.design.critic_rounds',
+    # change_config.test_quality (0.39.0): report-only test-quality hints.
+    # risky_paths are repo-relative globs a repo declares risky (auth, money,
+    # data migrations); test_signals.rb risk reports the changed paths that
+    # match. Nothing blocks on it. Validated by ChangeSchema.test_quality_errors.
+    'change_config.test_quality.risky_paths',
     # design targets (0.18.0): one entry per app with its own design system in
     # a monorepo. Each names the live theme, the presentational components, a
     # durable kit package that renders them, an optional output path and an
@@ -804,6 +809,8 @@ module ChangeSchema
   SINK_KEYS = %w[type labels assignee_on_app_failure assignee_on_infra_failure cmd].freeze
   # An environment a matrix may never touch, whatever forbid_envs says.
   PROTECTED_ENVS = %w[production].freeze
+  # The test_quality block's accepted keys (0.39.0).
+  TEST_QUALITY_KEYS = %w[risky_paths].freeze
   # The design block's accepted keys and parity statuses (0.13.0).
   DESIGN_KEYS = %w[tokens tailwind figma parity roast critic_rounds default_target targets].freeze
   # Design targets (0.18.0).
@@ -913,6 +920,36 @@ module ChangeSchema
       errors << 'change_config.design.critic_rounds must be an integer from 1 to 5'
     end
     errors
+  end
+
+  # Every problem with a change_config.test_quality block (0.39.0), as messages
+  # naming the field. Empty when the block is absent or valid.
+  def self.test_quality_errors(block)
+    return [] if block.nil?
+
+    field = 'change_config.test_quality'
+    return [ "#{field} must be a mapping" ] unless block.is_a?(Hash)
+
+    errors = unknown_keys(block, TEST_QUALITY_KEYS, field)
+    errors.concat(risky_paths_errors(block['risky_paths'], "#{field}.risky_paths")) if block.key?('risky_paths')
+    errors
+  end
+
+  def self.risky_paths_errors(paths, field)
+    return [ "#{field} must be a list of repo-relative globs" ] unless paths.is_a?(Array)
+
+    paths.each_with_index.filter_map do |glob, index|
+      problem = risky_glob_problem(glob)
+      "#{field}[#{index}] #{problem}" if problem
+    end
+  end
+
+  def self.risky_glob_problem(glob)
+    return 'must be a non-empty string' unless present?(glob)
+    return 'must be repo-relative, not absolute' if glob.start_with?('/', '~') || glob.match?(/\A[A-Za-z]:/)
+    return 'must not contain a ".." segment' if glob.split(%r{[/\\]}).include?('..')
+
+    nil
   end
 
   # change_config.design.targets and default_target (0.18.0).

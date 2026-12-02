@@ -28,6 +28,19 @@ export interface ReleaseNote {
 }
 
 export const RELEASE_NOTES: Record<string, ReleaseNote> = {
+  "0.39.0": {
+    version: "0.39.0",
+    date: "2026-12-02",
+    headline: "A repo can declare its risky paths.",
+    highlights: [
+      {
+        title: "change_config.test_quality.risky_paths",
+        body:
+          "An optional list of repo-relative globs for auth, money and data migrations. Tools report which changed paths match. It is report-only: nothing blocks on it.",
+      },
+    ],
+    upgrade: "No CHANGE.md edit needed. Add test_quality.risky_paths only if you want changed risky paths reported.",
+  },
   "0.38.0": {
     version: "0.38.0",
     date: "2026-11-28",

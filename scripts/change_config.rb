@@ -572,6 +572,8 @@ class ChangeConfig
     raise ConfigError, boot_errors.join('; ') unless boot_errors.empty?
     design_errors = ChangeSchema.design_errors(@raw['design'], apps: @raw['apps'].is_a?(Hash) ? @raw['apps'].keys : [])
     raise ConfigError, design_errors.join('; ') unless design_errors.empty?
+    test_quality_errors = ChangeSchema.test_quality_errors(@raw['test_quality'])
+    raise ConfigError, test_quality_errors.join('; ') unless test_quality_errors.empty?
 
     # execution / outbound / trackers (0.19.0).
     execution_errors = ExecutionConfigSchema.errors(@raw)
