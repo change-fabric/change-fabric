@@ -368,4 +368,94 @@ class TestSignalsTest < Minitest::Test
     assert_equal 1, report["version"]
     assert_equal "ran", report["unchecked"]["typescript_walker"]
   end
+
+  # ---- reasons -----------------------------------------------------------
+
+  CART = "src/cart.test.ts"
+  PRICE = "src/price.test.ts"
+
+  def weakened_repo
+    dir = new_repo
+    commit_tree(dir, File.join(FIXTURES, "diff_weakened", "base"))
+    commit_tree(dir, File.join(FIXTURES, "diff_weakened", "head"))
+    dir
+  end
+
+  def reasons_report(body)
+    TestSignals.reasons(repo: weakened_repo, base: "HEAD~1", head: "HEAD", body: body)
+  end
+
+  def test_a_body_that_explains_one_of_two_weakenings_leaves_exactly_one_unexplained
+    needs_walker
+    body = "Core description.\n\n## Test changes\n- #{CART} :: totals the cart :: spec 4.2 drops the second line item\n"
+    report = reasons_report(body)
+
+    assert_equal 2, report["weakenings"]
+    assert_equal 1, report["explained"]
+    assert_equal [ [ PRICE, "prices an item", "expected_changed" ] ], report["unexplained"].map { |s| s.values_at("path", "test", "rule") }
+    assert report["block_found"]
+  end
+
+  def test_a_body_with_no_block_leaves_every_weakening_unexplained_with_a_note
+    needs_walker
+    report = reasons_report("Just a description.\n")
+
+    assert_equal 2, report["unexplained"].size
+    refute report["block_found"]
+    assert_includes report["notes"], "no `## Test changes` block in the PR body"
+  end
+
+  def test_a_line_with_an_empty_justification_covers_nothing
+    needs_walker
+    body = "## Test changes\n#{CART} :: totals the cart ::\n#{PRICE} :: prices an item :: pricing spec v2\n"
+    report = reasons_report(body)
+
+    assert_equal [ CART ], report["unexplained"].map { |s| s["path"] }
+  end
+
+  def test_a_block_that_explains_both_leaves_none
+    needs_walker
+    body = "## Test changes\n- [x] #{CART} :: totals the cart :: r1\n- [ ] ./#{PRICE} :: `prices an item` :: r2\n"
+
+    assert_empty reasons_report(body)["unexplained"]
+  end
+
+  def test_lines_outside_the_block_do_not_count
+    needs_walker
+    body = "#{CART} :: totals the cart :: r1\n## Test changes\n#{PRICE} :: prices an item :: r2\n## Other\n#{CART} :: totals the cart :: r3\n"
+
+    assert_equal [ CART ], reasons_report(body)["unexplained"].map { |s| s["path"] }
+  end
+
+  def test_parse_test_changes_reads_bullets_and_ignores_malformed_lines
+    entries, found = TestSignals.parse_test_changes("## test changes\n* a.ts :: t :: why :: more\nnot a line\n- b.ts :: only two\n")
+
+    assert found
+    assert_equal [ { path: "a.ts", title: "t", reason: "why :: more" } ], entries
+    assert_equal [ [], false ], TestSignals.parse_test_changes(nil)
+  end
+
+  def test_reasons_cli_exits_zero_and_prints_the_documented_json
+    needs_walker
+    dir = weakened_repo
+    body_dir = Dir.mktmpdir
+    @dirs << body_dir
+    body = File.join(body_dir, "body.md")
+    File.write(body, "## Test changes\n#{CART} :: totals the cart :: r1\n")
+    out, _err, status = run_cli("reasons", "--base", "HEAD~1", "--repo", dir, "--body", body, "--json")
+    report = JSON.parse(out)
+
+    assert_equal 0, status.exitstatus
+    assert_equal %w[version mode base head block_found weakenings explained unexplained unchecked notes], report.keys
+    assert_equal 1, report["unexplained"].size
+  end
+
+  def test_reasons_cli_needs_base_and_body_and_reads_a_missing_body_as_empty
+    assert_equal 2, run_cli("reasons", "--base", "HEAD").last.exitstatus
+    assert_equal 2, run_cli("reasons", "--body", "x").last.exitstatus
+    needs_walker
+    _out, _err, status = run_cli("reasons", "--base", "HEAD~1", "--repo", weakened_repo, "--body", "/no/such/body.md")
+
+    assert_equal 0, status.exitstatus
+  end
 end
