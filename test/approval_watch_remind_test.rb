@@ -17,6 +17,7 @@ class ApprovalWatchRemindTest < Minitest::Test
     assert_includes text, "approval_console.rb record <request_id>"
     assert_includes text, "run_in_background"
     assert_includes text, "Never ask the human"
+    assert_includes text, "run `record <request_id>` again while the window is open"
   end
 
   def test_the_installed_path_and_a_leading_option_are_recognised

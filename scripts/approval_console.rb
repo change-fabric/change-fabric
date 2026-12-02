@@ -27,7 +27,7 @@ require_relative 'cf_project_identity'
 #
 #   totp-enroll  generate this machine's seed and show it once on /dev/tty
 #   enroll       register this machine with a deployed console and pin it
-#   request      ask the console for a prod-op, carve-out, money, release, override, run-script, grant or autopilot approval
+#   request      ask the console for a carve-out, release, override, run-script, grant or autopilot approval
 #   wait         resume waiting on a request made with --no-wait
 #   record       wait for a request this machine made, then record its receipt
 #   sync         upload offline terminal approvals for console receipts
@@ -101,7 +101,7 @@ module ApprovalConsoleCli
 
   def usage(stderr)
     stderr.puts 'usage: approval_console.rb totp-enroll | enroll --url URL --profile NAME | ' \
-                'request --type prod-op|carve-out|money|release|override|run-script|grant|autopilot [--summary TEXT] [--expires 8h|ISO --scope a,b (grant, autopilot)] [--script PATH --title TEXT [--account ID]] [--pr-url URL] [--tag TAG] ' \
+                'request --type carve-out|release|override|run-script|grant|autopilot [--summary TEXT] [--expires 8h|ISO --scope a,b (grant, autopilot)] [--script PATH --title TEXT [--account ID]] [--pr-url URL] [--tag TAG] ' \
                 '[--reason TEXT] [--scope merge|tag] [--profile NAME] [--sha SHA] [--no-wait] [-- argv...] | ' \
                 'wait <request_id> [--repo PATH] | record <request_id> [--repo PATH] | sync [--repo PATH] | ' \
                 'verify <sha> [--repo PATH] [--profile NAME] | status [--repo PATH] | migrate | unlock'
@@ -132,10 +132,11 @@ module ApprovalConsoleCli
     client = ctx.client
     body, url = ApprovalConsole::Remote.submit(attrs, store: ctx.store, client: client, now: opts[:now], ttl: opts[:ttl])
     ctx.stderr.puts "[approval_console] approve on your phone: #{url}"
+    ctx.stderr.puts "[approval_console] #{window_line(body)}"
     if opts[:no_wait]
       id = ApprovalConsole::Canonical.parse(body)['request_id']
       ctx.stdout.puts JSON.generate('request_id' => id, 'url' => url)
-      ctx.stderr.puts "[approval_console] to be woken on the decision, run `approval_console.rb record #{id}` as a background task."
+      ctx.stderr.puts "[approval_console] to be woken on the decision, run `approval_console.rb record #{id}` as a background task. #{RESUME_HINT}"
       return 0
     end
     finish(ApprovalConsole::Remote.wait(body, expected: ApprovalConsole::Remote.expected(attrs, ctx.store.machine_id),
@@ -147,8 +148,31 @@ module ApprovalConsoleCli
 
   RequestRefused = Class.new(StandardError)
 
+  RESUME_HINT = 'If a watcher ends with no decision, run `approval_console.rb record <id>` again; ' \
+                'an approval tapped inside the window stays recordable for 24 hours.'
+
+  # The tap window the signed body carries, read from the body just built.
+  def window_line(body)
+    parsed = ApprovalConsole::Canonical.parse(body)
+    seconds = ApprovalConsole::Canonical.parse_time(parsed['expires_at']) - ApprovalConsole::Canonical.parse_time(parsed['created_at'])
+    "tap window: #{parsed['created_at']} to #{parsed['expires_at']} (#{seconds.to_i} s)"
+  end
+
+  # A watcher the harness ends early prints nothing, so say how to resume
+  # before the wait starts.
+  def watch_note(body, stderr)
+    parsed = ApprovalConsole::Canonical.parse(body)
+    stderr.puts "[approval_console] waiting on #{parsed['request_id']}; the tap window ends #{parsed['expires_at']}. " \
+                'If this watcher is ended early, run `approval_console.rb record ' \
+                "#{parsed['request_id']}` again while the window is open."
+  end
+
+  def ttl_ceiling(type)
+    type == 'run-script' ? ApprovalConsole::Canonical::RUN_SCRIPT_LIFETIME : ApprovalConsole::Canonical::MAX_LIFETIME
+  end
+
   def parse_request(args, stderr)
-    opts = { ttl: ApprovalConsole::Remote::LIFETIME, argv: [] }
+    opts = { argv: [] }
     split = args.index('--')
     opts[:argv] = split ? args[(split + 1)..] : []
     OptionParser.new do |o|
@@ -165,9 +189,10 @@ module ApprovalConsoleCli
       o.on('--expires WHEN') { |value| opts[:expires] = value }
       o.on('--profile NAME') { |value| opts[:profile] = value }
       o.on('--repo PATH') { |value| opts[:repo] = value }
-      o.on('--ttl SECONDS', Integer) { |value| opts[:ttl] = value.clamp(60, ApprovalConsole::Canonical::MAX_LIFETIME) }
+      o.on('--ttl SECONDS', Integer) { |value| opts[:ttl] = value }
       o.on('--no-wait') { opts[:no_wait] = true }
     end.parse!(split ? args[0...split] : args.dup)
+    opts[:ttl] ||= ApprovalConsole::Remote.default_ttl('type' => opts[:type])
     return opts if REQUEST_TYPES.include?(opts[:type]) && scope_ok?(opts) && (!SUMMARY_TYPES.include?(opts[:type]) || !opts[:summary].to_s.strip.empty?)
 
     usage(stderr)
@@ -196,6 +221,28 @@ module ApprovalConsoleCli
   end
 
   def typed_refusal(opts)
+    shared_refusal(opts) || type_refusal(opts)
+  end
+
+  # Refusals that hold for every type: no recorder, a flag that belongs to
+  # another type, a --ttl out of range.
+  def shared_refusal(opts)
+    type = opts[:type]
+    unless ApprovalConsole::Recorder.recordable?(type)
+      return "#{type} has no recorder, so a tap would approve nothing. For a queued script use: approval_console.rb request " \
+             '--type run-script --script PATH --title TEXT [--account ID]'
+    end
+    if type != 'run-script' && (opts[:script] || opts[:title] || opts[:account])
+      return "--script, --title and --account belong to --type run-script; this request is --type #{type}"
+    end
+
+    ceiling = ttl_ceiling(type)
+    return if opts[:ttl].between?(60, ceiling)
+
+    "--ttl #{opts[:ttl]} is outside 60 to #{ceiling} seconds for --type #{type}; nothing was requested"
+  end
+
+  def type_refusal(opts)
     case opts[:type]
     when 'carve-out' then 'carve-out needs --pr-url' if opts[:pr_url].to_s.empty?
     when 'release' then 'release needs --tag' if opts[:tag].to_s.strip.empty?
@@ -205,7 +252,6 @@ module ApprovalConsoleCli
     when 'override'
       min = ApprovalConsole::Recorder::MIN_REASON
       "override needs a --reason of at least #{min} characters" if opts[:reason].to_s.strip.length < min
-    else "#{opts[:type]} needs the command after --" if opts[:argv].empty?
     end
   end
 
@@ -218,7 +264,7 @@ module ApprovalConsoleCli
 
     expiry = grant_expiry(opts)
     return 'grant needs --expires: a duration such as 8h, 90m or 3600, or a UTC time like 2026-11-24T14:00:00Z' unless expiry
-    return 'grant --expires must be later than the request window (--ttl, default 15 minutes)' unless expiry > opts[:now] + opts[:ttl]
+    return 'grant --expires must be later than the request window (--ttl, default 1 hour)' unless expiry > opts[:now] + opts[:ttl]
 
     "grant --expires is over #{ApprovalConsole::Canonical::GRANT_MAX_LIFETIME / 3600} hours away" if expiry - opts[:now] > ApprovalConsole::Canonical::GRANT_MAX_LIFETIME
   end
@@ -233,7 +279,7 @@ module ApprovalConsoleCli
 
     expiry = grant_expiry(opts)
     return 'autopilot needs --expires: a duration such as 2h or a UTC time like 2026-11-24T23:00:00Z' unless expiry
-    return 'autopilot --expires must be later than the request window (--ttl, default 15 minutes)' unless expiry > opts[:now] + opts[:ttl]
+    return 'autopilot --expires must be later than the request window (--ttl, default 1 hour)' unless expiry > opts[:now] + opts[:ttl]
 
     "autopilot --expires is over #{ApprovalConsole::Canonical::AUTOPILOT_MAX_LIFETIME / 3600} hours away" if expiry - opts[:now] > ApprovalConsole::Canonical::AUTOPILOT_MAX_LIFETIME
   end
@@ -332,6 +378,7 @@ module ApprovalConsoleCli
     return refuse(ctx.stderr, 'wait', unrouted) if unrouted
     return refuse(ctx.stderr, 'wait', 'no console is configured') unless ctx.client
 
+    watch_note(body, ctx.stderr)
     finish(ApprovalConsole::Remote.wait(body, expected: ApprovalConsole::Remote.expected_from_body(body), store: ctx.store,
                                               client: ctx.client, sleeper: ctx.sleeper, clock: ctx.clock), ctx)
   rescue OptionParser::ParseError
@@ -348,6 +395,7 @@ module ApprovalConsoleCli
     body = ctx.store.saved_request(args.first)
     return refuse(ctx.stderr, 'record', 'no request with that id was made from this machine') unless body
 
+    watch_note(body, ctx.stderr)
     authority = ctx.authority == :default ? ApprovalConsole::Recorder.authority_for(root) : ctx.authority
     unrouted = route!(ctx, root, request_id: args.first, authority: authority)
     return refuse(ctx.stderr, 'record', unrouted) if unrouted

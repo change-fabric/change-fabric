@@ -87,9 +87,10 @@ module PhoneConsole
 
   # A verified phone proof for `attrs`, each on a new TOTP step (the console
   # spends a step once).
-  def phone_proof(attrs)
+  # `ttl` sets the tap window; nil takes Remote's default (an hour).
+  def phone_proof(attrs, ttl: nil)
     @now += 30
-    result = ApprovalConsole::Remote.approve(attrs, store: @store, client: client, out: StringIO.new, **remote_io)
+    result = ApprovalConsole::Remote.approve(attrs, store: @store, client: client, out: StringIO.new, ttl: ttl, **remote_io)
     raise "phone approval failed: #{result.error}" unless result.ok?
 
     result.proof

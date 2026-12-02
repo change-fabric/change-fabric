@@ -47,6 +47,10 @@ module ApprovalConsole
       ChangePolicy.authoritative(root: root, repo: repo)
     end
 
+    # True when a writer exists for the type: the one table `refusal`
+    # consults, so a request is refused up front for a type nothing records.
+    def self.recordable?(type) = private_method_defined?(:"write_#{type.to_s.tr('-', '_')}")
+
     def initialize(authority:, store: LocalStore.new, clock: -> { Time.now }, recorded_by: ENV['USER'] || 'unknown',
                    stores: {}, autopilot_publisher: nil)
       @authority = authority
@@ -71,7 +75,7 @@ module ApprovalConsole
 
     def refusal(proof, expected)
       return 'no proof to record' unless proof.is_a?(Hash)
-      return "#{expected['type'].inspect} is not a recordable approval type" unless respond_to?(writer(expected['type']), true)
+      return "#{expected['type'].inspect} is not a recordable approval type" unless self.class.recordable?(expected['type'])
       return 'no authoritative approval policy was resolved' unless @authority.respond_to?(:policy_sha) && @authority.policy_sha
 
       claim_problem(expected) || receipt_problem(proof, expected) || stale(proof)
