@@ -307,6 +307,13 @@ class TestSignalsTest < Minitest::Test
 
   # ---- failure modes -----------------------------------------------------
 
+  # Finds an executable on PATH without a shell builtin.
+  def which(tool)
+    dir = ENV.fetch("PATH", "").split(File::PATH_SEPARATOR).find { |d| File.executable?(File.join(d, tool)) }
+    refute_nil dir, "#{tool} is not on PATH"
+    File.join(dir, tool)
+  end
+
   def run_cli(*args, env: {})
     Open3.capture3(env, RbConfig.ruby, SCRIPT, *args)
   end
@@ -316,8 +323,7 @@ class TestSignalsTest < Minitest::Test
     commit_tree(dir, File.join(FIXTURES, "audit_langs"))
     bin = Dir.mktmpdir
     @dirs << bin
-    File.symlink(`command -v git`.strip, File.join(bin, "git"))
-    File.symlink(`command -v tar`.strip, File.join(bin, "tar"))
+    %w[git tar].each { |tool| File.symlink(which(tool), File.join(bin, tool)) }
     out, _err, status = run_cli("audit", "--repo", dir, "--json", env: { "PATH" => bin })
     report = JSON.parse(out)
 
