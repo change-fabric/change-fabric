@@ -97,10 +97,12 @@ class ChangePolicySourceTest < Minitest::Test
     assert dotcom.policy("staging").require_change_pass?("staging")
   end
 
-  def test_merge_guard_reads_the_ghe_policy_for_a_ghe_pr
-    guard = ChangeMergeGuard.new({})
-    refute guard.send(:base_policy, @clone, "staging", "https://ghe.example.com/up/proj/pull/7")
-                .require_change_pass?("staging")
+  # The merge guard fetches the base policy from the canonical URL of the PR's
+  # own host, never a configured remote that shares owner/repo.
+  def test_merge_guard_reads_the_ghe_policy_from_the_ghe_host_for_a_ghe_pr
+    assert_equal [ "https://ghe.example.com/up/proj", "ghe.example.com", "up", "proj" ],
+                 ChangePrFacts.canonical_remote("https://ghe.example.com/up/proj/pull/7", nil)
+    assert_equal "https://github.com/up/proj", ChangePrFacts.canonical_remote("https://github.com/up/proj/pull/7", nil).first
   end
 
   # --- fork origin vs upstream ------------------------------------------------

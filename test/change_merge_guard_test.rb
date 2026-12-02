@@ -333,19 +333,41 @@ class ChangeMergeGuardTest < Minitest::Test
   end
   # --- owning repo of the PR, not origin (fork checkouts) ---------------------
 
-  def test_base_policy_reads_the_owning_repo_not_a_fork_origin
+  # The base policy is fetched from the PR's canonical repository into a
+  # scratch repository (never through the checkout or its git configuration).
+  class PolicyGuard < ChangeMergeGuard
+    def initialize(event, tip:, **opts)
+      super(event, **opts)
+      @tip = tip
+    end
+
+    private
+
+    def api_runner = ->(*) { "#{@tip}\n" }
+  end
+
+  def test_base_policy_is_the_fetched_base_not_the_checkout_or_its_config
     Dir.mktmpdir do |dir|
       upstream = make_policy_repo(File.join(dir, "up", "proj"), "staging: { require_change_pass: true }")
       fork = make_policy_repo(File.join(dir, "fork", "proj"), "staging: { require_change_pass: false }")
       clone = File.join(dir, "clone")
       git_ok(dir, "clone", "-q", fork, clone)
-      git_ok(clone, "remote", "add", "upstream", "git@github.com:up/proj.git")
-      git_ok(clone, "config", "url.#{upstream}.insteadOf", "git@github.com:up/proj.git")
+      # a hostile rewrite and a hook in the checkout and in the global config
+      git_ok(clone, "config", "url.#{fork}.insteadOf", upstream)
+      File.write(File.join(@home, ".gitconfig"), "[url \"#{fork}\"]\n\tinsteadOf = #{upstream}\n")
+      marker = File.join(dir, "hook-ran")
+      hook = File.join(clone, ".git", "hooks", "reference-transaction")
+      File.write(hook, "#!/bin/sh\ntouch #{marker}\n")
+      File.chmod(0o755, hook)
+      tip = Open3.capture2e("git", "-C", upstream, "rev-parse", "staging").first.strip
 
-      guard = ChangeMergeGuard.new({})
+      guard = PolicyGuard.new({}, tip: tip, fetch_url: upstream)
       policy = guard.send(:base_policy, clone, "staging", "https://github.com/up/proj/pull/1")
       assert policy.require_change_pass?("staging")
-      refute guard.send(:base_policy, clone, "staging", nil).require_change_pass?("staging")
+      refute File.exist?(marker), "no hook of the checkout runs"
+      assert_equal :unreadable, PolicyGuard.new({}, tip: "9" * 40, fetch_url: upstream).send(:base_policy, clone, "staging", "https://github.com/up/proj/pull/1"),
+                   "a base tip the API does not confirm is unreadable"
+      assert_equal :unreadable, PolicyGuard.new({}, tip: tip, fetch_url: upstream).send(:base_policy, clone, "staging", nil)
     end
   end
 
@@ -547,26 +569,26 @@ class ChangeMergeGuardCarveOutTest < Minitest::Test
     event = { "tool_name" => "Bash", "tool_input" => { "command" => "gh pr merge --squash --match-head-commit #{HEAD}" } }
     guard = ChangeMergeGuard.new(event)
     seen = []
-    stub = lambda do |*args|
-      seen << args
-      [ "main\t#{HEAD}\t#{PR_URL}\t3\n", "", Struct.new(:success?).new(true) ]
+    original = ChangePrFacts.method(:capture)
+    ChangePrFacts.define_singleton_method(:capture) do |_env, argv, _timeout, **_opts|
+      seen << argv
+      [ "main\t#{HEAD}\t#{PR_URL}\t3\n", "", true ]
     end
-    original = Open3.method(:capture3)
-    Open3.define_singleton_method(:capture3, &stub)
     begin
       assert_equal [ "main", HEAD, PR_URL, "3" ], guard.send(:pr_facts)
     ensure
-      Open3.define_singleton_method(:capture3, original)
+      ChangePrFacts.define_singleton_method(:capture, original)
     end
     refute_includes seen.first, HEAD
     assert_equal %w[gh pr view --json], seen.first.first(4)
   end
 
   def test_merge_ref_skips_flag_values_and_still_finds_the_selector
-    guard = ChangeMergeGuard.new({})
-    assert_nil guard.send(:merge_ref, "gh pr merge --squash --match-head-commit #{HEAD}")
-    assert_equal "612", guard.send(:merge_ref, "gh pr merge --match-head-commit #{HEAD} 612 --squash")
-    assert_equal "612", guard.send(:merge_ref, "gh pr merge 612 --body note --match-head-commit #{HEAD}")
+    assert_nil ChangePrFacts.merge_ref("gh pr merge --squash --match-head-commit #{HEAD}")
+    assert_equal "612", ChangePrFacts.merge_ref("gh pr merge --match-head-commit #{HEAD} 612 --squash")
+    assert_equal "612", ChangePrFacts.merge_ref("gh pr merge 612 --body note --match-head-commit #{HEAD}")
+    assert_equal "612", ChangePrFacts.merge_ref("gh pr merge -R acme/widgets 612 --squash")
+    assert_equal "612", ChangePrFacts.merge_ref("gh pr -R acme/widgets merge 612 --squash")
   end
 
   def test_the_denial_hint_carries_the_summary_the_request_needs
@@ -830,7 +852,7 @@ class ChangeMergeGuardHeadBoundTest < Minitest::Test
   def test_a_short_sha_and_shell_syntax_in_the_flag_are_refused
     head = head_touching_the_guard
     [ head[0, 12], head.upcase, "$HEAD_SHA", "$(git rev-parse HEAD)", "`echo #{head}`", "#{head}$X", "${H:-#{head}}", "" ].each do |value|
-      assert_match(/exactly once/, verdict(head, command: "gh pr merge 612 --squash --match-head-commit=#{value}"), value.inspect)
+      assert_match(/exactly once|chained/, verdict(head, command: "gh pr merge 612 --squash --match-head-commit=#{value}"), value.inspect)
     end
     assert_match(/exactly once/, verdict(head, command: 'gh pr merge 612 --squash --match-head-commit "$SHA"'))
   end
@@ -898,5 +920,141 @@ class ChangeMergeGuardHeadBoundTest < Minitest::Test
     assert_match(/the merge guard failed \(RuntimeError\)/, verdict(@fx[:head_sha], reads: reads))
     FileUtils.rm(File.join(@fx[:checkout], "CHANGE.md"))
     assert_nil verdict(@fx[:head_sha], reads: reads)
+  end
+end
+
+# The shapes of command the guard must read or refuse (P0-1, P0-2, P1-2): -R,
+# --repo and GH_REPO, chaining, a PR it cannot read, a spent budget.
+class ChangeMergeGuardShapeTest < Minitest::Test
+  SHA = "c" * 40
+  URL = "https://github.com/acme/widgets/pull/714"
+  GATED = ChangePolicy.new({ "promotion" => { "main" => { "require_change_pass" => true } } }, "base")
+
+  class ShapeGuard < ChangeMergeGuard
+    def initialize(event, root:, pr: :real, policy: GATED, spent: false)
+      super(event)
+      @root = root
+      @pr = pr
+      @policy = policy
+      @spent = spent
+    end
+
+    private
+
+    def repo_root = @root
+    def base_policy(*) = @policy
+    def changed_files(*) = []
+    def pr_facts = @pr == :real ? super : @pr
+    def budget = @spent ? ChangePrFacts::Budget.new(0) : super
+  end
+
+  def setup
+    @home = File.realpath(Dir.mktmpdir)
+    @prev = ENV["HOME"]
+    ENV["HOME"] = @home
+    ENV.delete("CF_ALLOW_UNGATED_MERGE")
+    @governed = File.join(@home, "governed")
+    @plain = File.join(@home, "plain")
+    [ @governed, @plain ].each { |dir| FileUtils.mkdir_p(dir) }
+    File.write(File.join(@governed, "CHANGE.md"), "---\nchange_policy: {}\n---\n")
+  end
+
+  def teardown
+    ENV["HOME"] = @prev
+    FileUtils.remove_entry(@home)
+  end
+
+  def verdict(command, root: @plain, **opts)
+    io = StringIO.new
+    ShapeGuard.new({ "tool_name" => "Bash", "tool_input" => { "command" => command } }, root: root, **opts).emit(io)
+    io.string.empty? ? nil : JSON.parse(io.string).dig("hookSpecificOutput", "permissionDecisionReason")
+  end
+
+  def pr = [ "main", SHA, URL, "0" ]
+
+  # ----- P0-1: -R, --repo and GH_REPO no longer skip the guard --------------
+
+  def test_every_spelling_of_the_target_repo_is_judged_from_a_checkout_with_no_change_md
+    [ "gh pr merge -R acme/widgets 714 --squash --admin", "gh pr merge 714 --repo acme/widgets --admin", "gh pr merge 714 --repo=acme/widgets --admin",
+      "gh pr -R acme/widgets merge 714 --admin", "GH_REPO=acme/widgets gh pr merge 714 --admin" ].each do |command|
+      assert_match(/admin-bypass merge into 'main' is not permitted/, verdict("#{command} --match-head-commit #{SHA}", pr: pr), command)
+    end
+  end
+
+  def test_the_pr_view_names_the_target_repo
+    seen = []
+    original = ChangePrFacts.method(:capture)
+    ChangePrFacts.define_singleton_method(:capture) do |_env, argv, _timeout, **_opts|
+      seen << argv
+      [ "", "no such pr", false ]
+    end
+    begin
+      assert_match(/could not be read/, verdict("gh pr merge -R acme/widgets 714 --admin --match-head-commit #{SHA}"))
+      assert_match(/could not be read/, verdict("GH_REPO=acme/widgets gh pr merge 714 --admin --match-head-commit #{SHA}"))
+    ensure
+      ChangePrFacts.define_singleton_method(:capture, original)
+    end
+    assert(seen.all? { |argv| argv.first(3) == %w[gh pr view] && argv.each_cons(2).include?(%w[-R acme/widgets]) && argv.include?("714") })
+  end
+
+  def test_a_pr_that_cannot_be_read_denies_a_governed_checkout_or_an_explicit_target_and_allows_a_plain_one
+    assert_match(/could not be read/, verdict("gh pr merge 5 --squash", root: @governed, pr: nil))
+    assert_match(/could not be read/, verdict("gh pr merge 5 -R acme/widgets", pr: nil))
+    assert_match(/could not be read/, verdict("gh pr merge #{URL}", pr: nil))
+    assert_nil verdict("gh pr merge 5 --squash", pr: nil), "an ungoverned checkout with no explicit target merges as before"
+  end
+
+  def test_a_merge_the_guard_cannot_parse_is_denied_even_from_a_plain_checkout
+    [ "bash -c 'gh pr merge 5 --admin'", "(gh pr merge 5 --admin)", "eval 'gh pr merge 5'" ].each do |command|
+      assert_match(/cannot read/, verdict(command, pr: pr), command)
+    end
+  end
+
+  # ----- P0-2 and P1-1: nothing runs between the check and the merge --------
+
+  def test_a_chained_merge_is_denied_and_the_text_names_the_single_command_form
+    chained = [ "echo --match-head-commit #{SHA}; git push origin evil:branch && gh pr merge 714 --squash --admin", "gh pr edit 714 --base x && gh pr merge 714 --admin --match-head-commit #{SHA}",
+                "gh pr merge 714 --admin --match-head-commit #{SHA} && git push", "gh pr merge 714 --admin --match-head-commit #{SHA} | cat",
+                "gh pr merge 714 --admin --match-head-commit #{SHA} & git push", "gh pr merge 714 --admin --match-head-commit #{SHA} --body \"$(git push)\"" ]
+    chained.each do |command|
+      reason = verdict(command, root: @governed, pr: pr)
+      assert_match(/chained with other commands/, reason, command)
+      assert_includes reason, "gh pr merge <n> --squash --admin --match-head-commit <the full 40-character sha of the PR head>"
+    end
+  end
+
+  def test_a_leading_cd_still_merges
+    assert_match(/admin-bypass merge into 'main' is not permitted/, verdict("cd #{@governed} && gh pr merge 714 --admin --match-head-commit #{SHA}", root: @governed, pr: pr))
+  end
+
+  def test_the_flag_is_read_only_from_the_merges_own_argv
+    reason = verdict("echo --match-head-commit #{SHA}; gh pr merge 714 --admin", root: @governed, pr: pr)
+    assert_match(/chained/, reason)
+  end
+
+  # ----- the API and aliases -----------------------------------------------
+
+  def test_a_merge_through_the_api_or_an_alias_is_denied_for_a_governed_checkout
+    [ "gh api -X PUT repos/acme/widgets/pulls/714/merge", "gh alias set m 'pr merge'", "gh alias set -s m 'gh pr merge $1 --admin'" ].each do |command|
+      assert_match(/skips the merge guard/, verdict(command, root: @governed, pr: pr), command)
+      assert_nil verdict(command, root: @plain, pr: pr), "an ungoverned checkout is untouched: #{command}"
+    end
+  end
+
+  # ----- P1-2: one budget for everything -----------------------------------
+
+  def test_a_spent_budget_denies_for_a_governed_checkout_and_an_explicit_target
+    assert_match(/the merge guard failed \(ChangePrFacts::TimedOut\)/, verdict("gh pr merge 714 --admin --match-head-commit #{SHA}", root: @governed, spent: true))
+    assert_match(/the merge guard failed/, verdict("gh pr merge -R acme/widgets 714 --admin --match-head-commit #{SHA}", spent: true))
+    assert_nil verdict("gh pr merge 714 --admin --match-head-commit #{SHA}", root: @plain, spent: true)
+  end
+
+  def test_an_unreadable_base_policy_denies_an_explicit_target_even_without_a_change_md
+    assert_equal "deny", JSON.parse(begin
+      io = StringIO.new
+      ShapeGuard.new({ "tool_name" => "Bash", "tool_input" => { "command" => "gh pr merge -R acme/widgets 714 --admin --match-head-commit #{SHA}" } },
+                     root: @plain, pr: pr, policy: :unreadable).emit(io)
+      io.string
+    end).dig("hookSpecificOutput", "permissionDecision")
   end
 end

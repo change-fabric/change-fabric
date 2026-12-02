@@ -124,7 +124,7 @@ class ChangePrFactsLocalChangeTest < Minitest::Test
   end
 
   def test_the_deadline_denies_instead_of_running_on
-    assert_raises(ChangePrFacts::Unreadable) { change(deadline: 0) }
+    assert_raises(ChangePrFacts::Unreadable) { change(budget: ChangePrFacts::Budget.new(0)) }
     error = assert_raises(ChangePrFacts::Unreadable) { ChangePrFacts.capture({}, [ "/bin/sleep", "5" ], 0.2) }
     assert_match(/did not finish/, error.message)
   end
@@ -185,5 +185,45 @@ class ChangePrFactsLocalChangeTest < Minitest::Test
     ENV["GIT_DIR"] = File.join(@fx[:checkout], ".git")
     assert_equal [ "docs/a.md" ], files
     refute File.exist?(marker)
+  end
+
+  # ----- the scratch repository is private to this user ---------------------
+
+  def test_the_scratch_directory_is_0700_and_owned_by_this_user_while_it_is_used
+    modes = []
+    spy = lambda do |dir, *args, **kw|
+      modes << (File.stat(dir).mode & 0o777)
+      ChangePrFacts.run_git(dir, *args, **kw)
+    end
+    change(git: spy)
+    assert_equal [ 0o700 ], modes.uniq
+  end
+
+  def test_a_state_directory_others_can_write_is_refused
+    FileUtils.mkdir_p(@state)
+    File.chmod(0o777, @state)
+    error = assert_raises(ChangePrFacts::Unreadable) { change }
+    assert_match(/not a private directory/, error.message)
+  end
+
+  def test_a_symlinked_or_loose_directory_fails_verification
+    loose = File.join(@dir, "loose")
+    Dir.mkdir(loose, 0o755)
+    File.chmod(0o755, loose)
+    link = File.join(@dir, "link")
+    File.symlink(loose, link)
+    private_dir = File.join(@dir, "private")
+    Dir.mkdir(private_dir, 0o700)
+    assert_raises(ChangePrFacts::Unreadable) { ChangePrFacts.verify_private_dir(loose, 0o077) }
+    assert_raises(ChangePrFacts::Unreadable) { ChangePrFacts.verify_private_dir(link, 0o077) }
+    assert_nil ChangePrFacts.verify_private_dir(private_dir, 0o077)
+  end
+
+  def test_the_one_budget_covers_the_api_the_token_and_a_slow_gh
+    spent = ChangePrFacts::Budget.new(0)
+    assert_raises(ChangePrFacts::Unreadable) { ChangePrFacts.api_base_tip(->(*) { "x" }, "github.com", "o", "r", "main", spent) }
+    assert_raises(ChangePrFacts::Unreadable) { ChangePrFacts.fetch_auth("github.com", ->(*) { "tok" }, spent) }
+    error = assert_raises(ChangePrFacts::Unreadable) { ChangePrFacts.capture(ENV.to_h, [ "/bin/sleep", "5" ], 0.2, clean: false) }
+    assert_match(/did not finish/, error.message)
   end
 end
