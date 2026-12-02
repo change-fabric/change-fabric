@@ -45,6 +45,7 @@ module TestSignals
   USAGE = <<~TEXT
     usage: test_signals.rb signals --base REF [--head REF] [--repo DIR] [--json]
            test_signals.rb audit [--repo DIR] [--json]
+           test_signals.rb reasons --base REF --body FILE [--head REF] [--repo DIR] [--json]
   TEXT
 
   module_function
@@ -376,6 +377,70 @@ module TestSignals
     counts
   end
 
+  # Weakening reasons. The agent states, per weakening, the spec or
+  # requirement that justifies it in a `## Test changes` block of the PR body:
+  # one line per weakening, `<path> :: <test title> :: <justification>`. A
+  # weakening is an assertion_removed or expected_changed signal. This returns
+  # the ones no line covers. The machine finds the weakening; a reviewer
+  # judges the stated reason, which is never graded here. Report-only.
+  TEST_CHANGES_HEADING = /\A##\s+Test changes\s*\z/i
+  REASON_LINE_PREFIX = /\A\s*(?:[-*+]\s+(?:\[[ xX]\]\s+)?)?/
+  FIELD_SEPARATOR = ' :: '
+
+  def reasons(repo:, base:, head:, body:)
+    report = signals(repo:, base:, head:)
+    weakenings = report['signals'].select { |s| DIFF_ONLY_RULES.include?(s['rule']) }
+    entries, found = parse_test_changes(body)
+    explained, unexplained = weakenings.partition { |s| covering_entry(entries, s) }
+    notes = report['notes'].dup
+    notes << 'no `## Test changes` block in the PR body' unless found
+    {
+      'version' => VERSION, 'mode' => 'reasons', 'base' => report['base'], 'head' => report['head'],
+      'block_found' => found, 'weakenings' => weakenings.size, 'explained' => explained.size,
+      'unexplained' => unexplained, 'unchecked' => report['unchecked'], 'notes' => notes
+    }
+  end
+
+  # Returns the entries of the `## Test changes` block and whether it exists.
+  # A line with an empty justification is not an entry, so it covers nothing.
+  def parse_test_changes(body)
+    inside = false
+    found = false
+    entries = []
+    body.to_s.each_line do |line|
+      text = line.chomp.strip
+      if text.start_with?('## ') || text == '##'
+        inside = TEST_CHANGES_HEADING.match?(text)
+        found ||= inside
+        next
+      end
+      entry = inside && reason_entry(line)
+      entries << entry if entry
+    end
+    [ entries, found ]
+  end
+
+  def reason_entry(line)
+    fields = line.sub(REASON_LINE_PREFIX, '').chomp.split(FIELD_SEPARATOR, 3).map { |f| f.strip.delete_prefix('`').delete_suffix('`').strip }
+    return nil unless fields.size == 3 && fields.none?(&:empty?)
+
+    { path: fields[0].delete_prefix('./'), title: fields[1], reason: fields[2] }
+  end
+
+  def covering_entry(entries, signal)
+    entries.find { |e| e[:path] == signal['path'] && e[:title] == signal['test'] }
+  end
+
+  def format_reasons(report)
+    lines = [ "test_signals reasons: #{report['weakenings']} weakenings, #{report['explained']} explained, #{report['unexplained'].size} unexplained" ]
+    report['unexplained'].each do |s|
+      lines << "  #{s['path']}:#{s['line']} #{s['rule']} #{s['test']} - #{s['detail']}"
+    end
+    lines << "typescript walker: #{report['unchecked']['typescript_walker']}"
+    report['notes'].each { |n| lines << "note: #{n}" }
+    lines.join("\n")
+  end
+
   def format_report(report)
     lines = [ "test_signals #{report['mode']}: #{report['files']} TypeScript or JavaScript test files, #{report['signals'].size} signals" ]
     report['signals'].each do |s|
@@ -395,20 +460,20 @@ module TestSignals
 
   # Command line. Always exits 0 except 2 on a usage error.
   module CLI
-    VALUE_FLAGS = %w[--base --head --repo].freeze
+    VALUE_FLAGS = %w[--base --head --repo --body].freeze
+    COMMANDS = %w[signals audit reasons].freeze
 
     def self.run(argv, out: $stdout, err: $stderr)
       command, *rest = argv
-      return usage(err) unless %w[signals audit].include?(command)
+      return usage(err) unless COMMANDS.include?(command)
 
       flags = parse(rest)
       return usage(err) unless flags
-      return usage(err) if command == 'signals' && !flags['base']
+      return usage(err) if command != 'audit' && !flags['base']
+      return usage(err) if command == 'reasons' && !flags['body']
 
-      json = flags.key?('json')
-      repo = flags.fetch('repo', Dir.pwd)
-      report = command == 'signals' ? TestSignals.signals(repo:, base: flags['base'], head: flags.fetch('head', 'HEAD')) : TestSignals.audit(repo:)
-      out.puts(json ? JSON.pretty_generate(report) : TestSignals.format_report(report))
+      report, text = build(command, flags)
+      out.puts(flags.key?('json') ? JSON.pretty_generate(report) : text)
       0
     rescue ArgumentError => e
       err.puts e.message
@@ -416,6 +481,30 @@ module TestSignals
     rescue StandardError => e
       out.puts(JSON.generate('version' => VERSION, 'mode' => command, 'signals' => [], 'notes' => [ "test_signals failed: #{e.message}" ]))
       0
+    end
+
+    def self.build(command, flags)
+      repo = flags.fetch('repo', Dir.pwd)
+      head = flags.fetch('head', 'HEAD')
+      case command
+      when 'signals'
+        report = TestSignals.signals(repo:, base: flags['base'], head:)
+        [ report, TestSignals.format_report(report) ]
+      when 'reasons'
+        report = TestSignals.reasons(repo:, base: flags['base'], head:, body: read_body(flags['body']))
+        [ report, TestSignals.format_reasons(report) ]
+      else
+        report = TestSignals.audit(repo:)
+        [ report, TestSignals.format_report(report) ]
+      end
+    end
+
+    # An unreadable body file reads as empty, so every weakening is reported
+    # unexplained rather than the run failing.
+    def self.read_body(path)
+      File.read(path)
+    rescue SystemCallError
+      ''
     end
 
     def self.parse(args)

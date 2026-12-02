@@ -134,6 +134,21 @@ would-be-approved local state, and since nothing landed, also skips step
    `execSummaryDraft`; signals are hints, so confirm one in the diff before
    reporting it. Never edits code, never gates the push or the approval
    [DR-1][DR-3], and a script failure only adds a note.
+1c. **(SKILL.md, test-signals lane, advisory)** When the diff touches test
+   files, run `ruby ~/.claude/cf/bin/test_signals.rb signals --base <base>
+   --head HEAD --json` and read `skills/test-quality/SKILL.md`. Report every
+   signal as a hint in the final report, confirming it in the diff first;
+   it never gates the push or the approval [DR-1][DR-3], and a script
+   failure or `unavailable` walker only adds a note. For each
+   `assertion_removed` or `expected_changed` signal, write one line in a
+   `## Test changes` block of the PR body, `<path> :: <test title> :: <spec
+   or requirement that justifies it>`; the block is a checklist and may run
+   past the 640-character body cap, the core description still fits. Then run
+   `ruby ~/.claude/cf/bin/test_signals.rb reasons --base <base> --head HEAD
+   --body <body file>` and post any unexplained weakenings as one PR comment
+   addressed to the reviewer. If a weakening has no justifying requirement,
+   restore the assertion instead of inventing one. The reason is for the
+   reviewer to judge, not the script.
 2. **(SKILL.md, PR scope only, hard floor, always runs regardless of
    `--signoff` or classifier relevance results)** Pre-loop thread sweep:
    invoke `cf:resolve-threads` against the PR with the inline instruction
@@ -365,6 +380,10 @@ user only, a fenced handoff prompt for a fresh session.
 The plan's QA lanes include an advisory simplicity lane: run
 `simplicity_signals.rb signals --base <base> --head HEAD` and report findings
 with the simpler alternative and saving. It is never a merge gate.
+
+It also includes an advisory test-signals lane: run
+`test_signals.rb signals --base <base> --head HEAD --json` and report each
+signal as a hint. It is never a merge gate.
 
 ### Boundaries
 
