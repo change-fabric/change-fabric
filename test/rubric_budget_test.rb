@@ -13,7 +13,7 @@ class RubricBudgetTest < Minitest::Test
   DETECTED = %w[cf:nextjs cf:docker cf:turbo-workspaces].freeze
   REVIEW_TIME = %w[
     cf:terraform cf:usability cf:react cf:postgres-sql cf:pdf-rendering cf:railway cf:typescript
-    cf:client-state cf:express-node cf:laravel cf:php cf:oauth-jwt cf:prisma cf:redis cf:wcag
+    cf:client-state cf:express-node cf:laravel cf:php cf:oauth-jwt cf:prisma cf:redis cf:wcag cf:test-quality
   ].freeze
   CULLED = %w[javascript rails vite ruby github-actions js-testing drizzle].freeze
 
