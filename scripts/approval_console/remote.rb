@@ -13,7 +13,7 @@ module ApprovalConsole
   # proof, then verify it offline against the pinned passkeys, the pinned
   # receipt key and the caller's own context before anyone records it.
   module Remote
-    LIFETIME = 900
+    LIFETIME = 3600
     POLL = 3
     KIND = 'webauthn+totp'
 
@@ -52,7 +52,12 @@ module ApprovalConsole
       Verifier.new(rp_id: pins['rp_id'], credentials: pins['credentials'] || {}, receipt_public_key: pins['receipt_public_key'])
     end
 
-    def build_body(attrs, store, now:, ttl: LIFETIME)
+    # The default tap window is an hour; Canonical caps a run-script window at
+    # its use window, so that type defaults to RUN_SCRIPT_LIFETIME.
+    def default_ttl(attrs) = string_keys(attrs)['type'] == 'run-script' ? Canonical::RUN_SCRIPT_LIFETIME : LIFETIME
+
+    def build_body(attrs, store, now:, ttl: nil)
+      ttl ||= default_ttl(attrs)
       Canonical.build(attrs.merge('machine_id' => store.machine_id, 'request_id' => SecureRandom.uuid,
                                   'created_at' => now.utc.iso8601, 'expires_at' => (now.utc + ttl).iso8601))
     end
@@ -62,7 +67,7 @@ module ApprovalConsole
     # console's last_step past them, which would turn them into conflicts.
     # The body is saved by request id, so `approval_console.rb record <id>`
     # can resume when the waiting process dies.
-    def submit(attrs, store:, client:, now:, ttl: LIFETIME)
+    def submit(attrs, store:, client:, now:, ttl: nil)
       Sync.run(store: store, client: client) unless store.unsynced.empty?
       body = build_body(attrs, store, now: now, ttl: ttl)
       data = client.create_request(body)
@@ -70,7 +75,7 @@ module ApprovalConsole
       [ body, data['url'].to_s ]
     end
 
-    def approve(attrs, store:, client:, out:, sleeper: ->(s) { sleep(s) }, clock: -> { Time.now }, ttl: LIFETIME)
+    def approve(attrs, store:, client:, out:, sleeper: ->(s) { sleep(s) }, clock: -> { Time.now }, ttl: nil)
       body, url = submit(attrs, store: store, client: client, now: clock.call, ttl: ttl)
       out.puts "Approve on your phone: #{url}"
       out.puts "(if this process dies, resume with: approval_console.rb record #{Canonical.parse(body)['request_id']})"

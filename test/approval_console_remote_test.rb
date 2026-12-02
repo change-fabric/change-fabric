@@ -596,24 +596,96 @@ class ApprovalConsoleRemoteTest < Minitest::Test
     assert_equal 1, status, "an unknown scope is a usage error"
   end
 
-  def test_request_needs_the_command_for_prod_op_and_a_console
-    status, _, err = cli(%W[request --type prod-op --summary deploy --sha #{SHA}])
-    assert_equal 2, status
-    assert_match(/needs the command/, err)
+  def test_request_refuses_a_type_with_no_recorder_and_names_the_run_script_command
+    %w[prod-op money].each do |type|
+      status, out, err = cli(%W[request --type #{type} --summary deploy --sha #{SHA} --repo #{@repo} -- echo hi])
+      assert_equal 2, status, type
+      assert_empty out
+      assert_match(/#{type} has no recorder, so a tap would approve nothing/, err)
+      assert_match(/request --type run-script --script PATH --title TEXT/, err)
+    end
     status, _, err = cli(%W[request --type money --summary x --sha #{SHA} -- echo], io: { client: nil })
     assert_equal 2, status
     assert_match(/no console/, err)
   end
 
+  def test_a_body_for_a_type_with_no_recorder_still_builds_for_the_other_callers
+    %w[prod-op money].each do |type|
+      assert_includes Canonical::TYPES, type
+      attrs = { "type" => type, "repo" => repo_id, "sha" => SHA, "profile" => nil, "summary" => "x", "argv" => %w[echo] }
+      assert_equal type, Canonical.parse(ApprovalConsole::Remote.build_body(attrs, @store, now: @now))["type"]
+    end
+  end
+
+  def test_the_recorder_table_is_the_one_list_of_recordable_types
+    recordable = %w[step override carve-out release run-script grant autopilot]
+    recordable.each { |type| assert ApprovalConsole::Recorder.recordable?(type), type }
+    %w[prod-op money bogus].each { |type| refute ApprovalConsole::Recorder.recordable?(type), type }
+    assert_empty recordable - Canonical::TYPES
+  end
+
+  def test_request_refuses_script_title_and_account_on_a_type_that_is_not_run_script
+    script = File.join(@home, "s.sh")
+    File.write(script, "echo\n")
+    base = %W[request --type override --reason #{"the CI runner is down and the fix is reviewed"} --sha #{SHA} --repo #{@repo}]
+    [ [ "--script", script ], [ "--title", "t" ], [ "--account", "123456789012" ] ].each do |extra|
+      status, out, err = cli(base + extra)
+      assert_equal 2, status, extra.inspect
+      assert_empty out
+      assert_match(/--script, --title and --account belong to --type run-script; this request is --type override/, err)
+    end
+    status, = cli(base + %w[--no-wait])
+    assert_equal 0, status, "the same request without those flags is still allowed"
+  end
+
+  def test_request_signs_a_one_hour_window_by_default_and_prints_it
+    status, out, err = cli(%W[request --type override --reason #{"the CI runner is down and the fix is reviewed"} --sha #{SHA} --repo #{@repo} --no-wait])
+    assert_equal 0, status, err
+    body = Canonical.parse(@store.saved_request(JSON.parse(out)["request_id"]))
+    assert_equal 3600, Canonical.parse_time(body["expires_at"]) - Canonical.parse_time(body["created_at"])
+    assert_includes err, "[approval_console] tap window: #{body["created_at"]} to #{body["expires_at"]} (3600 s)"
+    assert_includes err, "run `approval_console.rb record <id>` again"
+    assert_includes err, "recordable for 24 hours"
+  end
+
+  def test_ttl_inside_the_range_is_honoured_and_outside_it_is_refused_not_clamped
+    reason = "the CI runner is down and the fix is reviewed"
+    status, out, err = cli(%W[request --type override --reason #{reason} --sha #{SHA} --repo #{@repo} --ttl 2400 --no-wait])
+    assert_equal 0, status, err
+    body = Canonical.parse(@store.saved_request(JSON.parse(out)["request_id"]))
+    assert_equal 2400, Canonical.parse_time(body["expires_at"]) - Canonical.parse_time(body["created_at"])
+    assert_includes err, "(2400 s)"
+    [ 7200, 3601, 59 ].each do |ttl|
+      status, out, err = cli(%W[request --type override --reason #{reason} --sha #{SHA} --repo #{@repo} --ttl #{ttl} --no-wait])
+      assert_equal 2, status, ttl
+      assert_empty out
+      assert_match(/--ttl #{ttl} is outside 60 to 3600 seconds for --type override; nothing was requested/, err)
+    end
+  end
+
+  def test_a_watcher_is_told_how_to_resume_if_it_is_ended_early
+    status, out, = cli(%W[request --type override --reason #{"the CI runner is down and the fix is reviewed"} --sha #{SHA} --repo #{@repo} --no-wait])
+    assert_equal 0, status
+    rid = JSON.parse(out)["request_id"]
+    body = Canonical.parse(@store.saved_request(rid))
+    assert_equal 200, phone_approve(@store.saved_request(rid))
+    [ %W[wait #{rid}], %W[record #{rid}] ].each do |argv|
+      _, _, err = cli(argv)
+      assert_includes err, "the tap window ends #{body["expires_at"]}", argv.first
+      assert_includes err, "run `approval_console.rb record #{rid}` again while the window is open", argv.first
+    end
+  end
+
   def test_request_no_wait_then_wait
-    status, out, = cli(%W[request --type prod-op --summary deploy --sha #{SHA} --repo #{@repo} --no-wait -- terraform apply])
+    reason = "the CI runner is down and the fix is reviewed"
+    status, out, = cli(%W[request --type override --reason #{reason} --sha #{SHA} --repo #{@repo} --no-wait])
     assert_equal 0, status
     rid = JSON.parse(out)["request_id"]
     body = @store.saved_request(rid)
     assert_equal 200, phone_approve(body)
     status, out, err = cli(%W[wait #{rid}])
     assert_equal 0, status, err
-    assert_equal %w[terraform apply], Canonical.parse(JSON.parse(out)["body"])["argv"]
+    assert_equal reason, Canonical.parse(JSON.parse(out)["body"])["reason"]
   end
 
   def test_verify_reports_each_level

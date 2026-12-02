@@ -65,7 +65,7 @@ class ChangeAutopilotTest < Minitest::Test
   def test_a_refused_autopilot_is_never_published
     seen = []
     late = attrs(ends: T0 + 1000)
-    proof = phone_proof(late)
+    proof = phone_proof(late, ttl: 900)
     @now += 2000
     result = ApprovalConsole::Recorder.new(authority: authority, store: @store, clock: -> { @now }, recorded_by: "t", autopilot_publisher: ->(*) { seen << true })
                                       .record(proof, expected: ApprovalConsole::Remote.expected(late, mid))
@@ -262,7 +262,7 @@ class ChangeAutopilotTest < Minitest::Test
 
   def test_an_already_ended_autopilot_is_never_recorded
     late = attrs(ends: T0 + 1000)
-    proof = phone_proof(late)
+    proof = phone_proof(late, ttl: 900)
     @now += 2000
     result = ApprovalConsole::Recorder.new(authority: authority, store: @store, clock: -> { @now }, recorded_by: "t")
                                       .record(proof, expected: ApprovalConsole::Remote.expected(late, mid))

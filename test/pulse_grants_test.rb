@@ -86,7 +86,7 @@ class PulseGrantsTest < Minitest::Test
 
   def test_a_recorded_grant_already_expired_is_never_written
     late = attrs(expires: T0 + 1000)
-    proof = phone_proof(late)
+    proof = phone_proof(late, ttl: 900)
     @now += 2000
     result = ApprovalConsole::Recorder.new(authority: authority, store: @store, clock: -> { @now }, recorded_by: "t")
                                       .record(proof, expected: ApprovalConsole::Remote.expected(late, mid))

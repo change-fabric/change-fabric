@@ -527,6 +527,23 @@ class ApprovalConsoleRecordVerbTest < Minitest::Test
     end
   end
 
+  def test_a_run_script_request_keeps_a_fifteen_minute_window_and_refuses_a_longer_ttl
+    script = File.join(@home, "w.sh")
+    File.write(script, "echo\n")
+    base = [ "request", "--type", "run-script", "--script", script, "--title", "t", "--no-wait" ]
+    healthy_host do
+      status, out, err = cli(base)
+      assert_equal 0, status, err
+      body = ApprovalConsole::Canonical.parse(@store.saved_request(JSON.parse(out)["request_id"]))
+      assert_equal 900, ApprovalConsole::Canonical.parse_time(body["expires_at"]) - ApprovalConsole::Canonical.parse_time(body["created_at"])
+      assert_includes err, "(900 s)"
+      status, out, err = cli(base + %w[--ttl 3600])
+      assert_equal 2, status
+      assert_empty out
+      assert_match(/--ttl 3600 is outside 60 to 900 seconds for --type run-script; nothing was requested/, err)
+    end
+  end
+
   def grant_checkout
     checkout = File.join(@home, "widgets")
     FileUtils.mkdir_p(checkout)
