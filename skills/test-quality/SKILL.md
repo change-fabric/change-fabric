@@ -33,4 +33,4 @@ A test earns its place by failing when the behavior breaks. Coverage and a green
 - Integration tests use the real database and HTTP layer where the repo can run them, and read state back after a write.
 - End-to-end tests assert what the user sees and what was stored, wait on conditions instead of sleeps, and hard-code no ids or timestamps.
 
-Focused, skipped and assertion-free tests, tautologies, weakened assertions and mock counts are reported by `test_signals.rb`.
+Also flag focused or skipped tests left in, tests with no assertion, tautologies and weakened assertions.
