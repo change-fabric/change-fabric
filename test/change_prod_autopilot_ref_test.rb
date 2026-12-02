@@ -138,6 +138,7 @@ class ChangeAutopilotEndPublishTest < Minitest::Test
     def published_root(id) = @published.fetch(id, nil)
     def active = @active.map { |id| Struct.new(:id, :scope_list, :expires_at).new(id, %w[prod], Time.utc(2026, 11, 24, 23)) }
     def rejected = {}
+    def renewals(lead: nil) = []
     def unannounced = @pending
     def told!(id) = @pending = @pending.reject { |row| row["id"] == id }
   end

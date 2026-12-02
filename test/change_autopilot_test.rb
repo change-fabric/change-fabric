@@ -292,4 +292,122 @@ class ChangeAutopilotTest < Minitest::Test
     assert_equal %w[carve_out review], body["scope_list"]
     assert_nil stored_file, "a request alone never writes an autopilot"
   end
+
+  # --- rolling renewal: each window is its own question ---
+
+  def renew_check(*args, at: @now)
+    out = StringIO.new
+    code = ChangeAutopilotCLI.run([ "renew-check", *args ], out: out, autopilot: autopilot(at: at))
+    [ code, out.string ]
+  end
+
+  def test_a_window_ending_in_five_hours_is_due_and_one_ending_in_thirty_is_not
+    id = record(attrs(scope: %w[release], ends: T0 + 5 * 3600))
+    code, out = renew_check
+    assert_equal 10, code
+    assert_includes out, "approval_console.rb request --type autopilot --renew #{id} --expires 72h --no-wait"
+    assert_includes out, ": due"
+
+    FileUtils.rm_f(stored_file)
+    record(attrs(scope: %w[release], ends: T0 + 30 * 3600))
+    code, out = renew_check
+    assert_equal 0, code
+    refute_includes out, "--renew"
+  end
+
+  def test_overlapping_windows_are_judged_separately_and_the_command_renews_only_the_due_one
+    a = record(attrs(scope: %w[release], ends: T0 + 5 * 3600))
+    b = record(attrs(scope: %w[carve_out review], ends: T0 + 40 * 3600))
+    code, out = renew_check("--json")
+    assert_equal 10, code
+    report = JSON.parse(out)
+    assert_equal [ a ], report["due"]
+    states = report["windows"].to_h { |row| [ row["id"], row["state"] ] }
+    assert_equal({ a => "due", b => "ok" }, states)
+    assert_includes report["windows"].find { |row| row["id"] == a }["command"], "--renew #{a} "
+    assert_nil report["windows"].find { |row| row["id"] == b }["command"]
+  end
+
+  def test_a_window_with_the_same_gates_ending_later_beyond_the_lead_is_covered_not_due
+    early = record(attrs(scope: %w[review], ends: T0 + 5 * 3600))
+    late = record(attrs(scope: %w[review], ends: T0 + 40 * 3600))
+    code, out = renew_check("--json")
+    assert_equal 0, code
+    states = JSON.parse(out)["windows"].to_h { |row| [ row["id"], row["state"] ] }
+    assert_equal({ early => "covered", late => "ok" }, states)
+  end
+
+  def test_a_later_window_that_also_ends_inside_the_lead_does_not_cover
+    record(attrs(scope: %w[review], ends: T0 + 5 * 3600))
+    record(attrs(scope: %w[review], ends: T0 + 8 * 3600))
+    code, = renew_check
+    assert_equal 10, code
+  end
+
+  def test_the_lead_is_an_option
+    record(attrs(scope: %w[review], ends: T0 + 20 * 3600))
+    assert_equal 0, renew_check.first
+    assert_equal 10, renew_check("--lead", "24h").first
+    assert_equal 2, ChangeAutopilotCLI.run(%w[renew-check --lead soon], out: StringIO.new, err: StringIO.new, autopilot: autopilot)
+  end
+
+  def test_a_pending_renewal_blocks_only_its_own_window
+    a = record(attrs(scope: %w[release], ends: T0 + 5 * 3600))
+    c = record(attrs(scope: %w[review], ends: T0 + 6 * 3600))
+    autopilot.mark_renewal!(a, request_id: "r1", expires_at: T0 + 3600)
+    code, out = renew_check("--json")
+    assert_equal 10, code
+    report = JSON.parse(out)
+    assert_equal [ c ], report["due"]
+    assert_equal "pending", report["windows"].find { |row| row["id"] == a }["state"]
+  end
+
+  def test_after_the_request_window_closes_the_next_renewal_waits_three_hours_from_the_last
+    a = record(attrs(scope: %w[release], ends: T0 + 10 * 3600))
+    asked = @now
+    autopilot.mark_renewal!(a, request_id: "r1", expires_at: asked + 3600)
+    assert_equal "pending", renewal_state(a, asked + 1800)
+    assert_equal "backoff", renewal_state(a, asked + 3601)
+    assert_equal "backoff", renewal_state(a, asked + 3 * 3600 - 1)
+    assert_equal "due", renewal_state(a, asked + 3 * 3600)
+  end
+
+  def renewal_state(id, at)
+    autopilot(at: at).renewals.find { |entry| entry.id == id }.state
+  end
+
+  def test_a_window_with_a_short_ceiling_gate_is_never_renewed
+    id = record(attrs(scope: %w[carve_out review], ends: T0 + 5 * 3600))
+    with_short_ceiling("carve_out" => 86_400) do
+      code, out = renew_check("--json")
+      assert_equal 0, code
+      assert_equal "not renewable", JSON.parse(out)["windows"].find { |row| row["id"] == id }["state"]
+    end
+    assert_equal 10, renew_check.first
+  end
+
+  def with_short_ceiling(table)
+    original = ChangeAutopilot::SHORT_CEILING_GATES
+    ChangeAutopilot.send(:remove_const, :SHORT_CEILING_GATES)
+    ChangeAutopilot.const_set(:SHORT_CEILING_GATES, table.freeze)
+    yield
+  ensure
+    ChangeAutopilot.send(:remove_const, :SHORT_CEILING_GATES)
+    ChangeAutopilot.const_set(:SHORT_CEILING_GATES, original)
+  end
+
+  def test_status_prints_the_renewal_due_line_beside_each_due_window_only
+    due = record(attrs(scope: %w[release], ends: T0 + 5 * 3600))
+    record(attrs(scope: %w[review], ends: T0 + 40 * 3600))
+    out = StringIO.new
+    ChangeAutopilotCLI.run(%w[status], out: out, autopilot: autopilot)
+    assert_equal 1, out.string.scan("renewal due:").size
+    assert_includes out.string, "--renew #{due}"
+  end
+
+  def test_renew_check_with_no_window_exits_zero
+    code, out = renew_check
+    assert_equal 0, code
+    assert_includes out, "no autopilot is active"
+  end
 end
