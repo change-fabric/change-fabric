@@ -77,11 +77,12 @@ function readStdin() {
   return JSON.parse(fs.readFileSync(0, 'utf8'));
 }
 
+// createRequire needs an absolute path, so a relative repo is resolved first.
 function loadTypeScript(tsRoot) {
   try {
-    return createRequire(path.join(tsRoot, 'package.json'))('typescript');
+    return { ts: createRequire(path.join(path.resolve(tsRoot), 'package.json'))('typescript') };
   } catch (error) {
-    return null;
+    return { reason: `typescript not found in the repo (${String(error.code || error.message).slice(0, 80)})` };
   }
 }
 
@@ -472,7 +473,9 @@ class Walker {
     const skipped = ['xit', 'xtest', 'xdescribe'].includes(base) || skipMods.length > 0;
     const first = call.arguments[0];
     const fn = [...call.arguments].reverse().find((a) => this.isFunctionLike(this.unwrap(a)));
-    const declaration = this.isStringLike(first) && (mods.includes('todo') || mods.includes('fixme') || !!fn || viaCall);
+    // A title followed by anything is a declaration, so a named callback
+    // (test('x', body)) is a test; test.skip(condition, reason) has no title.
+    const declaration = this.isStringLike(first) && (mods.includes('todo') || mods.includes('fixme') || call.arguments.length >= 2 || viaCall);
     const bareSkip = skipMods.length > 0 && !declaration && ['skip', 'fixme'].includes(skipMods[0]);
     const form = [root.text, ...rawMods].join('.');
     return { kind, mods, focused, skipped, declaration, bareSkip, form, fn, first, markerNode: this.markerNode(target, root) };
@@ -559,6 +562,10 @@ class Walker {
     if (active.has(fn)) return out;
     const next = new Set(active).add(fn);
     const visit = (node) => {
+      // A declared helper runs only when called; calls are traced, so its
+      // definition is not part of this body.
+      if (node.kind === S.FunctionDeclaration) return;
+      if (node.kind === S.VariableDeclaration && node.initializer && this.isFunctionLike(this.unwrap(node.initializer))) return;
       if (node.kind === S.CallExpression) this.handleCall(node, depth, next, out);
       if (node.kind === S.NewExpression) {
         out.calls += 1;
@@ -765,12 +772,12 @@ class Walker {
 
 function main() {
   const request = readStdin();
-  const ts = loadTypeScript(request.tsRoot);
+  const { ts, reason } = loadTypeScript(request.tsRoot);
   if (!ts) {
-    emit({ kind: 'unavailable', reason: 'typescript not found in the repo' });
+    emit({ kind: 'unavailable', reason });
     return;
   }
-  const walker = new Walker(ts, request.root);
+  const walker = new Walker(ts, path.resolve(request.root));
   for (const rel of request.files) {
     try {
       walker.scan(rel);

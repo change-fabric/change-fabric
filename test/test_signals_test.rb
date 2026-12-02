@@ -183,7 +183,55 @@ class TestSignalsTest < Minitest::Test
     none = rules(report, rule: "no_assertion").map { |s| [ s["path"], s["test"] ] }
 
     assert_empty unknown & none
-    assert_equal({ "has_assertion" => 28, "no_assertion" => 3, "unknown" => 4 }, report["assertion_states"])
+    assert_equal({ "has_assertion" => 31, "no_assertion" => 5, "unknown" => 5 }, report["assertion_states"])
+  end
+
+  def test_a_named_callback_is_a_test_and_resolves_or_is_unknown
+    needs_walker
+    report = audit_report
+    path = "src/named_callbacks.test.ts"
+
+    assert_equal [ "named empty body" ], titles(report, path, "no_assertion")
+    assert_equal [ "named body from an outside package" ], titles(report, path, "assertion_unknown")
+    assert_equal [ "named skipped body" ], titles(report, path, "skipped_test")
+    assert_empty titles(report, path, "conditional_skip")
+  end
+
+  def test_helpers_declared_but_never_called_are_not_counted
+    needs_walker
+    report = audit_report
+    path = "src/unused_helper.test.ts"
+
+    assert_equal [ "declared but never called helpers do not count" ], titles(report, path, "no_assertion")
+    assert_empty titles(report, path, "assertion_unknown")
+  end
+
+  def test_a_relative_repo_path_still_runs_the_walker
+    needs_walker
+    dir = new_repo
+    commit_tree(dir, File.join(FIXTURES, "audit_langs"))
+    out, _err, status = Open3.capture3(RbConfig.ruby, SCRIPT, "audit", "--repo", ".", "--json", chdir: dir)
+    report = JSON.parse(out)
+
+    assert_equal 0, status.exitstatus
+    assert_equal "ran", report["unchecked"]["typescript_walker"]
+    assert_equal %w[focused_test skipped_test], report["signals"].map { |s| s["rule"] }.sort
+  end
+
+  def test_an_unloadable_typescript_is_reported_as_unavailable_with_a_reason
+    skip "node is not installed here" unless system("node", "--version", out: File::NULL, err: File::NULL)
+    dir = Dir.mktmpdir
+    @dirs << dir
+    GitFixture.git_init(dir, "-b", "main")
+    GitFixture.git(dir, "config", "user.email", "fixture@example.com")
+    GitFixture.git(dir, "config", "user.name", "Fixture")
+    commit_tree(dir, File.join(FIXTURES, "audit_langs"))
+    out, _err, _status = Open3.capture3(RbConfig.ruby, SCRIPT, "audit", "--repo", ".", "--json", chdir: dir)
+    report = JSON.parse(out)
+
+    assert_match(/unavailable: typescript not found in the repo \(\w+\)/, report["unchecked"]["typescript_walker"])
+    assert_nil report["assertion_states"]
+    assert(report["notes"].any? { |n| n.start_with?("TypeScript checks unavailable") })
   end
 
   # ---- hints -------------------------------------------------------------

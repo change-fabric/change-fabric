@@ -75,7 +75,7 @@ module TestSignals
     attr_reader :dir, :notes
 
     def initialize(dir)
-      @dir = dir
+      @dir = File.expand_path(dir)
       @notes = []
     end
 
