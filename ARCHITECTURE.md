@@ -170,6 +170,10 @@ that hook (the runtime makes them, not an Agent tool call), so
 `test/model_roles_lint_test.rb` lints them statically. `scripts/roast.rb` and `scripts/roast_codex.rb`
 stay outside the map; they choose an OpenAI model themselves.
 
+`scripts/test_signals.rb` is the report-only test detector behind `cf:test-quality`
+(`signals` over a range, `audit` over a tree). It always exits 0 and gates nothing;
+`scripts/test_signals_ts.cjs` parses TypeScript with the target repo's own `typescript`.
+
 ### cf:change
 
 The release-gate sweep. One root `CHANGE.md` per governed repo, whose

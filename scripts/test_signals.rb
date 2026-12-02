@@ -1,0 +1,444 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+require 'json'
+require 'open3'
+require 'tmpdir'
+
+# Report-only test detector for the cf:test-quality rubric. It reads the tests
+# a git range adds or changes (signals) or every test file in a tree (audit)
+# and reports focused or skipped tests, tests with no assertion, tautologies,
+# weakened assertions and a mock audit. It is a signal, never a gate: it exits
+# 0 always, except 2 on a usage error, and nothing here blocks a push or merge.
+#
+# The Ruby side owns git and the report. The TypeScript and JavaScript parsing
+# is scripts/test_signals_ts.cjs, which loads the target repo's own
+# `typescript` package. Without `node` or that package the TypeScript fields
+# are null with a note. Uses only the Ruby standard library, and every
+# subprocess takes an argument array.
+#
+# Assertion states per test: has_assertion, no_assertion (every call resolved
+# and none asserts) and unknown (a call could not be resolved). Only
+# no_assertion is exact. Unknown is reported and never blocks.
+module TestSignals
+  VERSION = 1
+  # Equal to the `auto: paths:` list in skills/test-quality/SKILL.md; a test
+  # keeps the two in step.
+  TEST_GLOBS = [
+    '**/test/**',
+    '**/tests/**',
+    '**/spec/**',
+    '**/__tests__/**',
+    '**/e2e/**',
+    '**/*.{test,spec}.{js,jsx,mjs,cjs,ts,tsx,mts,cts}',
+    '**/*_test.rb',
+    '**/test_*.py',
+    '**/*Test.php'
+  ].freeze
+  TS_EXTENSIONS = %w[.js .jsx .mjs .cjs .ts .tsx .mts .cts].freeze
+  LANGUAGE_EXTENSIONS = { 'ruby' => %w[.rb], 'python' => %w[.py], 'php' => %w[.php] }.freeze
+  OTHER_CODE_EXTENSIONS = %w[.go .java .kt .swift .rs .cs .scala .ex .exs .clj .c .cc .cpp].freeze
+  WALKER = File.join(__dir__, 'test_signals_ts.cjs')
+  EXACT_RULES = %w[focused_test skipped_test no_assertion].freeze
+  DIFF_ONLY_RULES = %w[assertion_removed expected_changed].freeze
+  GLOB_FLAGS = File::FNM_PATHNAME | File::FNM_EXTGLOB
+  USAGE = <<~TEXT
+    usage: test_signals.rb signals --base REF [--head REF] [--repo DIR] [--json]
+           test_signals.rb audit [--repo DIR] [--json]
+  TEXT
+
+  module_function
+
+  def test_file?(path)
+    TEST_GLOBS.any? { |glob| File.fnmatch?(glob, path, GLOB_FLAGS) }
+  end
+
+  def ts_file?(path)
+    TS_EXTENSIONS.include?(File.extname(path))
+  end
+
+  # Counts test files in languages the detector does not parse, so an
+  # unparsed language shows as unchecked files and never as zero findings.
+  def unchecked_languages(paths)
+    counts = LANGUAGE_EXTENSIONS.transform_values { 0 }.merge('other' => 0)
+    paths.each do |path|
+      ext = File.extname(path)
+      lang = LANGUAGE_EXTENSIONS.find { |_name, exts| exts.include?(ext) }&.first
+      lang ||= 'other' if OTHER_CODE_EXTENSIONS.include?(ext)
+      counts[lang] += 1 if lang
+    end
+    counts
+  end
+
+  # A git repo and the notes a run collects. Every failure nulls one field.
+  class Repo
+    attr_reader :dir, :notes
+
+    def initialize(dir)
+      @dir = File.expand_path(dir)
+      @notes = []
+    end
+
+    def git(*args)
+      out, err, status = Open3.capture3('git', '-C', dir, *args)
+      raise "git #{args.first} failed: #{err.strip}" unless status.success?
+
+      out
+    end
+
+    def rev(ref)
+      out, err, status = Open3.capture3('git', '-C', dir, 'rev-parse', '--verify', "#{ref}^{commit}")
+      raise ArgumentError, "unknown ref #{ref}: #{err.strip}" unless status.success?
+
+      out.strip
+    end
+
+    # Extracts the tree at a ref into a directory, so helper imports resolve
+    # against that ref and the working tree is never touched.
+    def extract(ref, into)
+      statuses = Open3.pipeline([ 'git', '-C', dir, 'archive', ref ], [ 'tar', '-x', '-C', into ])
+      raise "git archive #{ref} failed" unless statuses.all?(&:success?)
+    end
+
+    def note(text)
+      @notes << text
+      nil
+    end
+  end
+
+  # Runs the TypeScript walker over a tree and returns its records, or nil
+  # with a reason when it cannot run.
+  module Walker
+    module_function
+
+    def run(root:, ts_root:, files:)
+      return [ [], nil ] if files.empty?
+
+      out, err, status = Open3.capture3('node', WALKER, stdin_data: JSON.generate('root' => root, 'tsRoot' => ts_root, 'files' => files))
+      return [ nil, "walker failed: #{err.lines.first.to_s.strip}" ] unless status.success?
+
+      records = out.lines.filter_map { |line| parse_line(line) }
+      unavailable = records.find { |rec| rec['kind'] == 'unavailable' }
+      return [ nil, unavailable['reason'] ] if unavailable
+
+      [ records, nil ]
+    rescue Errno::ENOENT
+      [ nil, 'node not found' ]
+    end
+
+    def parse_line(line)
+      JSON.parse(line)
+    rescue JSON::ParserError
+      nil
+    end
+  end
+
+  # What the walker found in one tree, grouped for the rule code.
+  Scan = Struct.new(:tests, :markers, :mocks, :conditionals, :parse_errors, keyword_init: true) do
+    def self.from(records)
+      by = records.group_by { |rec| rec['kind'] }
+      new(tests: by.fetch('test', []), markers: by.fetch('marker', []), mocks: by.fetch('mock', []),
+          conditionals: by.fetch('conditional_skip', []), parse_errors: by.fetch('parse_error', []))
+    end
+  end
+
+  # Scopes a scan to lines: nil means every line (audit), else per-file added lines.
+  class Scope
+    # `deleted` holds the lines next to a pure deletion, so a test that only
+    # lost lines still counts as changed.
+    def initialize(added, deleted = {})
+      @added = added
+      @deleted = deleted
+    end
+
+    def all? = @added.nil?
+
+    def line?(path, line)
+      return true if all?
+
+      lines = @added[path]
+      lines == :all || lines&.include?(line)
+    end
+
+    def range?(path, first, last)
+      return true if all?
+
+      lines = @added[path]
+      return true if lines == :all
+
+      ((lines || []) + (@deleted[path] || [])).any? { |n| n.between?(first, last) }
+    end
+  end
+
+  def signals(repo:, base:, head:)
+    repo = Repo.new(repo)
+    base_sha = repo.rev(base)
+    head_sha = repo.rev(head)
+    changed = repo.git('diff', '--name-status', '-M', '--diff-filter=AMR', base_sha, head_sha).lines.map { |row| status_row(row) }
+    changed = changed.select { |row| test_file?(row[:path]) }
+    added, deleted = diff_lines(repo, base_sha, head_sha, changed)
+    ts_rows = changed.select { |row| ts_file?(row[:path]) }
+    report = new_report('signals', base: base_sha, head: head_sha)
+    report['files'] = ts_rows.size
+    report['unchecked']['languages'] = unchecked_languages(changed.map { |row| row[:path] }.reject { |path| ts_file?(path) })
+    scan_signals(repo, report, ts_rows, base_sha, head_sha, Scope.new(added, deleted))
+    report['notes'].concat(repo.notes)
+    report
+  end
+
+  def audit(repo:)
+    repo = Repo.new(repo)
+    paths = tracked_files(repo).select { |path| test_file?(path) }
+    ts = paths.select { |path| ts_file?(path) }
+    report = new_report('audit')
+    report['files'] = ts.size
+    report['not_applicable'] = DIFF_ONLY_RULES.map { |rule| { 'rule' => rule, 'reason' => 'not applicable (needs a diff)' } }
+    report['unchecked']['languages'] = unchecked_languages(paths.reject { |path| ts_file?(path) })
+    records, reason = Walker.run(root: repo.dir, ts_root: repo.dir, files: ts)
+    if records
+      apply_walker(report, Scan.from(records), Scope.new(nil), nil, 'scope' => 'present')
+    else
+      walker_unavailable(report, reason)
+    end
+    report['notes'].concat(repo.notes)
+    report
+  end
+
+  def new_report(mode, base: nil, head: nil)
+    report = { 'version' => VERSION, 'mode' => mode }
+    report.merge!('base' => base, 'head' => head) if mode == 'signals'
+    report.merge(
+      'files' => 0, 'signals' => [], 'assertion_states' => nil, 'mocks' => nil, 'not_applicable' => [],
+      'unchecked' => { 'languages' => {}, 'typescript_walker' => 'not run' }, 'notes' => []
+    )
+  end
+
+  def status_row(row)
+    status, from, to = row.chomp.split("\t")
+    { status: status[0], base_path: status.start_with?('R') ? from : to || from, path: to || from }
+  end
+
+  def tracked_files(repo)
+    repo.git('ls-files', '-z').split("\0")
+  rescue StandardError
+    repo.note('file list unavailable: not a git repo, scanned the tree')
+    Dir.glob('**/*', base: repo.dir).select { |p| File.file?(File.join(repo.dir, p)) && !p.match?(%r{\A(node_modules|\.git)/}) }
+  end
+
+  # Added line numbers per path (a newly added file is every line) and the
+  # lines next to pure deletions.
+  def diff_lines(repo, base, head, rows)
+    added = rows.select { |row| row[:status] == 'A' }.to_h { |row| [ row[:path], :all ] }
+    deleted = {}
+    current = nil
+    repo.git('diff', '-U0', '--src-prefix=a/', '--dst-prefix=b/', base, head).each_line do |line|
+      current = line.chomp.delete_prefix('+++ b/') if line.start_with?('+++ b/')
+      next unless (m = line.match(/\A@@ -\S+ \+(\d+)(?:,(\d+))? @@/))
+      next if added[current] == :all
+
+      start = m[1].to_i
+      count = (m[2] || '1').to_i
+      (deleted[current] ||= []).push(start, start + 1) if count.zero?
+      (added[current] ||= []).concat((start...(start + count)).to_a)
+    end
+    [ added, deleted ]
+  end
+
+  def scan_signals(repo, report, rows, base, head, scope)
+    Dir.mktmpdir('test-signals-') do |tmp|
+      head_dir = File.join(tmp, 'head')
+      Dir.mkdir(head_dir)
+      repo.extract(head, head_dir)
+      records, reason = Walker.run(root: head_dir, ts_root: repo.dir, files: rows.map { |r| r[:path] })
+      return walker_unavailable(report, reason) unless records
+
+      head_scan = Scan.from(records)
+      base_tests = base_tests_for(repo, tmp, base, rows)
+      apply_walker(report, head_scan, scope, base_tests, 'scope' => 'added', 'rows' => rows)
+    end
+  rescue StandardError => e
+    walker_unavailable(report, "walker unavailable: #{e.message}")
+  end
+
+  # Tests of the changed files as they stood at base, keyed by head path.
+  def base_tests_for(repo, tmp, base, rows)
+    existing = rows.reject { |row| row[:status] == 'A' }
+    return {} if existing.empty?
+
+    base_dir = File.join(tmp, 'base')
+    Dir.mkdir(base_dir)
+    repo.extract(base, base_dir)
+    records, reason = Walker.run(root: base_dir, ts_root: repo.dir, files: existing.map { |r| r[:base_path] })
+    return repo.note("base tests unavailable: #{reason}") && {} unless records
+
+    by_base = Scan.from(records).tests.group_by { |t| t['file'] }
+    existing.to_h { |row| [ row[:path], by_base.fetch(row[:base_path], []) ] }
+  end
+
+  def walker_unavailable(report, reason)
+    report['unchecked']['typescript_walker'] = "unavailable: #{reason}"
+    report['notes'] << "TypeScript checks unavailable: #{reason}"
+    report
+  end
+
+  def apply_walker(report, scan, scope, base_tests, opts)
+    scope_name = opts.fetch('scope')
+    report['unchecked']['typescript_walker'] = 'ran'
+    scan.parse_errors.each { |rec| report['notes'] << "#{rec['file']}: #{rec['reason']}, not checked" }
+    tests = scan.tests.select { |t| scope.range?(t['file'], t['line'], t['end_line']) }
+    signals = []
+    add = lambda do |rule, rec, extra|
+      signals << { 'rule' => rule, 'exact' => EXACT_RULES.include?(rule), 'path' => rec['file'], 'line' => rec['line'],
+                   'scope' => scope_name }.merge(extra)
+    end
+    marker_signals(scan, scope, add)
+    tests.each { |t| test_signals(t, add) }
+    diff_signals(tests, base_tests, add) if base_tests
+    mock_signals(scan, scope, report, add)
+    report['assertion_states'] = tally(tests)
+    report['signals'] = signals.sort_by { |s| [ s['path'], s['line'], s['rule'] ] }
+  end
+
+  def marker_signals(scan, scope, add)
+    scan.markers.each do |m|
+      next unless scope.line?(m['file'], m['line'])
+
+      rule = m['marker'] == 'focused' ? 'focused_test' : 'skipped_test'
+      add.call(rule, m, 'test' => m['title'], 'detail' => "#{m['form']} left in")
+    end
+    scan.conditionals.each do |c|
+      add.call('conditional_skip', c, 'test' => c['test'], 'detail' => c['detail']) if scope.line?(c['file'], c['line'])
+    end
+  end
+
+  def test_signals(test, add)
+    base = { 'test' => test['title'], 'assertion_state' => test['state'] }
+    case test['state']
+    when 'no_assertion'
+      add.call('no_assertion', test, base.merge('detail' => "#{test['calls']} calls, all resolved, 0 assertions"))
+    when 'unknown'
+      add.call('assertion_unknown', test, base.merge('detail' => "unresolved: #{test['unresolved'].join('; ')}"))
+    end
+    test['tautologies'].each do |t|
+      add.call('tautology', test.merge('line' => t['line']), base.merge('detail' => t['detail']))
+    end
+    add.call('mock_only_assertion', test, base.merge('detail' => 'every assertion is a bare call or count check on a mock')) if test['mock_only']
+  end
+
+  # Existing tests, matched by file and title path, compared with their base.
+  def diff_signals(tests, base_tests, add)
+    tests.group_by { |t| [ t['file'], t['title'] ] }.each do |(file, _title), group|
+      before = base_tests.fetch(file, []).select { |b| b['title'] == group.first['title'] }
+      group.each_with_index do |head, i|
+        base = before[i]
+        next unless base
+
+        removed_or_changed(head, base, add)
+      end
+    end
+  end
+
+  def removed_or_changed(head, base, add)
+    extra = { 'test' => head['title'], 'assertion_state' => head['state'] }
+    if head['assertions'] < base['assertions']
+      add.call('assertion_removed', head, extra.merge('detail' => "assertions went from #{base['assertions']} to #{head['assertions']}"))
+    end
+    gone = multiset_minus(base['expected'], head['expected'])
+    came = multiset_minus(head['expected'], base['expected'])
+    return if gone.empty? || came.empty?
+
+    add.call('expected_changed', head, extra.merge('detail' => "expected #{gone.first} became #{came.first} under the same title"))
+  end
+
+  def multiset_minus(left, right)
+    rest = right.dup
+    left.reject do |item|
+      idx = rest.index(item)
+      idx && rest.delete_at(idx)
+    end
+  end
+
+  def mock_signals(scan, scope, report, add)
+    mocks = scan.mocks.select { |m| scope.line?(m['file'], m['line']) }
+    mocks.select { |m| m['own'] }.each do |m|
+      add.call('own_module_mock', m, 'test' => '', 'detail' => "mocks #{m['spec']}, the repo's own code")
+    end
+    report['mocks'] = {
+      'files_with_mocks' => mocks.map { |m| m['file'] }.uniq.size,
+      'own_module_mocks' => mocks.count { |m| m['own'] },
+      'boundary_mocks' => mocks.count { |m| !m['own'] }
+    }
+  end
+
+  def tally(tests)
+    counts = { 'has_assertion' => 0, 'no_assertion' => 0, 'unknown' => 0 }
+    tests.each { |t| counts[t['state']] += 1 }
+    counts
+  end
+
+  def format_report(report)
+    lines = [ "test_signals #{report['mode']}: #{report['files']} TypeScript or JavaScript test files, #{report['signals'].size} signals" ]
+    report['signals'].each do |s|
+      kind = s['exact'] ? 'exact' : 'hint'
+      lines << "  #{s['path']}:#{s['line']} #{s['rule']} (#{kind}, #{s['scope']}) #{s['test']} - #{s['detail']}"
+    end
+    states = report['assertion_states']
+    lines << "assertion states: #{states ? states.map { |k, v| "#{k} #{v}" }.join(', ') : 'unavailable'}"
+    mocks = report['mocks']
+    lines << "mocks: #{mocks ? mocks.map { |k, v| "#{k} #{v}" }.join(', ') : 'unavailable'}"
+    report['not_applicable'].each { |na| lines << "not applicable: #{na['rule']} (#{na['reason']})" }
+    lines << "unchecked languages: #{report['unchecked']['languages'].map { |k, v| "#{k} #{v}" }.join(', ')}"
+    lines << "typescript walker: #{report['unchecked']['typescript_walker']}"
+    report['notes'].each { |n| lines << "note: #{n}" }
+    lines.join("\n")
+  end
+
+  # Command line. Always exits 0 except 2 on a usage error.
+  module CLI
+    VALUE_FLAGS = %w[--base --head --repo].freeze
+
+    def self.run(argv, out: $stdout, err: $stderr)
+      command, *rest = argv
+      return usage(err) unless %w[signals audit].include?(command)
+
+      flags = parse(rest)
+      return usage(err) unless flags
+      return usage(err) if command == 'signals' && !flags['base']
+
+      json = flags.key?('json')
+      repo = flags.fetch('repo', Dir.pwd)
+      report = command == 'signals' ? TestSignals.signals(repo:, base: flags['base'], head: flags.fetch('head', 'HEAD')) : TestSignals.audit(repo:)
+      out.puts(json ? JSON.pretty_generate(report) : TestSignals.format_report(report))
+      0
+    rescue ArgumentError => e
+      err.puts e.message
+      2
+    rescue StandardError => e
+      out.puts(JSON.generate('version' => VERSION, 'mode' => command, 'signals' => [], 'notes' => [ "test_signals failed: #{e.message}" ]))
+      0
+    end
+
+    def self.parse(args)
+      flags = {}
+      queue = args.dup
+      until queue.empty?
+        flag = queue.shift
+        if flag == '--json'
+          flags['json'] = true
+        elsif VALUE_FLAGS.include?(flag) && (value = queue.shift)
+          flags[flag.delete_prefix('--')] = value
+        else
+          return nil
+        end
+      end
+      flags
+    end
+
+    def self.usage(err)
+      err.puts USAGE
+      2
+    end
+  end
+end
+
+exit TestSignals::CLI.run(ARGV) if __FILE__ == $PROGRAM_NAME
