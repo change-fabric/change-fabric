@@ -274,7 +274,7 @@ class ChangeMergeGuard
         values << token.split('=', 2).last.to_s
         index += 1
       else
-        index += MergeCommand::VALUE_FLAGS.include?(token) ? 2 : 1
+        index += MergeCommand.value_flag_step(token)
       end
     end
     values

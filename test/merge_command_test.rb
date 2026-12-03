@@ -72,6 +72,8 @@ class MergeCommandTest < Minitest::Test
       assert_equal :merge, parse(command).kind, command
     end
     assert_equal "o/r", parse("env GH_REPO=o/r gh pr merge 714").repo
+    assert_equal "acme/governed", parse("gh pr merge 714 -R acme/governed -sb '--repo=acme/ungoverned' --admin").repo
+    assert_equal "acme/governed", parse("gh pr merge 714 -sR acme/governed --admin").repo
     assert_equal "acme/governed", parse("gh pr merge 714 -R acme/governed --body '--repo=acme/ungoverned' --squash --admin").repo
   end
 

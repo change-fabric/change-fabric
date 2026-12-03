@@ -108,6 +108,7 @@ module MergeCommand
     return [ segment[index + 1], 2 ] if REPO_FLAGS.include?(token)
     return [ token.split('=', 2).last, 1 ] if token.start_with?('--repo=')
     return [ token[2..], 1 ] if token.start_with?('-R') && token.size > 2 && !token.start_with?('--')
+    return [ segment[index + 1], 2 ] if bundle_value_letter(token) == 'R'
 
     [ nil, nil ]
   end
@@ -119,7 +120,7 @@ module MergeCommand
       value, step = repo_flag(args, index)
       repo = value if step
       # A value flag consumes the next token, so message text is never a repo flag.
-      step ||= VALUE_FLAGS.include?(args[index]) ? 2 : 1
+      step ||= value_flag_step(args[index])
       index += step
     end
     repo
@@ -127,6 +128,21 @@ module MergeCommand
 
   # `--match-head-commit` and the other value flags never name the PR.
   VALUE_FLAGS = %w[--match-head-commit --body -b --body-file -F --subject -t --author-email -A -R --repo].freeze
+
+  SHORT_VALUE_FLAGS = %w[b F t A R].freeze
+
+  # The letter of a short-flag bundle (-sb) whose value is the NEXT token: the
+  # first value-taking letter, only when nothing follows it in the bundle.
+  def bundle_value_letter(token)
+    return nil unless token.match?(/\A-[A-Za-z]{2,}\z/)
+
+    letters = token[1..].chars
+    first = letters.index { |letter| SHORT_VALUE_FLAGS.include?(letter) }
+    first && first == letters.size - 1 ? letters[first] : nil
+  end
+
+  # Tokens a flag occupies: 2 when it takes the next token as its value.
+  def value_flag_step(token) = VALUE_FLAGS.include?(token) || bundle_value_letter(token) ? 2 : 1
 
   # The PR a merge's argv selects (a number, URL or branch), or nil.
   def positional(args)
