@@ -139,13 +139,15 @@ would-be-approved local state, and since nothing landed, also skips step
    --head HEAD --json` and read `skills/test-quality/SKILL.md`. Report every
    signal as a hint in the final report, confirming it in the diff first;
    it never gates the push or the approval [DR-1][DR-3], and a script
-   failure or `unavailable` walker only adds a note. For each
+   failure or `unavailable` walker only adds a note (report `status:
+   unavailable` as unchecked, never as clean). For each
    `assertion_removed` or `expected_changed` signal, write one line in a
    `## Test changes` block of the PR body, `<path> :: <test title> :: <spec
    or requirement that justifies it>`; the block is a checklist and may run
    past the 640-character body cap, the core description still fits. Then run
    `ruby ~/.claude/cf/bin/test_signals.rb reasons --base <base> --head HEAD
-   --body <body file>` and post any unexplained weakenings as one PR comment
+   --body <body file>` and post any unexplained weakenings, `invalid_reasons`
+   (a reason needs real text) and `unused_reasons` as one PR comment
    addressed to the reviewer. If a weakening has no justifying requirement,
    restore the assertion instead of inventing one. The reason is for the
    reviewer to judge, not the script.

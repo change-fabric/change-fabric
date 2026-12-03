@@ -25,7 +25,8 @@ Risky paths declaration. Additive: the new field is optional and report-only.
 ### Added
 
 - `change_config.test_quality.risky_paths`: a list of repo-relative globs (no
-  absolute path, no `..` segment) a repo declares risky, such as auth, money and
+  absolute path, no `..` segment, no backslash) a repo declares risky, such as
+  auth, money and
   data migrations. `test_signals.rb risk` reports the changed paths that match.
   Nothing blocks on it, and an unknown key under `test_quality` is a config
   error.

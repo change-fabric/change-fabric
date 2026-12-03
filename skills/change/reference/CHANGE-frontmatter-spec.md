@@ -696,7 +696,9 @@ change_config:
 
 | Field | Type | Required | Meaning |
 |---|---|---|---|
-| `change_config.test_quality.risky_paths` | list of string | no (default empty) | Repo-relative globs, matched with `**` across directories. Each entry must be a non-empty string, not an absolute path and without a `..` segment. `test_signals.rb risk` lists the changed paths that match. |
+| `change_config.test_quality.risky_paths` | list of string | no (default empty) | Repo-relative globs, matched with `**` across directories. Each entry must be a non-empty string, not an absolute path, without a `..` segment and without a backslash. `test_signals.rb risk` lists the changed paths that match, including both sides of a rename. |
+
+A pattern matches a path when it matches the path or any directory above it, so `src/auth`, `src/auth/` and `src/auth/**` all cover everything under `src/auth` and not `src/authz`. A leading `./` is ignored, `**` alone matches every path and dotfiles match. The tool reads the list at the base ref of the change.
 
 ### execution, outbound, trackers (0.19.0): phases run outside the harness
 

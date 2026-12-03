@@ -777,6 +777,7 @@ class ChangeConfigTest < Minitest::Test
     assert_test_quality_rejected({ "risky_paths" => [ "C:/x/**" ] }, /risky_paths\[0\] must be repo-relative/)
     assert_test_quality_rejected({ "risky_paths" => [ "a/../b/**" ] }, /risky_paths\[0\] must not contain a "\.\." segment/)
     assert_test_quality_rejected({ "risky_paths" => [ "../x" ] }, /\.\./)
+    assert_test_quality_rejected({ "risky_paths" => [ "src\\auth\\**" ] }, /risky_paths\[0\] must use \/ separators/)
   end
 
   def test_test_quality_must_be_a_mapping

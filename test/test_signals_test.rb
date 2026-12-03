@@ -232,6 +232,11 @@ class TestSignalsTest < Minitest::Test
     assert_match(/unavailable: typescript not found in the repo \(\w+\)/, report["unchecked"]["typescript_walker"])
     assert_nil report["assertion_states"]
     assert(report["notes"].any? { |n| n.start_with?("TypeScript checks unavailable") })
+    assert_equal "unavailable", report["status"]
+    assert_match(/typescript not found/, report["status_reason"])
+    text, = Open3.capture3(RbConfig.ruby, SCRIPT, "audit", "--repo", ".", chdir: dir)
+
+    assert_match(/\Atest_signals audit \[unavailable: typescript not found/, text)
   end
 
   # ---- hints -------------------------------------------------------------
@@ -352,7 +357,38 @@ class TestSignalsTest < Minitest::Test
     assert_equal 2, run_cli.last.exitstatus
     assert_equal 2, run_cli("signals").last.exitstatus
     assert_equal 2, run_cli("audit", "--bogus").last.exitstatus
-    assert_equal 2, run_cli("signals", "--base", "no-such-ref", "--repo", ROOT).last.exitstatus
+  end
+
+  def test_an_unknown_ref_or_a_missing_repo_is_an_unavailable_report_with_exit_zero_in_every_shape
+    dir = risk_repo
+    bad = [ [ "signals", "--base", "no-such-ref", "--repo", dir ], [ "risk", "--base", "no-such-ref", "--repo", dir ],
+            [ "reasons", "--base", "no-such-ref", "--repo", dir, "--body", "/no/body.md" ],
+            [ "signals", "--base", "HEAD", "--repo", "/no/such/repo" ], [ "audit", "--repo", "/no/such/repo" ] ]
+    bad.each do |args|
+      out, _err, status = run_cli(*args, "--json")
+      report = JSON.parse(out)
+
+      assert_equal 0, status.exitstatus, args.inspect
+      assert_equal "unavailable", report["status"], args.inspect
+      assert_match(/test_signals failed: /, report["notes"].join, args.inspect)
+    end
+    keys = { "signals" => %w[version mode base head status status_reason files signals assertion_states mocks not_applicable unchecked notes],
+             "risk" => %w[version mode status status_reason base head bug_fix bug_fix_reasons risky_paths_declared risky_paths_hit notes],
+             "reasons" => %w[version mode status status_reason base head block_found weakenings explained unexplained invalid_reasons unused_reasons unchecked notes] }
+    keys.each do |command, expected|
+      args = [ command, "--base", "no-such-ref", "--repo", dir, "--json" ]
+      args += [ "--body", "/no/body.md" ] if command == "reasons"
+
+      assert_equal expected, JSON.parse(run_cli(*args).first).keys, command
+    end
+  end
+
+  def test_the_human_headline_says_unavailable_and_json_is_printed_only_on_request
+    out, _err, status = run_cli("risk", "--base", "no-such-ref", "--repo", risk_repo)
+
+    assert_equal 0, status.exitstatus
+    assert_match(/\Atest_signals risk \[unavailable: unknown ref no-such-ref/, out)
+    refute out.start_with?("{")
   end
 
   def test_the_json_report_has_the_documented_shape
@@ -364,8 +400,9 @@ class TestSignalsTest < Minitest::Test
     report = JSON.parse(out)
 
     assert_equal 0, status.exitstatus
-    assert_equal %w[version mode base head files signals assertion_states mocks not_applicable unchecked notes], report.keys
+    assert_equal %w[version mode base head status status_reason files signals assertion_states mocks not_applicable unchecked notes], report.keys
     assert_equal 1, report["version"]
+    assert_equal "ok", report["status"]
     assert_equal "ran", report["unchecked"]["typescript_walker"]
   end
 
@@ -415,24 +452,68 @@ class TestSignalsTest < Minitest::Test
 
   def test_a_block_that_explains_both_leaves_none
     needs_walker
-    body = "## Test changes\n- [x] #{CART} :: totals the cart :: r1\n- [ ] ./#{PRICE} :: `prices an item` :: r2\n"
+    body = "## Test changes\n- [x] #{CART} :: totals the cart :: reason one\n- [ ] ./#{PRICE} :: `prices an item` :: reason two\n"
 
     assert_empty reasons_report(body)["unexplained"]
   end
 
   def test_lines_outside_the_block_do_not_count
     needs_walker
-    body = "#{CART} :: totals the cart :: r1\n## Test changes\n#{PRICE} :: prices an item :: r2\n## Other\n#{CART} :: totals the cart :: r3\n"
+    body = "#{CART} :: totals the cart :: reason one\n## Test changes\n#{PRICE} :: prices an item :: reason two\n## Other\n#{CART} :: totals the cart :: reason three\n"
 
     assert_equal [ CART ], reasons_report(body)["unexplained"].map { |s| s["path"] }
   end
 
   def test_parse_test_changes_reads_bullets_and_ignores_malformed_lines
-    entries, found = TestSignals.parse_test_changes("## test changes\n* a.ts :: t :: why :: more\nnot a line\n- b.ts :: only two\n")
+    entries, found, invalid = TestSignals.parse_test_changes("## test changes\n* a.ts :: t :: why :: more\nnot a line\n- b.ts :: only two\n")
 
     assert found
     assert_equal [ { path: "a.ts", title: "t", reason: "why :: more" } ], entries
-    assert_equal [ [], false ], TestSignals.parse_test_changes(nil)
+    assert_equal [ "- b.ts :: only two" ], invalid.map { |i| i["line"] }
+    assert_equal [ [], false, [] ], TestSignals.parse_test_changes(nil)
+  end
+
+  def test_a_reason_without_three_letters_or_digits_is_invalid_and_covers_nothing
+    body = "## Test changes\n#{CART} :: totals the cart :: .\n#{CART} :: other :: -\n#{CART} :: more :: ok\n#{CART} :: fine :: why\n"
+    entries, _found, invalid = TestSignals.parse_test_changes(body)
+
+    assert_equal [ "fine" ], entries.map { |e| e[:title] }
+    assert_equal 3, invalid.size
+    assert_match(/at least 3 letters or digits/, invalid.first["problem"])
+  end
+
+  def test_a_heading_inside_a_fenced_block_is_ignored
+    body = "```\n## Test changes\n#{CART} :: totals the cart :: r1 ok\n```\n"
+
+    assert_equal [ [], false, [] ], TestSignals.parse_test_changes(body)
+    inner = "## Test changes\n#{CART} :: totals the cart :: real reason\n~~~\n## Other\n~~~\n#{PRICE} :: prices an item :: another reason\n"
+    entries, found, = TestSignals.parse_test_changes(inner)
+
+    assert found
+    assert_equal 2, entries.size
+  end
+
+  def test_invalid_and_unused_reason_lines_are_reported_and_cover_nothing
+    needs_walker
+    body = "## Test changes\n#{CART} :: totals the cart :: ok\n#{PRICE} :: prices an item :: pricing spec v2\n#{PRICE} :: no such test :: some reason\n"
+    report = reasons_report(body)
+
+    assert_equal [ CART ], report["unexplained"].map { |s| s["path"] }
+    assert_equal [ "#{CART} :: totals the cart :: ok" ], report["invalid_reasons"].map { |r| r["line"] }
+    assert_equal [ [ PRICE, "no such test" ] ], report["unused_reasons"].map { |r| r.values_at("path", "title") }
+  end
+
+  def test_two_weakened_tests_in_one_file_with_one_explaining_line_leave_exactly_one_unexplained
+    needs_walker
+    dir = new_repo
+    commit_tree(dir, File.join(FIXTURES, "diff_weakened_one_file", "base"))
+    commit_tree(dir, File.join(FIXTURES, "diff_weakened_one_file", "head"))
+    body = "## Test changes\n#{CART} :: totals the cart :: spec 4.2 drops the second line item\n"
+    report = TestSignals.reasons(repo: dir, base: "HEAD~1", head: "HEAD", body: body)
+
+    assert_equal 2, report["weakenings"]
+    assert_equal 1, report["explained"]
+    assert_equal [ [ CART, "prices an item" ] ], report["unexplained"].map { |s| s.values_at("path", "test") }
   end
 
   def test_reasons_cli_exits_zero_and_prints_the_documented_json
@@ -441,12 +522,12 @@ class TestSignalsTest < Minitest::Test
     body_dir = Dir.mktmpdir
     @dirs << body_dir
     body = File.join(body_dir, "body.md")
-    File.write(body, "## Test changes\n#{CART} :: totals the cart :: r1\n")
+    File.write(body, "## Test changes\n#{CART} :: totals the cart :: reason one\n")
     out, _err, status = run_cli("reasons", "--base", "HEAD~1", "--repo", dir, "--body", body, "--json")
     report = JSON.parse(out)
 
     assert_equal 0, status.exitstatus
-    assert_equal %w[version mode base head block_found weakenings explained unexplained unchecked notes], report.keys
+    assert_equal %w[version mode status status_reason base head block_found weakenings explained unexplained invalid_reasons unused_reasons unchecked notes], report.keys
     assert_equal 1, report["unexplained"].size
   end
 
@@ -454,19 +535,24 @@ class TestSignalsTest < Minitest::Test
     assert_equal 2, run_cli("reasons", "--base", "HEAD").last.exitstatus
     assert_equal 2, run_cli("reasons", "--body", "x").last.exitstatus
     needs_walker
-    _out, _err, status = run_cli("reasons", "--base", "HEAD~1", "--repo", weakened_repo, "--body", "/no/such/body.md")
+    out, _err, status = run_cli("reasons", "--base", "HEAD~1", "--repo", weakened_repo, "--body", "/no/such/body.md", "--json")
 
     assert_equal 0, status.exitstatus
+    assert_includes JSON.parse(out)["notes"], "body file unreadable: /no/such/body.md"
   end
 
   # --- risk ---------------------------------------------------------------------
 
   RISKY_CHANGE = "---\nchange_config:\n  test_quality:\n    risky_paths: [\"src/auth/**\", \"**/billing/**\", \"db/migrations/\"]\n---\n\nbody\n"
 
-  def risk_repo(change_md: RISKY_CHANGE, branch: "main", subject: "Add a thing", files: [])
+  def risk_repo(change_md: RISKY_CHANGE, branch: "main", subject: "Add a thing", files: [], base_files: [])
     dir = new_repo
     File.write(File.join(dir, "CHANGE.md"), change_md) if change_md
     File.write(File.join(dir, "README"), "x\n")
+    base_files.each do |path|
+      FileUtils.mkdir_p(File.dirname(File.join(dir, path)))
+      File.write(File.join(dir, path), "base content for #{path}\n")
+    end
     GitFixture.git(dir, "add", "-A")
     GitFixture.git(dir, "commit", "-q", "-m", "base")
     GitFixture.git(dir, "checkout", "-q", "-b", branch) unless branch == "main"
@@ -488,22 +574,76 @@ class TestSignalsTest < Minitest::Test
     report = risk_report(dir)
 
     assert_equal %w[billing/top.ts db/migrations/2026/001.sql src/auth/deep/er/login.ts src/auth/login.ts web/billing/x/invoice.ts], report["risky_paths_hit"].sort
-    assert_equal [ "src/auth/**", "**/billing/**", "db/migrations/**" ], report["risky_paths_declared"]
+    assert_equal [ "src/auth/**", "**/billing/**", "db/migrations/" ], report["risky_paths_declared"]
+    assert_equal "ok", report["status"]
     refute report["bug_fix"]
   end
 
-  def test_risk_is_empty_without_a_change_md_or_without_the_field
-    assert_empty risk_report(risk_repo(change_md: nil, files: [ "src/auth/x.ts" ]))["risky_paths_hit"]
-    assert_empty risk_report(risk_repo(change_md: "---\nchange_config:\n  lanes: {}\n---\n", files: [ "src/auth/x.ts" ]))["risky_paths_hit"]
-    assert_empty risk_report(risk_repo(change_md: "no frontmatter\n", files: [ "src/auth/x.ts" ]))["risky_paths_hit"]
+  def test_risk_is_empty_without_a_change_md_or_without_the_field_and_says_so
+    [ nil, "---\nchange_config:\n  lanes: {}\n---\n", "no frontmatter\n", "---\nchange_config:\n  test_quality:\n    risky_paths: []\n---\n" ].each do |change_md|
+      report = risk_report(risk_repo(change_md:, files: [ "src/auth/x.ts" ]))
+
+      assert_empty report["risky_paths_hit"]
+      assert(report["notes"].any? { |n| n.match?(/\Ano risky_paths declared at base [0-9a-f]{7}\z/) }, report["notes"].inspect)
+    end
   end
 
-  def test_risk_ignores_a_malformed_field_with_a_note
+  def test_risk_ignores_a_malformed_field_with_a_note_and_an_unavailable_status
     bad = "---\nchange_config:\n  test_quality:\n    risky_paths: [\"/abs/**\"]\n---\n"
     report = risk_report(risk_repo(change_md: bad, files: [ "abs/x.ts" ]))
 
     assert_empty report["risky_paths_hit"]
     assert_match(/risky_paths ignored/, report["notes"].join)
+    assert_equal "unavailable", report["status"]
+  end
+
+  def test_a_rename_or_a_copy_out_of_a_risky_directory_is_still_a_hit
+    dir = risk_repo(base_files: [ "src/auth/login.rb" ])
+    GitFixture.git(dir, "mv", "src/auth/login.rb", "src/login.rb")
+    FileUtils.cp(File.join(dir, "src/login.rb"), File.join(dir, "src/copy.rb"))
+    GitFixture.git(dir, "add", "-A")
+    GitFixture.git(dir, "commit", "-q", "-m", "move it")
+
+    assert_equal [ "src/auth/login.rb" ], TestSignals.risk(repo: dir, base: "HEAD~1", head: "HEAD")["risky_paths_hit"]
+  end
+
+  def glob_hit?(glob, path)
+    TestSignals.risky_match?(glob, path)
+  end
+
+  def test_risky_glob_matching_rules
+    assert glob_hit?("src/auth", "src/auth/a/b.ts")
+    assert glob_hit?("src/auth/", "src/auth/a/b.ts")
+    assert glob_hit?("src/auth/**", "src/auth/a/b.ts")
+    refute glob_hit?("src/auth/**", "src/authz/a.ts")
+    refute glob_hit?("src/auth", "src/authz/a.ts")
+    assert glob_hit?("./src/auth/**", "src/auth/a.ts")
+    assert glob_hit?("**", "any/path/at/all.rb")
+    assert glob_hit?("src/auth/**", "src/auth/.secret")
+    assert glob_hit?("src/.hidden/**", "src/.hidden/x.rb")
+    assert glob_hit?("**/billing/**", "billing/top.ts")
+    assert glob_hit?("**/migrations/**", "a/b/migrations/c/d.sql")
+    assert glob_hit?("src/*.rb", "src/x.rb")
+    refute glob_hit?("src/*.rb", "other/x.rb")
+  end
+
+  def test_the_unchanged_file_list_for_a_dotfile_directory_matches
+    report = risk_report(risk_repo(change_md: "---\nchange_config:\n  test_quality:\n    risky_paths: [\"./.github/**\"]\n---\n", files: [ ".github/workflows/ci.yml", "README2" ]))
+
+    assert_equal [ ".github/workflows/ci.yml" ], report["risky_paths_hit"]
+  end
+
+  def test_the_branch_comes_from_head_not_the_checked_out_branch_and_a_detached_head_is_no_name
+    dir = risk_repo(branch: "fix/crash")
+    GitFixture.git(dir, "checkout", "-q", "main")
+
+    assert TestSignals.risk(repo: dir, base: "main", head: "fix/crash")["bug_fix"]
+    GitFixture.git(dir, "checkout", "-q", "--detach", "fix/crash")
+
+    refute TestSignals.risk(repo: dir, base: "main", head: "HEAD")["bug_fix"]
+    sha = GitFixture.git(dir, "rev-parse", "HEAD").to_s.strip
+
+    refute TestSignals.risk(repo: dir, base: "main", head: sha)["bug_fix"]
   end
 
   def test_risk_reads_the_declaration_at_the_base_not_the_head
@@ -524,9 +664,17 @@ class TestSignalsTest < Minitest::Test
     assert_equal [ "caller passed --bug-fix" ], forced["bug_fix_reasons"]
   end
 
+  def test_bugfix_and_hotfix_branches_and_a_nested_fix_segment_count
+    assert risk_report(risk_repo(branch: "bugfix/cart"))["bug_fix"]
+    assert risk_report(risk_repo(branch: "team/hotfix-12"))["bug_fix"]
+    assert risk_report(risk_repo(branch: "alice/fix-login"))["bug_fix"]
+    assert risk_report(risk_repo(subject: "fixes #12"))["bug_fix"]
+  end
+
   def test_a_name_that_only_starts_with_the_letters_fix_is_not_a_bug_fix
     refute risk_report(risk_repo(branch: "fixtures-refresh", subject: "fixture data and prefix handling"))["bug_fix"]
     refute risk_report(risk_repo(subject: "Add a prefix"))["bug_fix"]
+    refute risk_report(risk_repo(subject: "fixup! tidy the cart"))["bug_fix"]
   end
 
   def test_the_risk_cli_exits_zero_with_the_documented_json_and_two_on_misuse
@@ -535,7 +683,7 @@ class TestSignalsTest < Minitest::Test
     report = JSON.parse(out)
 
     assert_equal 0, status.exitstatus
-    assert_equal %w[version mode base head bug_fix bug_fix_reasons risky_paths_declared risky_paths_hit notes], report.keys
+    assert_equal %w[version mode status status_reason base head bug_fix bug_fix_reasons risky_paths_declared risky_paths_hit notes], report.keys
     assert_equal [ "src/auth/x.ts" ], report["risky_paths_hit"]
     text, = run_cli("risk", "--base", "HEAD~1", "--repo", dir)
 

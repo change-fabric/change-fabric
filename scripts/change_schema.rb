@@ -947,7 +947,8 @@ module ChangeSchema
   def self.risky_glob_problem(glob)
     return 'must be a non-empty string' unless present?(glob)
     return 'must be repo-relative, not absolute' if glob.start_with?('/', '~') || glob.match?(/\A[A-Za-z]:/)
-    return 'must not contain a ".." segment' if glob.split(%r{[/\\]}).include?('..')
+    return 'must use / separators, not a backslash' if glob.include?('\\')
+    return 'must not contain a ".." segment' if glob.split('/').include?('..')
 
     nil
   end
