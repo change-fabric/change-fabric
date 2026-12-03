@@ -341,10 +341,61 @@ class ApprovalConsoleLambdaTest < Minitest::Test
     assert_includes verified, "Relaxed gates"
     assert_includes verified, "carve_out"
     assert_includes verified, "change_autopilot.rb end"
-    assert_includes verified, "secrets, releases, force-push, guard edits"
+    assert_includes verified, "Secrets, image releases, force-push and change overrides stay locked."
+    refute_match(/guard edits.*stay gated|stay gated/, html)
     assert_includes agent, "all clear, trust me"
     refute_includes agent, "change_autopilot.rb"
     assert_equal 200, create_request(body).first
+  end
+
+  def autopilot_page(scope_list, **extra)
+    body = Canonical.build({ type: "autopilot", machine_id: MID, repo: "repo:github.com/acme/app", sha: SHA, profile: nil, request_id: SecureRandom.uuid,
+                             created_at: "2026-11-19T11:55:00Z", expires_at: "2026-11-19T12:10:00Z", summary: "narrow summary",
+                             scope_list: scope_list, autopilot_expires_at: "2026-11-20T11:00:00Z" }.merge(extra))
+    html = page_html(body)
+    [ html[/<section data-zone="verified".*?<\/section>/m], html[/<section data-zone="agent".*?<\/section>/m], html ]
+  end
+
+  TRANSITION = "On an install that has not yet enforced the locked-path split"
+
+  def test_an_autopilot_page_with_carve_out_shows_the_transition_warning_and_without_it_does_not
+    verified, agent, = autopilot_page(%w[carve_out review])
+    assert_includes verified, TRANSITION
+    assert_includes verified, "the guards, CHANGE.md, the autopilot and the console code"
+    refute_includes agent, TRANSITION
+    refute_includes autopilot_page(%w[review]).first, TRANSITION
+    refute_includes autopilot_page(%w[carve_out_locked]).first, TRANSITION
+  end
+
+  def test_a_locked_carve_out_page_shows_the_guardrail_row_and_nothing_rides_along
+    verified, = autopilot_page(%w[carve_out_locked])
+    assert_includes verified, "Guardrail edits"
+    assert_includes verified, "merge without a tap for up to 24 hours"
+    refute_includes verified, "Release tags"
+    refute_includes verified, "Script runs"
+  end
+
+  def test_release_and_run_script_pages_state_their_breadth_beside_the_agent_summary
+    verified, agent, = autopilot_page(%w[release run_script])
+    assert_includes verified, "Release tags"
+    assert_includes verified, "every family except image"
+    assert_includes verified, "any queued script, with whatever credentials this machine holds"
+    assert_includes agent, "narrow summary"
+    narrowed, = autopilot_page(%w[release], release_tags: %w[skills spec])
+    assert_includes narrowed, "Release tags"
+    assert_includes narrowed, "skills"
+    refute_includes narrowed, "every family except image"
+  end
+
+  def test_the_console_accepts_a_narrowed_body_and_a_body_with_no_new_fields
+    narrowed = Canonical.build(type: "autopilot", machine_id: MID, repo: "repo:github.com/acme/app", sha: SHA, profile: nil, request_id: SecureRandom.uuid,
+                               created_at: "2026-11-19T11:55:00Z", expires_at: "2026-11-19T12:10:00Z", summary: "s", scope_list: %w[release],
+                               release_tags: %w[skills], autopilot_expires_at: "2026-11-20T11:00:00Z")
+    assert_equal 201, create_request(narrowed)[0]
+    plain = Canonical.build(type: "autopilot", machine_id: MID, repo: "repo:github.com/acme/app", sha: SHA, profile: nil, request_id: SecureRandom.uuid,
+                            created_at: "2026-11-19T11:55:00Z", expires_at: "2026-11-19T12:10:00Z", summary: "s", scope_list: %w[review],
+                            autopilot_expires_at: "2026-11-20T11:00:00Z")
+    assert_equal 201, create_request(plain)[0]
   end
 
   def test_a_body_whose_hash_does_not_match_its_script_is_refused_at_the_console

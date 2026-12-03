@@ -295,15 +295,15 @@ module ConsolePages
   TECHNICAL_KEYS = %w[machine_id request_id profile v pr_url].freeze
   TYPED_VERIFIED = {
     'override' => %w[scope], 'prod-op' => %w[argv], 'money' => %w[argv], 'carve-out' => %w[base files], 'release' => %w[tag commit],
-    'run-script' => %w[script_sha256 script_path script_text account], 'grant' => %w[scope_list grant_expires_at], 'autopilot' => %w[scope_list autopilot_expires_at]
+    'run-script' => %w[script_sha256 script_path script_text account], 'grant' => %w[scope_list grant_expires_at], 'autopilot' => %w[scope_list release_tags autopilot_expires_at]
   }.freeze
-  VERIFIED_ORDER = %w[repo machine sha tag commit base scope scope_list grant_expires_at autopilot_expires_at account script_path script_sha256 script_text items argv type created_at expires_at files].freeze
+  VERIFIED_ORDER = %w[repo machine sha tag commit base scope scope_list release_tags grant_expires_at autopilot_expires_at account script_path script_sha256 script_text items argv type created_at expires_at files].freeze
   AGENT_ORDER = %w[pr_title title summary reason items].freeze
   LABELS = {
     'repo' => 'Repo', 'sha' => 'Commit', 'tag' => 'Tag', 'commit' => 'Release commit', 'base' => 'Base', 'scope' => 'Scope',
     'type' => 'Type', 'created_at' => 'Created', 'expires_at' => 'Expires', 'pr_title' => 'PR title', 'summary' => 'Summary',
     'reason' => 'Reason', 'title' => 'Title', 'account' => 'AWS account', 'script_path' => 'Script path',
-    'script_sha256' => 'Script SHA-256', 'script_text' => 'Script', 'scope_list' => 'Allowed actions', 'grant_expires_at' => 'Grant expires', 'autopilot_expires_at' => 'Autopilot ends', 'machine' => 'Machine'
+    'script_sha256' => 'Script SHA-256', 'script_text' => 'Script', 'scope_list' => 'Allowed actions', 'release_tags' => 'Release tags', 'grant_expires_at' => 'Grant expires', 'autopilot_expires_at' => 'Autopilot ends', 'machine' => 'Machine'
   }.freeze
 
   # The zone that holds a body leaf. Anything not named as signed and
@@ -409,7 +409,24 @@ module ConsolePages
   end
 
   AUTOPILOT_END_NOTE = 'Any session can end it early with <code>change_autopilot.rb end</code>. It cannot be extended without a new approval.'
-  AUTOPILOT_LOCKED_NOTE = 'Locked-core actions (secrets, releases, force-push, guard edits) stay gated.'
+  AUTOPILOT_LOCKED_NOTE = 'Secrets, image releases, force-push and change overrides stay locked.'
+  # Rows generated from the signed scope, so the page cannot read narrower
+  # than what is signed. The agent-written summary stays free text beside them.
+  RELEASE_ALL_NOTE = 'every family except image'
+  RUN_SCRIPT_NOTE = 'any queued script, with whatever credentials this machine holds'
+  LOCKED_GATE_NOTE = 'changes to the guards, CHANGE.md, the autopilot and the console code merge without a tap for up to 24 hours'
+  CARVE_OUT_TRANSITION_NOTE = 'On an install that has not yet enforced the locked-path split, this window also covers changes to the ' \
+                              'guards, CHANGE.md, the autopilot and the console code.'
+
+  def autopilot_breadth_rows(body)
+    scope = Array(body['scope_list'])
+    rows = []
+    rows << row('Release tags', RELEASE_ALL_NOTE) if scope.include?('release') && !body.key?('release_tags')
+    rows << row('Script runs', RUN_SCRIPT_NOTE) if scope.include?('run_script')
+    rows << row('Guardrail edits', LOCKED_GATE_NOTE) if scope.include?('carve_out_locked')
+    rows << row('Older installs', CARVE_OUT_TRANSITION_NOTE) if scope.include?('carve_out')
+    rows
+  end
 
   # The machine row comes from the technical machine_id, shown only for an autopilot.
   def verified_key?(type, body, key)
@@ -435,6 +452,7 @@ module ConsolePages
       end
     end
     rows << row('Scope', 'merge and tag guards') if type == 'override' && !body.key?('scope')
+    rows.concat(autopilot_breadth_rows(body)) if type == 'autopilot'
     rows << row('Ending early', AUTOPILOT_END_NOTE) << row('Stays locked', AUTOPILOT_LOCKED_NOTE) if type == 'autopilot'
     rows.join
   end

@@ -53,7 +53,18 @@ module ApprovalConsole
     # machine: until its signed end it relaxes the listed approval gates, never
     # the locked core (change_autopilot.rb). It is not a merge mode.
     AUTOPILOT_MAX_LIFETIME = GRANT_MAX_LIFETIME
-    AUTOPILOT_GATES = %w[carve_out host_daemon prod release review run_script sensitive_term].freeze
+    AUTOPILOT_GATES = %w[carve_out carve_out_locked host_daemon prod release review run_script sensitive_term].freeze
+    # carve_out covers carve-out PRs that touch no locked path; carve_out_locked
+    # covers the guards, CHANGE.md, the autopilot and the console code. The
+    # locked gate stands alone in its window and has a short signed ceiling.
+    # Until the guards ask for it (a later phase) a window that lists it waives
+    # nothing new.
+    LOCKED_GATE = 'carve_out_locked'
+    AUTOPILOT_GATE_MAX_LIFETIME = { LOCKED_GATE => 86_400 }.freeze
+    # Tag families a release scope may be narrowed to. `image` is never one:
+    # image/v* tags stay per-tag, human-pushed.
+    RELEASE_TAG_FAMILY = /\A[a-z][a-z0-9_-]{0,39}\z/
+    RELEASE_TAGS_MAX = 8
     # A run-script receipt is single-use and good for 15 minutes; the body
     # carries the whole script so the phone shows exactly the bytes that run.
     RUN_SCRIPT_LIFETIME = 900
@@ -62,7 +73,7 @@ module ApprovalConsole
     # Fields a body may omit: an override with no scope unlocks both the merge
     # and the tag guard; with one, only that guard. Absent equals nil when a
     # verifier compares a body to its expected context.
-    OPTIONAL = { 'override' => %w[scope] }.freeze
+    OPTIONAL = { 'override' => %w[scope], 'autopilot' => %w[release_tags] }.freeze
     UNVERIFIED = 'unverified-'
 
     module_function
@@ -244,6 +255,32 @@ module ApprovalConsole
       ok = gates.is_a?(Array) && !gates.empty? && gates.all? { |gate| AUTOPILOT_GATES.include?(gate) } && gates == gates.uniq.sort
       errors << "scope_list must be a sorted, unique, non-empty subset of #{AUTOPILOT_GATES.join(', ')}" unless ok
       errors.concat(standing_expiry_errors(body, 'autopilot_expires_at', AUTOPILOT_MAX_LIFETIME, 'an autopilot'))
+      errors.concat(locked_gate_errors(body, gates)) if ok
+      errors.concat(release_tags_errors(body, gates)) if body.key?('release_tags')
+      errors
+    end
+
+    # A gate with a short ceiling stands alone and its window is capped.
+    def locked_gate_errors(body, gates)
+      return [] unless gates.include?(LOCKED_GATE)
+
+      errors = []
+      errors << "#{LOCKED_GATE} must be requested on its own" unless gates == [ LOCKED_GATE ]
+      created = parse_time(body['created_at'])
+      expiry = parse_time(body['autopilot_expires_at'])
+      max = AUTOPILOT_GATE_MAX_LIFETIME.fetch(LOCKED_GATE)
+      errors << "#{LOCKED_GATE} lasts at most #{max / 3600} hours" if created && expiry && expiry - created > max
+      errors
+    end
+
+    def release_tags_errors(body, gates)
+      tags = body['release_tags']
+      ok = tags.is_a?(Array) && tags.size.between?(1, RELEASE_TAGS_MAX) && tags.all? { |tag| tag.is_a?(String) && tag.match?(RELEASE_TAG_FAMILY) && tag != 'image' } &&
+           tags == tags.uniq.sort
+      errors = []
+      errors << "release_tags must be a sorted, unique array of 1 to #{RELEASE_TAGS_MAX} tag family names, never image" unless ok
+      errors << 'release_tags is valid only when scope_list includes release' unless gates.is_a?(Array) && gates.include?('release')
+      errors
     end
 
     # The signed end of a standing receipt (grant or autopilot): after the

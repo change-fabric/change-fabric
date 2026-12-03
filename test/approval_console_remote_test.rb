@@ -893,6 +893,71 @@ class ApprovalConsoleRemoteTest < Minitest::Test
     assert_match(/no active autopilot matches/, err)
   end
 
+  def autopilot_request(*extra)
+    cli(%W[request --type autopilot --summary pilot --repo #{@repo} --sha #{SHA} --no-wait] + extra)
+  end
+
+  def test_renew_with_an_unparseable_expiry_is_a_refusal_not_a_crash
+    fake, status, out, err = renew(window, %w[--expires soon])
+    assert_equal 2, status
+    assert_empty out
+    assert_match(/autopilot needs --expires/, err)
+    refute_match(/NoMethodError/, err)
+    assert_nil fake.marked
+    assert_empty @db.items.values.select { |item| item["sk"].to_s.start_with?("REQ#") }
+  end
+
+  def test_release_tags_are_signed_sorted_and_only_with_the_release_scope
+    status, = autopilot_request("--scope", "release,review", "--expires", "2h", "--release-tags", "spec, skills,spec")
+    assert_equal 0, status
+    assert_equal %w[skills spec], last_body["release_tags"]
+    status, = autopilot_request("--scope", "release", "--expires", "2h")
+    assert_equal 0, status
+    refute last_body.key?("release_tags")
+  end
+
+  def test_release_tags_are_refused_before_anything_is_posted_when_they_cannot_be_signed
+    { %w[--scope review --release-tags skills] => /needs --scope to include release/,
+      %w[--scope release --release-tags image] => /never includes image/,
+      %w[--scope release --release-tags Skills] => /1 to 8 tag family names/,
+      %w[--scope release --release-tags skills/v1] => /1 to 8 tag family names/,
+      %w[--scope release --release-tags a,b,c,d,e,f,g,h,i] => /1 to 8 tag family names/,
+      %w[--scope release --release-tags ,] => /1 to 8 tag family names/ }.each do |extra, message|
+      status, out, err = autopilot_request(*extra, "--expires", "2h")
+      assert_equal 2, status, extra.inspect
+      assert_empty out
+      assert_match(message, err)
+    end
+    status, _, err = cli(%W[request --type release --tag skills/v1 --release-tags skills --repo #{@repo} --sha #{SHA} --no-wait])
+    assert_equal 2, status
+    assert_match(/--release-tags belongs to --type autopilot/, err)
+    assert_empty @db.items.values.select { |item| item["sk"].to_s.start_with?("REQ#") }
+  end
+
+  def test_the_locked_carve_out_gate_is_refused_unless_alone_and_within_24_hours
+    status, _, err = autopilot_request("--scope", "carve_out,carve_out_locked", "--expires", "2h")
+    assert_equal 2, status
+    assert_match(/carve_out_locked must be requested on its own/, err)
+    status, _, err = autopilot_request("--scope", "carve_out_locked", "--expires", "25h")
+    assert_equal 2, status
+    assert_match(/carve_out_locked lasts at most 24 hours/, err)
+    assert_empty @db.items.values.select { |item| item["sk"].to_s.start_with?("REQ#") }
+    status, = autopilot_request("--scope", "carve_out_locked", "--expires", "24h")
+    assert_equal 0, status
+    assert_equal %w[carve_out_locked], last_body["scope_list"]
+    refute_includes last_body["summary"], ApprovalConsoleCli::GUARDRAIL_SENTENCE
+  end
+
+  def test_renew_copies_the_release_tags_into_the_body_and_the_summary_and_refuses_new_ones
+    _, status, _, err = renew(window(gates: %w[release], narrowing: { "release_tags" => %w[skills] }))
+    assert_equal 0, status, err
+    assert_equal %w[skills], last_body["release_tags"]
+    assert_includes last_body["summary"], "(release tags: skills)"
+    _, status, _, err = renew(window, %w[--release-tags spec])
+    assert_equal 2, status
+    assert_match(/cannot be combined with --release-tags/, err)
+  end
+
   def test_a_carve_out_autopilot_summary_carries_the_guardrail_sentence_with_or_without_renewal
     sentence = ApprovalConsoleCli::GUARDRAIL_SENTENCE
     assert_equal "carve_out also covers guardrail (locked) paths: the guards, CHANGE.md, the autopilot and the console code.", sentence

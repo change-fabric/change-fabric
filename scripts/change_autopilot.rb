@@ -42,12 +42,23 @@ class ChangeAutopilot
                     scripts/approval_console*.rb scripts/approval_console/** approval_console/**
                     .github/workflows/release-*.yml .github/workflows/bump-tap-formula.yml .github/workflows/cf-prod.yml].freeze
 
-  Active = Struct.new(:id, :repo, :scope_list, :expires_at, :narrowing, keyword_init: true)
+  Active = Struct.new(:id, :repo, :scope_list, :expires_at, :narrowing, keyword_init: true) do
+    # Tag families a release scope is narrowed to, or nil for every family.
+    def release_tags = narrowing && narrowing['release_tags']
+
+    # Whether this window admits the request. Only `release_tags` narrows
+    # today, and only the release gate: a narrowed window admits a tag whose
+    # family it lists and nothing else (a tag with no family never matches).
+    def admits?(gate, match)
+      return true unless gate.to_s == 'release' && release_tags
+
+      !match[:release_tag].nil? && release_tags.include?(match[:release_tag])
+    end
+  end
 
   # A gate here has a short signed ceiling (gate => seconds) and is granted
-  # deliberately each time: a window listing one is never renewed. Empty until
-  # a gate with a short ceiling exists.
-  SHORT_CEILING_GATES = {}.freeze
+  # deliberately each time: a window listing one is never renewed.
+  SHORT_CEILING_GATES = ApprovalConsole::Canonical::AUTOPILOT_GATE_MAX_LIFETIME
   RENEW_LEAD = 12 * 3600
   RENEW_BACKOFF = 3 * 3600
 
@@ -104,7 +115,12 @@ class ChangeAutopilot
     @autopilots.all.each_with_index.filter_map { |record, index| load(record, index) }
   end
 
-  def active_for(gate) = active.find { |autopilot| autopilot.scope_list.include?(gate.to_s) }
+  # The first active window that lists the gate and admits `match` (for the
+  # release gate, `release_tag: family`). With several, any one that admits is
+  # enough.
+  def active_for(gate, **match)
+    active.find { |autopilot| autopilot.scope_list.include?(gate.to_s) && autopilot.admits?(gate, match) }
+  end
 
   # One entry per active window, judged on its own: a window is covered when
   # another active window with the same gates and narrowing fields ends past
@@ -133,10 +149,10 @@ class ChangeAutopilot
   end
 
   # A Haiku session (doctrine tier strict by default) never takes a waiver.
-  def waive!(gate, guard:, detail: nil, command: nil, session: nil)
+  def waive!(gate, guard:, detail: nil, command: nil, session: nil, match: {})
     return nil unless ModelRoles.autopilot_eligible?(session)
 
-    autopilot = active_for(gate) or return nil
+    autopilot = active_for(gate, **match) or return nil
     @autopilots.append_ledger(autopilot.id, { 'at' => @now.utc.iso8601, 'gate' => gate.to_s, 'guard' => guard.to_s,
                                               'command_sha256' => command && Digest::SHA256.hexdigest(command.to_s),
                                               'detail' => detail, 'session' => session })
@@ -248,6 +264,7 @@ class ChangeAutopilotCLI
     renewals = autopilot.renewals.to_h { |renewal| [ renewal.id, renewal ] }
     rows = active.map do |a|
       { 'id' => a.id, 'gates' => a.scope_list, 'ends_at' => a.expires_at.utc.iso8601, 'renewal' => renewals[a.id]&.state }
+        .merge(a.release_tags ? { 'release_tags' => a.release_tags } : {})
     end
     waiting = autopilot.unannounced.map { |row| row['id'] }
     if json
@@ -256,7 +273,8 @@ class ChangeAutopilotCLI
       out.puts 'no autopilot is active for this repo' if rows.empty?
       out.puts EXPIRED_NOTICE if rows.empty? && autopilot.rejected.value?('expired')
       rows.each do |row|
-        out.puts "autopilot #{row['id'][0, 12]}: #{row['gates'].join(', ')} until #{row['ends_at']}"
+        tags = row['release_tags'] ? " (release tags: #{row['release_tags'].join(', ')})" : ''
+        out.puts "autopilot #{row['id'][0, 12]}: #{row['gates'].join(', ')}#{tags} until #{row['ends_at']}"
         out.puts "  renewal due: #{renew_command(row['id'])}" if row['renewal'] == 'due'
       end
       waiting.each { |id| out.puts "autopilot #{id[0, 12]}: ended locally, runner not yet told (run `end` to retry)" }

@@ -156,7 +156,7 @@ class ApprovalConsoleCanonicalTest < Minitest::Test
     assert_equal [ %w[carve_out review], "2026-11-18T20:00:00Z" ], body.values_at("scope_list", "autopilot_expires_at")
     assert_includes Canonical::AUTOPILOT_GATES, "release"
     assert Canonical.build(base.merge(autopilot_attrs(scope_list: %w[release], autopilot_expires_at: "2026-11-18T20:00:00Z")))
-    assert Canonical.build(base.merge(autopilot_attrs(scope_list: Canonical::AUTOPILOT_GATES, autopilot_expires_at: "2026-11-21T12:00:00Z")))
+    assert Canonical.build(base.merge(autopilot_attrs(scope_list: Canonical::AUTOPILOT_GATES - %w[carve_out_locked], autopilot_expires_at: "2026-11-21T12:00:00Z")))
     { "over 72h" => { autopilot_expires_at: "2026-11-21T12:00:01Z" },
       "unknown gate" => { scope_list: %w[carve_out secrets] },
       "image is not a gate" => { scope_list: %w[image release] },
@@ -169,6 +169,45 @@ class ApprovalConsoleCanonicalTest < Minitest::Test
       assert_raises(Canonical::Invalid, why) { Canonical.build(base.merge(autopilot_attrs(**bad))) }
     end
     assert_raises(Canonical::Invalid) { Canonical.build(base.merge(autopilot_attrs.except(:autopilot_expires_at))) }
+  end
+
+  def test_the_locked_carve_out_gate_stands_alone_and_lasts_at_most_24_hours
+    base = step_attrs.reject { |key, _| key == :items }
+    assert_includes Canonical::AUTOPILOT_GATES, "carve_out_locked"
+    assert_equal 86_400, Canonical::AUTOPILOT_GATE_MAX_LIFETIME["carve_out_locked"]
+    assert Canonical.build(base.merge(autopilot_attrs(scope_list: %w[carve_out_locked], autopilot_expires_at: "2026-11-19T12:00:00Z")))
+    mixed = assert_raises(Canonical::Invalid) { Canonical.build(base.merge(autopilot_attrs(scope_list: %w[carve_out carve_out_locked]))) }
+    assert_match(/carve_out_locked must be requested on its own/, mixed.message)
+    long = assert_raises(Canonical::Invalid) { Canonical.build(base.merge(autopilot_attrs(scope_list: %w[carve_out_locked], autopilot_expires_at: "2026-11-19T12:00:01Z"))) }
+    assert_match(/carve_out_locked lasts at most 24 hours/, long.message)
+    # The ceiling belongs to the gate: carve_out alone keeps the 72 hour window.
+    assert Canonical.build(base.merge(autopilot_attrs(scope_list: %w[carve_out], autopilot_expires_at: "2026-11-21T12:00:00Z")))
+  end
+
+  def test_release_tags_are_an_optional_sorted_family_list_valid_only_with_release
+    base = step_attrs.reject { |key, _| key == :items }
+    narrowed = Canonical.parse(Canonical.build(base.merge(autopilot_attrs(scope_list: %w[release review], release_tags: %w[site skills]))))
+    assert_equal %w[site skills], narrowed["release_tags"]
+    assert_equal %w[release_tags], Canonical::OPTIONAL["autopilot"]
+    refute Canonical.parse(Canonical.build(base.merge(autopilot_attrs(scope_list: %w[release])))).key?("release_tags")
+    { "no release gate" => { scope_list: %w[review], release_tags: %w[skills] },
+      "image" => { scope_list: %w[release], release_tags: %w[image] },
+      "empty" => { scope_list: %w[release], release_tags: [] },
+      "unsorted" => { scope_list: %w[release], release_tags: %w[spec skills] },
+      "duplicate" => { scope_list: %w[release], release_tags: %w[skills skills] },
+      "bad name" => { scope_list: %w[release], release_tags: %w[Skills] },
+      "slash" => { scope_list: %w[release], release_tags: %w[skills/v1] },
+      "too many" => { scope_list: %w[release], release_tags: %w[a b c d e f g h i] },
+      "not a list" => { scope_list: %w[release], release_tags: "skills" } }.each do |why, bad|
+      assert_raises(Canonical::Invalid, why) { Canonical.build(base.merge(autopilot_attrs(**bad))) }
+    end
+    assert Canonical.build(base.merge(autopilot_attrs(scope_list: %w[release], release_tags: %w[a b c d e f g h])))
+  end
+
+  def test_the_autopilot_fixture_still_parses_without_the_new_field
+    fixture = JSON.parse(File.read(File.join(__dir__, "fixtures", "approval_console", "autopilot.json")))
+    body = Canonical.parse(Canonical.build(fixture))
+    refute body.key?("release_tags")
   end
 
   def test_release_signs_the_tag_and_the_commit_it_points_at

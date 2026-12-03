@@ -62,6 +62,15 @@ class ChangeAutopilotTest < Minitest::Test
     assert_match(/autopilot for .* \(published somewhere\)\z/, result.summary)
   end
 
+  def test_the_recorded_summary_states_the_generated_breadth
+    summary = record_with(nil, attrs(scope: %w[release run_script])).summary
+    assert_includes summary, "release tags: every family except image"
+    assert_includes summary, "any queued script with whatever credentials this machine holds"
+    assert_includes record_with(nil, narrowed(%w[skills])).summary, "[release tags: skills]"
+    assert_includes record_with(nil, attrs(scope: %w[carve_out_locked])).summary, "locked paths: the guards, CHANGE.md"
+    refute_includes record_with(nil, attrs(scope: %w[review])).summary, "["
+  end
+
   def test_a_refused_autopilot_is_never_published
     seen = []
     late = attrs(ends: T0 + 1000)
@@ -438,6 +447,68 @@ class ChangeAutopilotTest < Minitest::Test
     ChangeAutopilotCLI.run(%w[status], out: out, autopilot: autopilot)
     assert_equal 1, out.string.scan("renewal due:").size
     assert_includes out.string, "--renew #{due}"
+  end
+
+  def narrowed(tags, ends: T0 + 7200) = attrs(scope: %w[release], ends: ends).merge("release_tags" => tags)
+
+  def test_a_release_window_signed_for_some_families_admits_only_those_families
+    id = record(narrowed(%w[site skills]))
+    window = autopilot.active.first
+    assert_equal %w[site skills], window.release_tags
+    assert_equal id, autopilot.waive!("release", guard: "g", match: { release_tag: "skills" })
+    assert_equal id, autopilot.waive!("release", guard: "g", match: { release_tag: "site" })
+    assert_nil autopilot.waive!("release", guard: "g", match: { release_tag: "spec" })
+    assert_nil autopilot.waive!("release", guard: "g", match: { release_tag: nil })
+    assert_nil autopilot.waive!("release", guard: "g")
+    refute autopilot.covers?("release")
+  end
+
+  def test_a_release_window_with_no_families_admits_every_tag_as_before
+    id = record(attrs(scope: %w[release]))
+    assert_nil autopilot.active.first.release_tags
+    assert_equal id, autopilot.waive!("release", guard: "g", match: { release_tag: "spec" })
+    assert_equal id, autopilot.waive!("release", guard: "g", match: { release_tag: nil })
+    assert_equal id, autopilot.waive!("release", guard: "g")
+  end
+
+  def test_with_several_windows_any_one_that_admits_is_enough
+    record(narrowed(%w[site]))
+    wide = record(attrs(scope: %w[release review], ends: T0 + 3 * 3600))
+    assert_equal wide, autopilot.waive!("release", guard: "g", match: { release_tag: "spec" })
+    only = record(narrowed(%w[spec], ends: T0 + 4 * 3600))
+    assert_includes [ wide, only ], autopilot.waive!("release", guard: "g", match: { release_tag: "spec" })
+  end
+
+  def test_the_family_list_narrows_only_the_release_gate
+    record(attrs(scope: %w[release review]).merge("release_tags" => %w[skills]))
+    assert autopilot.covers?("review")
+    assert autopilot.waive!("review", guard: "g", match: { release_tag: "spec" })
+  end
+
+  def test_status_prints_the_release_families_next_to_the_gates
+    record(narrowed(%w[site skills]))
+    out = StringIO.new
+    ChangeAutopilotCLI.run(%w[status], out: out, autopilot: autopilot)
+    assert_match(/: release \(release tags: site, skills\) until /, out.string)
+    json = StringIO.new
+    ChangeAutopilotCLI.run(%w[status --json], out: json, autopilot: autopilot)
+    assert_equal %w[site skills], JSON.parse(json.string)["autopilot"].first["release_tags"]
+  end
+
+  def test_a_locked_carve_out_window_is_never_renewed_and_a_narrowed_release_window_renews_with_its_families
+    id = record(attrs(scope: %w[carve_out_locked], ends: T0 + 5 * 3600))
+    assert_equal %w[carve_out_locked], ChangeAutopilot::SHORT_CEILING_GATES.keys
+    code, out = renew_check("--json")
+    assert_equal 0, code
+    assert_equal "not renewable", JSON.parse(out)["windows"].find { |row| row["id"] == id }["state"]
+    record(narrowed(%w[skills], ends: T0 + 5 * 3600))
+    assert_equal 10, renew_check.first
+  end
+
+  def test_a_wider_family_list_does_not_cover_a_narrower_window_for_renewal
+    narrow = record(narrowed(%w[skills], ends: T0 + 5 * 3600))
+    record(narrowed(%w[skills spec], ends: T0 + 60 * 3600))
+    assert_equal "due", renewal_state(narrow, @now)
   end
 
   def test_renew_check_with_no_window_exits_zero
