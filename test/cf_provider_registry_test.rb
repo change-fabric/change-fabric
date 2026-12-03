@@ -30,6 +30,29 @@ class CfProviderRegistryTest < Minitest::Test
     end
   end
 
+  def gemini_regex = CfProviderRegistry.fetch("gemini").key_regex
+
+  def test_gemini_auth_key_shapes_match_in_full
+    base = "AQ." + "Ab" + ("x9_-." * 12)
+    [ base, base + "-", base + ".", "AIza" + ("A" * 35) ].each do |s|
+      assert_equal s, gemini_regex.match("key: #{s}")[0]
+    end
+  end
+
+  def test_gemini_auth_key_length_bounds
+    [ 40, 100 ].each { |n| assert_equal "AQ." + ("a" * n), gemini_regex.match("AQ." + ("a" * n))[0] }
+    [ 39, 101 ].each { |n| refute gemini_regex.match?("AQ." + ("a" * n)), n.to_s }
+    assert_equal "AQ." + ("a" * 100), gemini_regex.match("AQ." + ("a" * 100) + ".")[0][0, 103]
+    assert gemini_regex.match?("AQ." + ("a" * 100) + "-")
+  end
+
+  def test_gemini_negatives
+    [ "", "   ", "sk-proj-#{'a' * 40}", "AQ.short", "set the AQ. prefix",
+      "123e4567-e89b-12d3-a456-426614174000", "eyJhbGc" + ("x" * 20) + "AQ." + ("y" * 50) ].each do |s|
+      refute gemini_regex.match?(s), s
+    end
+  end
+
   def test_short_sk_mentions_do_not_match
     CfProviderRegistry.key_shape_regexes.each do |_provider, regex|
       refute regex.match?("use the sk- prefix, like sk-abc"), regex.source

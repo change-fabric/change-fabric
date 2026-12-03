@@ -67,6 +67,18 @@ class CfProviderErrorTest < Minitest::Test
     refute_includes raw.message, KEY
   end
 
+  def test_scrubs_gemini_auth_and_legacy_keys_without_tails
+    auth = "AQ." + "Ab" + ("x9_-." * 12)
+    long = "AQ." + "Zz" + ("k8.-_" * 25)
+    legacy = "AIza" + ("A" * 35)
+    [ auth, auth + ".", auth + "-", long, legacy + ".", legacy + "-", "(" + legacy ].each do |k|
+      msg = classify("gemini", 500, "bad #{k} here").message
+      refute_includes msg, k[1, 30]
+      refute_match(/x9_-|k8\.-|AAAAA/, msg)
+      assert_includes msg, "[REDACTED]"
+    end
+  end
+
   def test_every_class_has_a_next_step
     [ 401, 402, 429, 400, 503 ].each do |status|
       step = classify("elevenlabs", status).next_step
