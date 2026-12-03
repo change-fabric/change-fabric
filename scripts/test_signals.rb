@@ -4,6 +4,8 @@
 require 'json'
 require 'open3'
 require 'tmpdir'
+require_relative 'change_frontmatter'
+require_relative 'change_schema'
 
 # Report-only test detector for the cf:test-quality rubric. It reads the tests
 # a git range adds or changes (signals) or every test file in a tree (audit)
@@ -46,6 +48,7 @@ module TestSignals
     usage: test_signals.rb signals --base REF [--head REF] [--repo DIR] [--json]
            test_signals.rb audit [--repo DIR] [--json]
            test_signals.rb reasons --base REF --body FILE [--head REF] [--repo DIR] [--json]
+           test_signals.rb risk --base REF [--head REF] [--repo DIR] [--bug-fix] [--json]
   TEXT
 
   module_function
@@ -71,13 +74,25 @@ module TestSignals
     counts
   end
 
+  # An unknown ref or an unusable repo. The CLI turns it into an unavailable
+  # report with exit 0; only argv misuse exits 2.
+  class RefError < StandardError; end
+
   # A git repo and the notes a run collects. Every failure nulls one field.
   class Repo
-    attr_reader :dir, :notes
+    attr_reader :dir, :notes, :unavailable_reason
 
     def initialize(dir)
       @dir = File.expand_path(dir)
       @notes = []
+      @unavailable_reason = nil
+    end
+
+    # Records that part of the run could not check, so the report says so
+    # instead of reading as clean.
+    def degrade(reason, note = reason)
+      @unavailable_reason ||= reason
+      note(note)
     end
 
     def git(*args)
@@ -88,8 +103,10 @@ module TestSignals
     end
 
     def rev(ref)
+      raise RefError, "repo not found: #{dir}" unless File.directory?(dir)
+
       out, err, status = Open3.capture3('git', '-C', dir, 'rev-parse', '--verify', "#{ref}^{commit}")
-      raise ArgumentError, "unknown ref #{ref}: #{err.strip}" unless status.success?
+      raise RefError, "unknown ref #{ref}: #{err.strip}" unless status.success?
 
       out.strip
     end
@@ -183,12 +200,13 @@ module TestSignals
     report['files'] = ts_rows.size
     report['unchecked']['languages'] = unchecked_languages(changed.map { |row| row[:path] }.reject { |path| ts_file?(path) })
     scan_signals(repo, report, ts_rows, base_sha, head_sha, Scope.new(added, deleted))
-    report['notes'].concat(repo.notes)
-    report
+    finish(report, repo)
   end
 
   def audit(repo:)
     repo = Repo.new(repo)
+    raise RefError, "repo not found: #{repo.dir}" unless File.directory?(repo.dir)
+
     paths = tracked_files(repo).select { |path| test_file?(path) }
     ts = paths.select { |path| ts_file?(path) }
     report = new_report('audit')
@@ -201,17 +219,63 @@ module TestSignals
     else
       walker_unavailable(report, reason)
     end
-    report['notes'].concat(repo.notes)
-    report
+    finish(report, repo)
   end
 
   def new_report(mode, base: nil, head: nil)
     report = { 'version' => VERSION, 'mode' => mode }
     report.merge!('base' => base, 'head' => head) if mode == 'signals'
+    report.merge!('status' => 'ok', 'status_reason' => nil)
     report.merge(
       'files' => 0, 'signals' => [], 'assertion_states' => nil, 'mocks' => nil, 'not_applicable' => [],
       'unchecked' => { 'languages' => {}, 'typescript_walker' => 'not run' }, 'notes' => []
     )
+  end
+
+  # Stamps the status: unavailable, with the first reason, when any part of the
+  # run could not check (walker, base tests, a fallback), so it never reads as
+  # a clean result. Folds the repo notes into the report.
+  def finish(report, repo)
+    walker = report.dig('unchecked', 'typescript_walker').to_s
+    reason = repo.unavailable_reason || (walker.start_with?('unavailable: ') ? walker.delete_prefix('unavailable: ') : nil)
+    report['status'] = reason ? 'unavailable' : 'ok'
+    report['status_reason'] = reason
+    report['notes'].concat(repo.notes)
+    report
+  end
+
+  # The report a failed run prints: the same keys as a normal result for the
+  # command, with status unavailable and the reason in notes.
+  def unavailable_report(command, reason)
+    report =
+      case command
+      when 'reasons' then blank_reasons
+      when 'risk' then blank_risk
+      else new_report(command == 'audit' ? 'audit' : 'signals')
+      end
+    report['status'] = 'unavailable'
+    report['status_reason'] = reason
+    report['notes'] << "test_signals failed: #{reason}"
+    report
+  end
+
+  def blank_reasons
+    {
+      'version' => VERSION, 'mode' => 'reasons', 'status' => 'ok', 'status_reason' => nil, 'base' => nil, 'head' => nil,
+      'block_found' => false, 'weakenings' => 0, 'explained' => 0, 'unexplained' => [], 'invalid_reasons' => [],
+      'unused_reasons' => [], 'unchecked' => { 'languages' => {}, 'typescript_walker' => 'not run' }, 'notes' => []
+    }
+  end
+
+  def blank_risk
+    {
+      'version' => VERSION, 'mode' => 'risk', 'status' => 'ok', 'status_reason' => nil, 'base' => nil, 'head' => nil,
+      'bug_fix' => false, 'bug_fix_reasons' => [], 'risky_paths_declared' => [], 'risky_paths_hit' => [], 'notes' => []
+    }
+  end
+
+  def status_suffix(report)
+    report['status'] == 'unavailable' ? " [unavailable: #{report['status_reason']}]" : ''
   end
 
   def status_row(row)
@@ -270,7 +334,7 @@ module TestSignals
     Dir.mkdir(base_dir)
     repo.extract(base, base_dir)
     records, reason = Walker.run(root: base_dir, ts_root: repo.dir, files: existing.map { |r| r[:base_path] })
-    return repo.note("base tests unavailable: #{reason}") && {} unless records
+    return repo.degrade("base tests unavailable: #{reason}") unless records
 
     by_base = Scan.from(records).tests.group_by { |t| t['file'] }
     existing.to_h { |row| [ row[:path], by_base.fetch(row[:base_path], []) ] }
@@ -387,62 +451,184 @@ module TestSignals
   REASON_LINE_PREFIX = /\A\s*(?:[-*+]\s+(?:\[[ xX]\]\s+)?)?/
   FIELD_SEPARATOR = ' :: '
 
-  def reasons(repo:, base:, head:, body:)
+  # body_unreadable is the path of a body file that could not be read, noted so
+  # an empty body is not mistaken for a PR with no block.
+  def reasons(repo:, base:, head:, body:, body_unreadable: nil)
     report = signals(repo:, base:, head:)
     weakenings = report['signals'].select { |s| DIFF_ONLY_RULES.include?(s['rule']) }
-    entries, found = parse_test_changes(body)
+    entries, found, invalid = parse_test_changes(body)
     explained, unexplained = weakenings.partition { |s| covering_entry(entries, s) }
+    unused = entries.reject { |e| weakenings.any? { |s| s['path'] == e[:path] && s['test'] == e[:title] } }
     notes = report['notes'].dup
+    notes << "body file unreadable: #{body_unreadable}" if body_unreadable
     notes << 'no `## Test changes` block in the PR body' unless found
     {
-      'version' => VERSION, 'mode' => 'reasons', 'base' => report['base'], 'head' => report['head'],
+      'version' => VERSION, 'mode' => 'reasons', 'status' => report['status'], 'status_reason' => report['status_reason'],
+      'base' => report['base'], 'head' => report['head'],
       'block_found' => found, 'weakenings' => weakenings.size, 'explained' => explained.size,
-      'unexplained' => unexplained, 'unchecked' => report['unchecked'], 'notes' => notes
+      'unexplained' => unexplained, 'invalid_reasons' => invalid,
+      'unused_reasons' => unused.map { |e| e.transform_keys(&:to_s) },
+      'unchecked' => report['unchecked'], 'notes' => notes
     }
   end
 
-  # Returns the entries of the `## Test changes` block and whether it exists.
-  # A line with an empty justification is not an entry, so it covers nothing.
+  MIN_REASON_CHARS = 3
+  FENCE = /\A\s*(?:```|~~~)/
+
+  # Returns the entries of the `## Test changes` block, whether it exists and
+  # the invalid lines (a field line whose justification has fewer than three
+  # alphanumeric characters, or that lacks the three fields). Invalid lines
+  # cover nothing. A heading or line inside a fenced code block is ignored.
   def parse_test_changes(body)
     inside = false
+    fenced = false
     found = false
     entries = []
+    invalid = []
     body.to_s.each_line do |line|
+      if FENCE.match?(line)
+        fenced = !fenced
+        next
+      end
+      next if fenced
+
       text = line.chomp.strip
       if text.start_with?('## ') || text == '##'
         inside = TEST_CHANGES_HEADING.match?(text)
         found ||= inside
         next
       end
-      entry = inside && reason_entry(line)
+      next unless inside
+
+      entry, problem = reason_entry(line)
       entries << entry if entry
+      invalid << { 'line' => text, 'problem' => problem } if problem
     end
-    [ entries, found ]
+    [ entries, found, invalid ]
   end
 
+  # Returns [entry, nil], [nil, problem] for a field line that cannot cover
+  # anything, or [nil, nil] for a line that is not a field line at all.
   def reason_entry(line)
-    fields = line.sub(REASON_LINE_PREFIX, '').chomp.split(FIELD_SEPARATOR, 3).map { |f| f.strip.delete_prefix('`').delete_suffix('`').strip }
-    return nil unless fields.size == 3 && fields.none?(&:empty?)
+    return [ nil, nil ] unless line.include?(FIELD_SEPARATOR)
 
-    { path: fields[0].delete_prefix('./'), title: fields[1], reason: fields[2] }
+    fields = line.sub(REASON_LINE_PREFIX, '').chomp.split(FIELD_SEPARATOR, 3).map { |f| f.strip.delete_prefix('`').delete_suffix('`').strip }
+    return [ nil, 'expected `path :: test title :: reason`' ] unless fields.size == 3 && fields.none?(&:empty?)
+    return [ nil, "reason needs at least #{MIN_REASON_CHARS} letters or digits" ] if fields[2].scan(/[[:alnum:]]/).size < MIN_REASON_CHARS
+
+    [ { path: fields[0].delete_prefix('./'), title: fields[1], reason: fields[2] }, nil ]
   end
 
   def covering_entry(entries, signal)
     entries.find { |e| e[:path] == signal['path'] && e[:title] == signal['test'] }
   end
 
+  # A branch name or commit subject marks a bug fix when it starts with, or has
+  # a path segment starting with, fix, bugfix or hotfix (`fix:`, `fix(scope):`,
+  # `fix/x`, `team/hotfix-x`, the word Fix). `fixture` and `fixup!` do not match.
+  BUG_FIX_NAME = %r{(?:^|/)(?:bug|hot)?fix(?:es|ed)?\b}i
+  RISKY_FLAGS = GLOB_FLAGS | File::FNM_DOTMATCH
+
+  # Reports whether a range is a bug fix and which changed paths match the
+  # globs CHANGE.md declares risky at the base ref (the declaration in force
+  # before the change, so a branch cannot shrink its own list). Report-only: no
+  # CHANGE.md, no field or a malformed field means an empty list and a note.
+  def risk(repo:, base:, head:, bug_fix: false)
+    repo = Repo.new(repo)
+    base_sha = repo.rev(base)
+    head_sha = repo.rev(head)
+    reasons = bug_fix_reasons(repo, base_sha, head, head_sha, bug_fix)
+    globs = risky_globs(repo, base_sha)
+    hits = changed_paths(repo, base_sha, head_sha).select { |path| globs.any? { |glob| risky_match?(glob, path) } }
+    report = blank_risk.merge('base' => base_sha, 'head' => head_sha, 'bug_fix' => !reasons.empty?,
+                              'bug_fix_reasons' => reasons, 'risky_paths_declared' => globs, 'risky_paths_hit' => hits)
+    finish(report, repo)
+  end
+
+  # Every path a range touches. Renames and copies are not detected, so a move
+  # out of a risky directory shows as a delete there plus an add elsewhere and
+  # both paths are tested.
+  def changed_paths(repo, base, head)
+    repo.git('diff', '--name-status', '-z', '--no-renames', base, head).split("\0").each_slice(2).map(&:last).compact.uniq
+  end
+
+  # A pattern matches a path when it matches the path itself or any ancestor
+  # directory of it, so `src/auth`, `src/auth/` and `src/auth/**` all cover the
+  # tree and `src/authz/x` stays out. A leading `./` is ignored, a bare `**`
+  # matches every path and dotfiles match.
+  def risky_match?(glob, path)
+    stem = glob.sub(%r{\A(?:\./)+}, '').sub(%r{/\*\*\z}, '').sub(%r{/+\z}, '')
+    return true if stem == '**'
+
+    segments = path.split('/')
+    (1..segments.size).any? { |n| File.fnmatch?(stem, segments.first(n).join('/'), RISKY_FLAGS) }
+  end
+
+  def bug_fix_reasons(repo, base, head_ref, head, forced)
+    reasons = []
+    reasons << 'caller passed --bug-fix' if forced
+    branch = head_branch(repo, head_ref)
+    reasons << "branch name #{branch}" if branch && BUG_FIX_NAME.match?(branch)
+    repo.git('log', '--format=%s', "#{base}..#{head}").each_line do |line|
+      subject = line.chomp
+      reasons << "commit subject #{subject}" if BUG_FIX_NAME.match?(subject)
+    end
+    reasons
+  rescue StandardError
+    repo.degrade('branch and commit subjects unavailable')
+    reasons
+  end
+
+  # The branch the head ref names, or nil for a detached HEAD, a tag or a sha,
+  # so the literal "HEAD" is never read as a branch name.
+  def head_branch(repo, head_ref)
+    full = repo.git('rev-parse', '--symbolic-full-name', head_ref).strip
+    name = full.sub(%r{\Arefs/(?:heads|remotes/[^/]+)/}, '')
+    name.empty? || name == 'HEAD' || name.start_with?('refs/') ? nil : name
+  end
+
+  # The declared globs, or [] with a note when CHANGE.md or the field is
+  # absent (so a first-time declaration never reads as a clean result) or does
+  # not validate.
+  def risky_globs(repo, base)
+    text, _err, status = Open3.capture3('git', '-C', repo.dir, 'show', "#{base}:CHANGE.md")
+    block = status.success? ? ChangeFrontmatter.parse(text).dig('change_config', 'test_quality') : nil
+    problems = ChangeSchema.test_quality_errors(block)
+    unless problems.empty?
+      repo.degrade("risky_paths ignored: #{problems.join('; ')}")
+      return []
+    end
+
+    globs = Array(block && block['risky_paths'])
+    repo.note("no risky_paths declared at base #{base[0, 7]}") if globs.empty?
+    globs
+  rescue StandardError
+    repo.degrade('risky_paths ignored: CHANGE.md frontmatter unreadable')
+    []
+  end
+
+  def format_risk(report)
+    lines = [ "test_signals risk#{status_suffix(report)}: bug_fix #{report['bug_fix']}, #{report['risky_paths_hit'].size} risky paths hit" ]
+    report['bug_fix_reasons'].each { |r| lines << "  bug fix: #{r}" }
+    report['risky_paths_hit'].each { |path| lines << "  risky: #{path}" }
+    report['notes'].each { |n| lines << "note: #{n}" }
+    lines.join("\n")
+  end
+
   def format_reasons(report)
-    lines = [ "test_signals reasons: #{report['weakenings']} weakenings, #{report['explained']} explained, #{report['unexplained'].size} unexplained" ]
+    lines = [ "test_signals reasons#{status_suffix(report)}: #{report['weakenings']} weakenings, #{report['explained']} explained, #{report['unexplained'].size} unexplained" ]
     report['unexplained'].each do |s|
       lines << "  #{s['path']}:#{s['line']} #{s['rule']} #{s['test']} - #{s['detail']}"
     end
+    report['invalid_reasons'].each { |r| lines << "  invalid reason line: #{r['line']} (#{r['problem']})" }
+    report['unused_reasons'].each { |r| lines << "  unused reason: #{r['path']} :: #{r['title']} matches no weakening" }
     lines << "typescript walker: #{report['unchecked']['typescript_walker']}"
     report['notes'].each { |n| lines << "note: #{n}" }
     lines.join("\n")
   end
 
   def format_report(report)
-    lines = [ "test_signals #{report['mode']}: #{report['files']} TypeScript or JavaScript test files, #{report['signals'].size} signals" ]
+    lines = [ "test_signals #{report['mode']}#{status_suffix(report)}: #{report['files']} TypeScript or JavaScript test files, #{report['signals'].size} signals" ]
     report['signals'].each do |s|
       kind = s['exact'] ? 'exact' : 'hint'
       lines << "  #{s['path']}:#{s['line']} #{s['rule']} (#{kind}, #{s['scope']}) #{s['test']} - #{s['detail']}"
@@ -461,7 +647,7 @@ module TestSignals
   # Command line. Always exits 0 except 2 on a usage error.
   module CLI
     VALUE_FLAGS = %w[--base --head --repo --body].freeze
-    COMMANDS = %w[signals audit reasons].freeze
+    COMMANDS = %w[signals audit reasons risk].freeze
 
     def self.run(argv, out: $stdout, err: $stderr)
       command, *rest = argv
@@ -475,12 +661,20 @@ module TestSignals
       report, text = build(command, flags)
       out.puts(flags.key?('json') ? JSON.pretty_generate(report) : text)
       0
-    rescue ArgumentError => e
-      err.puts e.message
-      2
     rescue StandardError => e
-      out.puts(JSON.generate('version' => VERSION, 'mode' => command, 'signals' => [], 'notes' => [ "test_signals failed: #{e.message}" ]))
+      # An unknown ref, a missing repo or any other failure is an unavailable
+      # report in the normal shape with exit 0; only argv misuse exits 2.
+      report = TestSignals.unavailable_report(command, e.message)
+      out.puts(flags&.key?('json') ? JSON.pretty_generate(report) : unavailable_text(command, report))
       0
+    end
+
+    def self.unavailable_text(command, report)
+      case command
+      when 'reasons' then TestSignals.format_reasons(report)
+      when 'risk' then TestSignals.format_risk(report)
+      else TestSignals.format_report(report)
+      end
     end
 
     def self.build(command, flags)
@@ -490,8 +684,12 @@ module TestSignals
       when 'signals'
         report = TestSignals.signals(repo:, base: flags['base'], head:)
         [ report, TestSignals.format_report(report) ]
+      when 'risk'
+        report = TestSignals.risk(repo:, base: flags['base'], head:, bug_fix: flags.key?('bug-fix'))
+        [ report, TestSignals.format_risk(report) ]
       when 'reasons'
-        report = TestSignals.reasons(repo:, base: flags['base'], head:, body: read_body(flags['body']))
+        body, unreadable = read_body(flags['body'])
+        report = TestSignals.reasons(repo:, base: flags['base'], head:, body:, body_unreadable: unreadable)
         [ report, TestSignals.format_reasons(report) ]
       else
         report = TestSignals.audit(repo:)
@@ -500,11 +698,11 @@ module TestSignals
     end
 
     # An unreadable body file reads as empty, so every weakening is reported
-    # unexplained rather than the run failing.
+    # unexplained rather than the run failing. Returns [text, unreadable_path].
     def self.read_body(path)
-      File.read(path)
+      [ File.read(path), nil ]
     rescue SystemCallError
-      ''
+      [ '', path ]
     end
 
     def self.parse(args)
@@ -512,8 +710,8 @@ module TestSignals
       queue = args.dup
       until queue.empty?
         flag = queue.shift
-        if flag == '--json'
-          flags['json'] = true
+        if %w[--json --bug-fix].include?(flag)
+          flags[flag.delete_prefix('--')] = true
         elsif VALUE_FLAGS.include?(flag) && (value = queue.shift)
           flags[flag.delete_prefix('--')] = value
         else

@@ -18,6 +18,19 @@ Every version below has a frozen, permanently addressable rendering at
 field set: major for a removed, renamed or newly required field, minor for a new
 optional field, patch for a documentation-only clarification.
 
+## [0.39.0] - 2026-12-02
+
+Risky paths declaration. Additive: the new field is optional and report-only.
+
+### Added
+
+- `change_config.test_quality.risky_paths`: a list of repo-relative globs (no
+  absolute path, no `..` segment, no backslash) a repo declares risky, such as
+  auth, money and
+  data migrations. `test_signals.rb risk` reports the changed paths that match.
+  Nothing blocks on it, and an unknown key under `test_quality` is a config
+  error.
+
 ## [0.38.0] - 2026-11-28
 
 YAML test-case suites are deprecated. No field is added or removed.
