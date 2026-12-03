@@ -490,6 +490,11 @@ class ChangeMergeGuardCarveOutTest < Minitest::Test
     assert_match(/must carry --match-head-commit/, verdict("gh pr merge 612 --squash --match-head-commit #{'d' * 40}"))
   end
 
+  def test_a_match_head_commit_inside_a_body_value_does_not_bind_the_merge
+    approve
+    assert_match(/must carry --match-head-commit #{HEAD}/, verdict("gh pr merge 612 --squash --body '--match-head-commit=#{HEAD}'"))
+  end
+
   def test_a_deferred_auto_merge_is_denied_even_with_a_record
     approve
     assert_match(/not with --auto/, verdict("gh pr merge 612 --squash --auto --match-head-commit #{HEAD}"))

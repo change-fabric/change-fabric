@@ -260,12 +260,24 @@ class ChangeMergeGuard
   end
 
   # Every value given to `--match-head-commit` (spaced or `=` form) in the merge's own argv, in order.
+  # Values of the real --match-head-commit options; a token that another value
+  # flag consumed (a --body that reads "--match-head-commit=x") is message text.
   def match_head_values(tokens)
-    tokens.each_with_index.filter_map do |token, index|
-      if token == '--match-head-commit' then tokens[index + 1].to_s
-      elsif token.start_with?('--match-head-commit=') then token.split('=', 2).last.to_s
+    values = []
+    index = 0
+    while index < tokens.size
+      token = tokens[index]
+      if token == '--match-head-commit'
+        values << tokens[index + 1].to_s
+        index += 2
+      elsif token.start_with?('--match-head-commit=')
+        values << token.split('=', 2).last.to_s
+        index += 1
+      else
+        index += MergeCommand::VALUE_FLAGS.include?(token) ? 2 : 1
       end
     end
+    values
   end
 
   def governed? = !repo_root.nil? && File.exist?(File.join(repo_root, 'CHANGE.md'))
