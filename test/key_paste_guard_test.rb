@@ -37,6 +37,16 @@ class KeyPasteGuardTest < Minitest::Test
     end
   end
 
+  def test_gemini_auth_and_legacy_keys_block_with_punctuation
+    auth = "AQ." + "Ab" + ("x9_-." * 12)
+    legacy = "AIza" + ("A" * 35)
+    [ auth, auth + ".", auth + "-", legacy + ".", legacy + "-" ].each do |k|
+      assert_equal "block", emit("my key #{k}")["decision"], k
+    end
+    [ "(", "\"", "=" ].each { |c| assert_equal "block", emit("k#{c}#{legacy}")["decision"], c }
+    assert_nil emit("set the AQ. prefix and 123e4567-e89b-12d3-a456-426614174000")
+  end
+
   def test_ordinary_prose_and_short_sk_mentions_pass
     assert_nil emit("Use the sk- prefix, e.g. sk-abc123, and AIza is Google's")
     assert_nil emit("Refactor the roast skill, keep the OPENAI_API_KEY docs short")

@@ -18,6 +18,7 @@ providers:
     label: Gemini
     key_file: .gemini
     ignored_env: [GEMINI_API_KEY, GOOGLE_API_KEY]
-    key_shape: '\bAIza[0-9A-Za-z_-]{35}\b'
+    # AQ. length {40,100} is an evidence-based default; Google documents no format, so keys outside it go undetected.
+    key_shape: '\bAIza[0-9A-Za-z_-]{35}\b|(?<![A-Za-z0-9._-])AQ\.[0-9A-Za-z._-]{40,100}(?![A-Za-z0-9_])'
     validate: { method: GET, url: https://generativelanguage.googleapis.com/v1beta/models, auth: header, header: x-goog-api-key }
 global_ignored_env: [CF_SECRETS_ENV]

@@ -179,7 +179,7 @@ module CfProviderError
   end
 
   def shapes
-    @shapes ||= CfProviderRegistry.all.map(&:key_regex)
+    @shapes ||= CfProviderRegistry.all.map { |p| Regexp.new("(?:#{p.key_shape})[A-Za-z0-9._-]*") }
   rescue StandardError
     @shapes = []
   end

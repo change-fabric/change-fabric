@@ -128,11 +128,12 @@ class CfKeys
     key = read_secret("#{label} API key for #{project.root} (input hidden): ")
     return fail_with('no key entered; nothing stored', EXIT_USAGE) if key.empty?
 
-    unless CfProviderRegistry.fetch(provider).key_regex.match?(key)
-      @err.puts("cf_keys: that does not look like a #{label} key; validating anyway")
-    end
+    shape_ok = CfProviderRegistry.fetch(provider).key_regex.match?(key)
     result = @validator.call(provider, key)
-    return fail_with("#{result.reason}; nothing stored", EXIT_INVALID) unless result.ok?
+    unless result.ok?
+      reason = shape_ok ? result.reason : "#{result.reason} (and the key format is unrecognized)"
+      return fail_with("#{reason}; nothing stored", EXIT_INVALID)
+    end
 
     CfSecretStore.describe(project)
     CfSecretStore.write_key(project.slug, provider, key)

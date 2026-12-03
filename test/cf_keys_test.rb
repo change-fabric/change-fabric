@@ -120,10 +120,26 @@ class CfKeysTest < Minitest::Test
     refute CfSecretStore.key?(slug(@project), "openai")
   end
 
-  def test_shape_mismatch_warns_but_validation_decides
+  def test_shape_mismatch_is_silent_when_validation_accepts
     code, _out, err = run_cli("enroll", "openai", "--dir", @project, stdin: FakeTty.new("odd-shaped-key\n"))
     assert_equal 0, code
-    assert_match(/does not look like/, err)
+    refute_match(/does not look like/, err)
+  end
+
+  def test_shape_mismatch_is_folded_into_a_validation_failure
+    code, _out, err = run_cli("enroll", "openai", "--dir", @project,
+                              stdin: FakeTty.new("odd-shaped-key\n"), http: http(code: "401"))
+    refute_equal 0, code
+    assert_match(/\(and the key format is unrecognized\); nothing stored/, err)
+    refute CfSecretStore.key?(slug(@project), "openai")
+  end
+
+  def test_gemini_legacy_and_auth_key_shapes_enroll_silently
+    [ "AIza" + ("A" * 35), "AQ." + "Ab" + ("x9_-." * 12) ].each do |key|
+      code, _out, err = run_cli("enroll", "gemini", "--dir", @project, stdin: FakeTty.new("#{key}\n"))
+      assert_equal 0, code, err
+      refute_match(/does not look like|unrecognized/, err)
+    end
   end
 
   def test_confirm_inherit_fails_without_an_enrolled_ancestor
