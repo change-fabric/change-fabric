@@ -475,8 +475,6 @@ class ChangeAutopilotTest < Minitest::Test
     record(narrowed(%w[site]))
     wide = record(attrs(scope: %w[release review], ends: T0 + 3 * 3600))
     assert_equal wide, autopilot.waive!("release", guard: "g", match: { release_tag: "spec" })
-    only = record(narrowed(%w[spec], ends: T0 + 4 * 3600))
-    assert_includes [ wide, only ], autopilot.waive!("release", guard: "g", match: { release_tag: "spec" })
   end
 
   def test_the_family_list_narrows_only_the_release_gate

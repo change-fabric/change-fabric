@@ -342,7 +342,7 @@ class ApprovalConsoleLambdaTest < Minitest::Test
     assert_includes verified, "carve_out"
     assert_includes verified, "change_autopilot.rb end"
     assert_includes verified, "Secrets, image releases, force-push and change overrides stay locked."
-    refute_match(/guard edits.*stay gated|stay gated/, html)
+    refute_match(/stay gated/, html)
     assert_includes agent, "all clear, trust me"
     refute_includes agent, "change_autopilot.rb"
     assert_equal 200, create_request(body).first
@@ -383,7 +383,8 @@ class ApprovalConsoleLambdaTest < Minitest::Test
     assert_includes agent, "narrow summary"
     narrowed, = autopilot_page(%w[release], release_tags: %w[skills spec])
     assert_includes narrowed, "Release tags"
-    assert_includes narrowed, "skills"
+    assert_includes narrowed, 'data-field="release_tags.0">skills<'
+    assert_includes narrowed, 'data-field="release_tags.1">spec<'
     refute_includes narrowed, "every family except image"
   end
 
