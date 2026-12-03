@@ -208,7 +208,8 @@ end
 # CLI. `status [--json]`, `end [--reason TEXT]`, `ledger [ID]`, `renew-check
 # [--lead 12h] [--json]`. There is no verb that opens or extends an autopilot:
 # that is a new phone request. `renew-check` only reads; it prints the request
-# command for each window that is due and exits 10 when there is one.
+# command for each window that is due and exits 10 when there is one (`status`
+# only reports a due window and exits 0). The lead is at most 12h.
 class ChangeAutopilotCLI
   USAGE = 'usage: change_autopilot.rb status [--json] | end [--reason TEXT] | ledger [ID] | renew-check [--lead 12h] [--json]'
   EXIT_RENEWAL_DUE = 10
@@ -229,14 +230,15 @@ class ChangeAutopilotCLI
     autopilot ||= ChangeAutopilot.new
     case verb
     when 'status' then status(autopilot, out, opts[:json])
-    when 'renew-check' then renew_check(autopilot, out, err, opts)
+    when 'renew-check' then renew_check(autopilot, out, opts)
     when 'end' then finish(autopilot, out, err, by, opts[:reason] || 'ended early', root || CfProjectIdentity.for(Dir.pwd).root, ender)
     when 'ledger' then ledger(autopilot, out, rest.first)
     else
       err.puts USAGE
       2
     end
-  rescue OptionParser::ParseError
+  rescue OptionParser::ParseError => e
+    err.puts "change_autopilot: #{e.message}"
     err.puts USAGE
     2
   end
@@ -270,12 +272,18 @@ class ChangeAutopilotCLI
     return ChangeAutopilot::RENEW_LEAD if text.nil?
 
     match = text.to_s.strip.match(/\A(\d+)([smhd]?)\z/) or raise OptionParser::InvalidArgument, "--lead #{text}"
-    match[1].to_i * { '' => 1, 's' => 1, 'm' => 60, 'h' => 3600, 'd' => 86_400 }.fetch(match[2])
+    seconds = match[1].to_i * { '' => 1, 's' => 1, 'm' => 60, 'h' => 3600, 'd' => 86_400 }.fetch(match[2])
+    # The request judges every window by the default lead, so a longer one
+    # would print commands the request refuses.
+    raise OptionParser::InvalidArgument, "--lead #{text} is over the default #{ChangeAutopilot::RENEW_LEAD / 3600}h" if seconds > ChangeAutopilot::RENEW_LEAD
+
+    seconds
   end
 
   # Judges every window on its own. Exit 0 when none is due, 10 when one is.
-  def self.renew_check(autopilot, out, _err, opts)
-    renewals = autopilot.renewals(lead: parse_lead(opts[:lead]))
+  def self.renew_check(autopilot, out, opts)
+    lead = parse_lead(opts[:lead])
+    renewals = autopilot.renewals(lead: lead)
     due = renewals.select(&:due)
     if opts[:json]
       out.puts JSON.generate('windows' => renewals.map { |r| renewal_row(r) }, 'due' => due.map(&:id))

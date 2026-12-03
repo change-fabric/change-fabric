@@ -780,8 +780,11 @@ class ApprovalConsoleRemoteTest < Minitest::Test
   WINDOW = "d" * 64
   ENDS = Time.utc(2026, 11, 19, 17, 0, 0)
 
-  FakeRenewals = Struct.new(:entries, :marked) do
-    def renewals(lead: nil) = entries
+  FakeRenewals = Struct.new(:entries, :marked, :leads) do
+    def renewals(lead: nil)
+      (self.leads ||= []) << lead
+      entries
+    end
     def mark_renewal!(id, request_id:, expires_at:) = (self.marked = [ id, request_id, expires_at ])
   end
 
@@ -803,9 +806,19 @@ class ApprovalConsoleRemoteTest < Minitest::Test
     assert_equal 0, status, err
     body = last_body
     assert_equal %w[release review], body["scope_list"]
-    assert_equal "renew autopilot: release, review; replaces #{WINDOW[0, 12]} ending 2026-11-19T17:00:00Z", body["summary"]
+    assert_equal "renew autopilot: release, review; replaces #{WINDOW[0, 12]} ending 2026-11-19T17:00:00Z; " \
+                 "new window 72h, ends #{(@now + 72 * 3600).iso8601}", body["summary"]
     assert_equal (@now + 72 * 3600).iso8601, body["autopilot_expires_at"]
     assert_equal [ WINDOW, JSON.parse(out)["request_id"], Canonical.parse_time(body["expires_at"]) ], fake.marked
+  end
+
+  def test_a_failure_reading_the_windows_is_a_refusal_with_the_error_class_not_a_stack_trace
+    broken = Object.new
+    def broken.renewals(**) = raise(ArgumentError, "bad receipt store")
+    _, status, out, err = renew(window, [], autopilot: broken)
+    assert_equal 2, status
+    assert_empty out
+    assert_includes err, "could not read the active autopilots: ArgumentError: bad receipt store"
   end
 
   def test_renew_refuses_scope_or_summary_and_requests_nothing
@@ -857,7 +870,7 @@ class ApprovalConsoleRemoteTest < Minitest::Test
     assert_equal 0, status
     assert_equal "pilot #{sentence}", last_body["summary"]
     renew(window(gates: %w[carve_out review]))
-    assert_equal "renew autopilot: carve_out, review; replaces #{WINDOW[0, 12]} ending 2026-11-19T17:00:00Z #{sentence}", last_body["summary"]
+    assert_equal "renew autopilot: carve_out, review; replaces #{WINDOW[0, 12]} ending 2026-11-19T17:00:00Z; new window 72h, ends #{(@now + 72 * 3600).iso8601} #{sentence}", last_body["summary"]
     cli(%W[request --type autopilot --scope review --expires 2h --summary pilot --repo #{@repo} --sha #{SHA} --no-wait])
     assert_equal "pilot", last_body["summary"]
   end

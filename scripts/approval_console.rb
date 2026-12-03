@@ -298,8 +298,14 @@ module ApprovalConsoleCli
     return '--renew copies the gates of that window; it cannot be combined with --scope or --summary' if opts[:scope] || opts[:summary]
 
     root = File.expand_path(opts[:repo] || Dir.pwd)
-    autopilot = ctx.io[:autopilot] || ChangeAutopilot.new(project: root, store: ctx.store, now: opts[:now])
-    window = renewal_window(autopilot.renewals, opts[:renew])
+    autopilot = ctx.io[:autopilot] ||
+                ChangeAutopilot.new(project: root, store: ctx.store, now: opts[:now], pins: ctx.io.fetch(:autopilot_pins, :authoritative))
+    renewals = begin
+      autopilot.renewals
+    rescue StandardError => e
+      return "could not read the active autopilots: #{e.class}: #{e.message}"
+    end
+    window = renewal_window(renewals, opts[:renew])
     return window if window.is_a?(String)
 
     problem = renewal_problem(window)
@@ -309,8 +315,17 @@ module ApprovalConsoleCli
     opts[:renewal] = window
     opts[:scope] = window.gates.join(',')
     opts[:expires] ||= ChangeAutopilotCLI::RENEW_EXPIRES
-    opts[:summary] = "renew autopilot: #{window.gates.join(', ')}; replaces #{window.id[0, 12]} ending #{window.ends_at.utc.iso8601}"
+    opts[:summary] = renewal_summary(window, grant_expiry(opts), opts[:now])
     nil
+  end
+
+  # Built here, never agent-supplied: the gates, the window it replaces, and
+  # the new window's lifetime and end, so the phone shows what is being granted.
+  def renewal_summary(window, expiry, now)
+    seconds = (expiry - now).to_i
+    span = (seconds % 3600).zero? ? "#{seconds / 3600}h" : "#{seconds / 60}m"
+    "renew autopilot: #{window.gates.join(', ')}; replaces #{window.id[0, 12]} ending #{window.ends_at.utc.iso8601}; " \
+      "new window #{span}, ends #{expiry.utc.iso8601}"
   end
 
   # The one renewal entry for a full id or a unique prefix of 12 or more

@@ -345,10 +345,45 @@ class ChangeAutopilotTest < Minitest::Test
   end
 
   def test_the_lead_is_an_option
-    record(attrs(scope: %w[review], ends: T0 + 20 * 3600))
-    assert_equal 0, renew_check.first
-    assert_equal 10, renew_check("--lead", "24h").first
+    record(attrs(scope: %w[review], ends: T0 + 10 * 3600))
+    assert_equal 10, renew_check.first
+    assert_equal 10, renew_check("--lead", "12h").first
+    assert_equal 0, renew_check("--lead", "6h").first
     assert_equal 2, ChangeAutopilotCLI.run(%w[renew-check --lead soon], out: StringIO.new, err: StringIO.new, autopilot: autopilot)
+  end
+
+  def test_a_lead_above_the_default_is_refused_so_no_command_is_printed_that_the_request_rejects
+    record(attrs(scope: %w[review], ends: T0 + 20 * 3600))
+    %w[13h 24h 30d].each do |lead|
+      out = StringIO.new
+      err = StringIO.new
+      assert_equal 2, ChangeAutopilotCLI.run([ "renew-check", "--lead", lead ], out: out, err: err, autopilot: autopilot)
+      assert_empty out.string
+      assert_match(/is over the default 12h/, err.string)
+    end
+  end
+
+  def test_the_real_request_renews_a_recorded_window_marks_it_and_refuses_a_second_call_as_pending
+    id = record(attrs(scope: %w[carve_out review], ends: @now + 5 * 3600))
+    argv = [ "request", "--type", "autopilot", "--renew", id[0, 12], "--repo", @project, "--sha", SHA, "--no-wait" ]
+    run = lambda do
+      out = StringIO.new
+      err = StringIO.new
+      io = { client: client, clock: -> { @now }, authority: authority, autopilot_pins: authoritative_pins }
+      code = ApprovalConsoleCli.run(argv, stdin: StringIO.new, stdout: out, stderr: err, env: {}, store: @store, now: @now, io: io)
+      [ code, out.string, err.string ]
+    end
+    code, out, err = run.call
+    assert_equal 0, code, err
+    body = ApprovalConsole::Canonical.parse(@db.items.values.reverse.find { |item| item["sk"].to_s.start_with?("REQ#") }["body"])
+    assert_equal %w[carve_out review], body["scope_list"]
+    assert_match(/\Arenew autopilot: carve_out, review; replaces #{id[0, 12]} ending \S+; new window 72h, ends \S+Z carve_out also covers/, body["summary"])
+    marker = ChangeAutopilotStore.new.renewal(id)
+    assert_equal JSON.parse(out)["request_id"], marker[:request_id]
+    code, out, err = run.call
+    assert_equal 2, code
+    assert_empty out
+    assert_match(/renewal pending/, err)
   end
 
   def test_a_pending_renewal_blocks_only_its_own_window
