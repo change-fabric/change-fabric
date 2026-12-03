@@ -22,6 +22,9 @@ class RoastAudioLedger
   class << self
     attr_writer :key_cwd
 
+    # The raw --project DIR (nil when not given), for the per-project sensitive-terms list.
+    attr_accessor :project
+
     def key_cwd = @key_cwd || KeyProject.resolve_lazily
   end
 

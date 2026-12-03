@@ -3,6 +3,7 @@
 
 require 'optparse'
 require 'tempfile'
+require_relative 'sensitive_terms'
 
 # Human-run companion to client_name_guard.rb. That guard stops a sensitive
 # client, customer, or downstream-project name from being authored into this
@@ -12,7 +13,8 @@ require 'tempfile'
 # current working tree no longer mentions.
 #
 # Like the guard, it hardcodes no names: terms come from the same user-local,
-# never-committed ~/.claude/cf/sensitive_terms.txt (or --terms-file /
+# never-committed term lists (the global ~/.claude/cf/sensitive_terms.txt plus this
+# repo's file under ~/.claude/cf/sensitive_terms.d/, or --terms-file /
 # CF_SENSITIVE_TERMS_FILE, or ad hoc --term flags). This repo is shared across
 # projects, so committing the term list here would leak exactly what it names.
 #
@@ -21,7 +23,6 @@ require 'tempfile'
 # exits. --rewrite is the opt-in, and even then this never pushes; it prints
 # the exact push commands for a human to run.
 module HistoryScrub
-  DEFAULT_TERMS_PATH = File.join(Dir.home, '.claude', 'cf', 'sensitive_terms.txt')
   DEFAULT_REPLACEMENT = 'REDACTED'
   SAMPLE_LIMIT = 20
 
@@ -44,7 +45,7 @@ module HistoryScrub
 
     terms = TermList.new(terms_path: options[:terms_path], extra: options[:terms]).terms
     if terms.empty?
-      stderr.puts "[scrub] no terms to scrub (looked in #{options[:terms_path]}). Nothing to do."
+      stderr.puts "[scrub] no terms to scrub (looked in #{options[:terms_path] || "#{SensitiveTerms.global_path} and #{SensitiveTerms.project_path}"}). Nothing to do."
       return 1
     end
 
@@ -89,7 +90,7 @@ module HistoryScrub
 
   def parse_args(argv, stderr)
     options = {
-      terms_path: ENV['CF_SENSITIVE_TERMS_FILE'] || DEFAULT_TERMS_PATH,
+      terms_path: ENV.fetch('CF_SENSITIVE_TERMS_FILE', nil),
       terms: [], replacement: DEFAULT_REPLACEMENT, rewrite: false
     }
     parser = option_parser(options)
@@ -109,7 +110,7 @@ module HistoryScrub
         git history: commit and tag messages plus historical file content, across every
         local branch and tag. Analysis-only by default. Never pushes anything.
       BANNER
-      o.on('--terms-file PATH', "term list, one per line (default: #{DEFAULT_TERMS_PATH})") { |v| options[:terms_path] = v }
+      o.on('--terms-file PATH', "term list, one per line (default: global plus this repo's list)") { |v| options[:terms_path] = v }
       o.on('--term TERM', 'additional ad hoc term; repeatable') { |v| options[:terms] << v }
       o.on('--replacement TEXT', "text each term becomes (default: #{DEFAULT_REPLACEMENT})") { |v| options[:replacement] = v }
       o.on('--rewrite', 'actually rewrite history (destructive; backs up first)') { options[:rewrite] = true }
@@ -150,10 +151,9 @@ module HistoryScrub
     private
 
     def from_file
-      return [] unless File.file?(@terms_path)
+      return SensitiveTerms.load unless @terms_path
 
-      File.readlines(@terms_path).map(&:strip)
-          .reject { |line| line.empty? || line.start_with?('#') }
+      SensitiveTerms.read(@terms_path)
     end
   end
 

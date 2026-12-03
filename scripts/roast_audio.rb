@@ -215,7 +215,8 @@ module RoastAudio
 
     def run(argv, out: $stdout, docker: RoastAudioGate::DEFAULT_DOCKER, http: nil, transport: ElevenLabs::DEFAULT_TRANSPORT)
       args = argv.dup
-      RoastAudioLedger.key_cwd = KeyProject.resolve_lazily(argv_project: take_project!(args))
+      RoastAudioLedger.project = take_project!(args)
+      RoastAudioLedger.key_cwd = KeyProject.resolve_lazily(argv_project: RoastAudioLedger.project)
       return decide(parse_decide(args.drop(1)), out) if args.first == 'decide'
       return regen(parse_regen(args), out, transport) if args.include?('--audio-regen')
 
@@ -539,7 +540,7 @@ module RoastAudio
 
       texts = pairs.flat_map { |p| RoastVtt.parse_file(p[:vtt]).map(&:text) } + [ File.read(opts[:brief]) ]
       texts += SensitiveTerms.strings(opts[:entries])
-      hits = SensitiveTerms.matched(texts, SensitiveTerms.load)
+      hits = SensitiveTerms.matched(texts, SensitiveTerms.load(project: RoastAudioLedger.project))
       return if hits.empty?
 
       raise Roast::SensitiveError, "roast refused: #{hits.size} sensitive term(s) matched in the brief, captions or manifest; pass --allow-sensitive to send anyway"

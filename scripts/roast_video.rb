@@ -297,7 +297,8 @@ module RoastVideo
       history = RoastVideo.load_history(dir)
       round = opts[:round] || RoastVideo.default_round(opts[:out_dir])
       lenses = opts[:lenses]
-      Roast.check_sensitive!(brief: brief, transcript: transcript, history: history, lenses: lenses, allow: opts[:allow_sensitive])
+      Roast.check_sensitive!(brief: brief, transcript: transcript, history: history, lenses: lenses, allow: opts[:allow_sensitive],
+                           project: opts[:project])
       sha = Digest::SHA256.file(opts[:video]).hexdigest
       key = RoastVideo.request_key(brief: brief, video_sha: sha, transcript: transcript,
                                    history: history, round: round, fps: opts[:fps], width: opts[:width],

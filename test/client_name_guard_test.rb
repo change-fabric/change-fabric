@@ -4,6 +4,7 @@ require "minitest/autorun"
 require "json"
 require "stringio"
 require "tmpdir"
+require "fileutils"
 
 require_relative "../scripts/client_name_guard"
 require_relative "support/autopilot_stub"
@@ -40,6 +41,29 @@ class ClientNameGuardTest < Minitest::Test
 
   def decision(terms_path, tool_name, tool_input, remote_v: CF_REMOTE)
     guard(terms_path, tool_name, tool_input, remote_v: remote_v)&.dig("permissionDecision")
+  end
+
+  def test_uses_the_project_list_of_the_event_cwd
+    Dir.mktmpdir do |home|
+      old = ENV.to_h.slice("HOME", "CF_SENSITIVE_TERMS_FILE")
+      ENV["HOME"] = home
+      ENV.delete("CF_SENSITIVE_TERMS_FILE")
+      proj = File.realpath(Dir.mktmpdir("proj", home))
+      FileUtils.mkdir_p(File.join(home, ".claude", "cf", "sensitive_terms.d"))
+      File.write(SensitiveTerms.project_path(proj), "acme corp\n")
+      other = File.realpath(Dir.mktmpdir("other", home))
+      run = lambda do |cwd|
+        io = StringIO.new
+        ClientNameGuard.new({ "tool_name" => "Write", "cwd" => cwd, "tool_input" => { "content" => "the Acme Corp bug" } },
+                            remote_v: CF_REMOTE).emit(io)
+        io.string
+      end
+      assert_includes run.call(proj), "deny"
+      assert_empty run.call(other)
+    ensure
+      ENV.update(old)
+      ENV.delete("CF_SENSITIVE_TERMS_FILE") unless old.key?("CF_SENSITIVE_TERMS_FILE")
+    end
   end
 
   def test_unreadable_terms_file_stays_fail_silent

@@ -108,6 +108,7 @@ module DeepResearch
       OK
     end
 
+    # The list is the global one plus the cwd project's (git toplevel, else cwd).
     def refuse_sensitive(text)
       hits = SensitiveTerms.matched([ text ], SensitiveTerms.load)
       raise Refusal, "prompt contains a sensitive term (#{hits.join(', ')}); nothing written" unless hits.empty?

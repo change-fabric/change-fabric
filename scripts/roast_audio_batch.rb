@@ -539,7 +539,8 @@ module RoastAudioBatch
     raise RoastAudioLedger::Refused, "#{id}: not executable (#{prop['why']})" unless prop['executable']
 
     r = prop['retake']
-    hits = allow_sensitive ? [] : SensitiveTerms.matched(SensitiveTerms.strings(r.slice('text', 'segments', 'pronunciations')), SensitiveTerms.load)
+    hits = allow_sensitive ? [] : SensitiveTerms.matched(SensitiveTerms.strings(r.slice('text', 'segments', 'pronunciations')),
+                                                     SensitiveTerms.load(project: RoastAudioLedger.project))
     raise RoastAudioLedger::Refused, "#{id}: #{hits.size} sensitive term(s) in the retake text; pass --allow-sensitive to send anyway" unless hits.empty?
 
     bound = RoastAudioLedger.bound('regen', model: r['model'], chars: r['text'].length)

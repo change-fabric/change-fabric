@@ -580,8 +580,9 @@ module Roast
   # backend that answered and any subscription_tokens.
   def critique(brief:, shots:, history:, round:, cache_root:, texts: [], transcript: nil, review: nil, lenses: [], http: nil, model: MODEL, effort: DEFAULT_EFFORT,
                allow_sensitive: false, raw_dir: nil, out: $stdout, docker: RoastImageFit::DEFAULT_DOCKER, max_usd: nil,
-               backend: 'api', pin: {}, codex_runner: nil, env: ENV, info: nil, probed: false, key_cwd: Dir.pwd)
-    check_sensitive!(brief: brief, texts: texts, transcript: transcript, review: review, lenses: lenses, history: history, allow: allow_sensitive)
+               backend: 'api', pin: {}, codex_runner: nil, env: ENV, info: nil, probed: false, key_cwd: Dir.pwd, project: nil)
+    check_sensitive!(brief: brief, texts: texts, transcript: transcript, review: review, lenses: lenses, history: history, allow: allow_sensitive,
+                     project: project)
     inputs = { brief: brief, shots: shots, history: history, round: round, texts: texts, transcript: transcript, review: review, lenses: lenses,
                model: model, effort: effort }
     run = { cache_root: cache_root, http: http, raw_dir: raw_dir, out: out, docker: docker, max_usd: max_usd, key_cwd: key_cwd }
@@ -708,14 +709,15 @@ module Roast
 
   # Refuses before any paid call when the brief, text inputs, transcript, or the
   # rendered review text, or prior-round history matches the user's sensitive-terms list. Names only the
-  # count, never a term. Shared by Cli.critique and every direct caller.
-  def check_sensitive!(brief:, texts: [], transcript: nil, review: nil, lenses: [], history: [], allow: false)
+  # count, never a term. The list is the global one plus the project's (--project,
+  # else the git toplevel of the cwd). Shared by Cli.critique and every direct caller.
+  def check_sensitive!(brief:, texts: [], transcript: nil, review: nil, lenses: [], history: [], allow: false, project: nil)
     return if allow
 
     bodies = [ brief, *Array(texts).map { |f| File.read(f) }, transcript, review_text(review),
                *lenses.map { |l| "lens #{l.name}\n#{l.body}" },
                *SensitiveTerms.strings(history) ].compact
-    hits = SensitiveTerms.matched(bodies, SensitiveTerms.load)
+    hits = SensitiveTerms.matched(bodies, SensitiveTerms.load(project: project))
     return if hits.empty?
 
     raise SensitiveError, "roast refused: #{hits.size} sensitive term(s) matched in the brief, text inputs, transcript, review contract, lenses, or prior rounds; pass --allow-sensitive to send anyway"
@@ -1137,7 +1139,7 @@ module Roast
       opts[:shots].each { |s| Roast.mime_for(s) }
       suggest_lenses(opts[:texts], opts[:lenses] || [], out)
       inputs = inputs_for(opts, out)
-      Roast.check_sensitive!(**inputs.slice(:brief, :texts, :transcript, :review, :lenses, :history), allow: opts[:allow_sensitive])
+      Roast.check_sensitive!(**inputs.slice(:brief, :texts, :transcript, :review, :lenses, :history), allow: opts[:allow_sensitive], project: opts[:project])
       effective = Roast.route(opts[:backend], inputs: inputs, cache_root: opts[:cache], pin: opts[:pin], runner: codex_runner, out: out)
       if effective == 'codex'
         announce_codex(inputs, opts, out)
@@ -1148,7 +1150,7 @@ module Roast
       return if opts[:estimate_only]
 
       opts[:key_cwd] = key_cwd_for(opts, inputs, effective)
-      critic = Roast.critique(**inputs, cache_root: opts[:cache], http: http, key_cwd: opts[:key_cwd], allow_sensitive: opts[:allow_sensitive], raw_dir: opts[:out_dir], out: out,
+      critic = Roast.critique(**inputs, cache_root: opts[:cache], http: http, key_cwd: opts[:key_cwd], project: opts[:project], allow_sensitive: opts[:allow_sensitive], raw_dir: opts[:out_dir], out: out,
                                         docker: docker, max_usd: opts[:max_usd], backend: effective == 'codex' ? opts[:backend] : 'api',
                                         pin: opts[:pin] || {}, codex_runner: codex_runner, probed: true)
       Roast.write_round(opts[:out_dir], inputs[:round], critic)

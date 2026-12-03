@@ -121,7 +121,8 @@ module PlanLenses
   def cull(ranked, plan_dir:, skills_dir: RoastLens.dir, runner: method(:run_claude))
     names = ranked.map(&:first)
     input = cull_input(names, plan_dir, skills_dir)
-    # Same scan roast.rb runs, but before anything leaves the machine.
+    # Same scan roast.rb runs, but before anything leaves the machine. The
+    # project is the cwd's (git toplevel, else cwd); there is no --project here.
     unless SensitiveTerms.matched([ input ], SensitiveTerms.load).empty?
       return { kept: names.first(MAX_ROUTED), note: 'plan lenses cull skipped (sensitive term matched; nothing sent); using rule-based candidates' }
     end
