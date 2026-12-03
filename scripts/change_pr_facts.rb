@@ -55,6 +55,8 @@ module ChangePrFacts
   # the host would give up: every subprocess is killed at the deadline and the
   # merge is refused.
   DEADLINE = 45
+  # Seconds to wait for an output reader after the child's group is killed.
+  READER_GRACE = 1
 
   # A monotonic countdown shared by every step of one guard run.
   class Budget
@@ -240,7 +242,7 @@ module ChangePrFacts
   # Unreadable after `timeout` seconds. `clean` drops the whole inherited
   # environment in favour of `env`.
   def capture(env, argv, timeout, clean: true, chdir: nil)
-    options = {}
+    options = { pgroup: true }
     options[:unsetenv_others] = true if clean
     options[:chdir] = chdir if chdir
     Open3.popen3(env, *argv, **options) do |stdin, stdout, stderr, thread|
@@ -248,12 +250,24 @@ module ChangePrFacts
       out = Thread.new { stdout.read }
       err = Thread.new { stderr.read }
       unless thread.join(timeout)
-        Process.kill('KILL', thread.pid)
+        kill_group(thread.pid)
         thread.join
-        [ out, err ].each(&:join)
+        [ out, err ].each { |reader| reader.join(READER_GRACE) || reader.kill }
         raise TimedOut, "#{File.basename(argv.first)} did not finish within the merge check's time budget"
       end
       [ out.value, err.value, thread.value.success? ]
+    end
+  end
+
+  # Kills the child's whole process group (it was started with pgroup: true), so
+  # a grandchild such as git-remote-https cannot keep the output pipes open.
+  def kill_group(pid)
+    Process.kill('KILL', -pid)
+  rescue SystemCallError
+    begin
+      Process.kill('KILL', pid)
+    rescue SystemCallError
+      nil
     end
   end
 

@@ -118,7 +118,9 @@ module MergeCommand
     while index < args.size
       value, step = repo_flag(args, index)
       repo = value if step
-      index += step || 1
+      # A value flag consumes the next token, so message text is never a repo flag.
+      step ||= VALUE_FLAGS.include?(args[index]) ? 2 : 1
+      index += step
     end
     repo
   end

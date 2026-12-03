@@ -129,6 +129,12 @@ class ChangePrFactsLocalChangeTest < Minitest::Test
     assert_match(/did not finish/, error.message)
   end
 
+  def test_a_grandchild_holding_the_pipes_is_killed_with_the_deadline
+    started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    assert_raises(ChangePrFacts::Unreadable) { ChangePrFacts.capture({}, [ "/bin/sh", "-c", "sleep 5 & wait" ], 0.2) }
+    assert_operator Process.clock_gettime(Process::CLOCK_MONOTONIC) - started, :<, 2
+  end
+
   def test_nothing_is_left_behind_in_the_state_directory
     change
     assert_empty Dir.children(File.join(@state, "..", "state")).reject { |name| name.start_with?(".") }
