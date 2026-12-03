@@ -287,13 +287,13 @@ module ChangePrFacts
   # through before treating trunk as something that should already reflect
   # the head.
   def resolve(command, state: nil)
-    ref = merge_ref(command)
+    parsed = MergeCommand.parse(command)
+    ref = parsed.invocation && MergeCommand.positional(parsed.args)
     fields = %w[baseRefName headRefOid]
     fields.unshift('state') if state
     args = [ 'gh', 'pr', 'view' ]
     args << ref if ref
-    repo = MergeCommand.parse(command).repo
-    args += [ '-R', repo ] if repo
+    args += [ '-R', parsed.repo ] if parsed.repo
     args += [ '--json', fields.join(','), '-q', fields.map { |f| ".#{f}" }.join(' + "\t" + ') ]
     out, status = Open3.capture2e(*args)
     return nil unless status.success?

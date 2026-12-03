@@ -26,18 +26,20 @@ module MergeCommand
   end
 
   REPO_FLAGS = %w[-R --repo].freeze
-  PLAIN_CD = /\A[^$`\\*?()<>|&;\s]+\z/
+  PLAIN_CD = /\A[^$`\\*?()<>|&;\n]+\z/
   SHELLS = %w[sh bash zsh dash ksh eval].freeze
-  API_MERGE = %r{(\A|/)repos/[^/\s]+/[^/\s]+/pulls/\d+/merge\z}
+  API_MERGE = %r{(\A|/)repos/[^/\s]+/[^/\s]+/pulls/\d+/merge([/?#]|\z)}
+  # A GraphQL query the guard cannot see: read from a file.
+  OPAQUE_QUERY = /\A(query=@|--input(=|\z))/
   GRAPHQL_MERGE = /mergePullRequest|enablePullRequestAutoMerge/
 
   module_function
 
   def parse(command)
     text = command.to_s
-    return Result.new(kind: :none) unless text.match?(/\bgh\b/)
-
     toks = GuardedCommand.raw_tokens(text)
+    return Result.new(kind: :none) unless toks.any? { |token| token.match?(/\bgh\b/) } || dynamic_command?(text, toks)
+
     segments = GuardedCommand.segments(toks)
     found = segments.filter_map { |segment| invocation(segment) }
     kind = classify(text, toks, segments, found)
@@ -47,13 +49,14 @@ module MergeCommand
   def classify(text, toks, segments, found)
     return :alias_merge if segments.any? { |segment| alias_merge?(segment) }
     return :api_merge if segments.any? { |segment| api_merge?(segment) }
+    return :api_opaque if segments.any? { |segment| opaque_api?(segment) }
     return compound_or_merge(text, toks, segments, found) unless found.empty?
 
     hidden_merge(text, toks, segments)
   end
 
   def compound_or_merge(text, toks, segments, found)
-    return :compound if found.size > 1 || substitution?(text)
+    return :compound if found.size > 1 || chaining_syntax?(text)
 
     chain = toks.select { |token| GuardedCommand::SEPARATORS.include?(token) }
     return :merge if chain.empty?
@@ -65,8 +68,9 @@ module MergeCommand
   # or an argv this reader cannot follow is :unparseable, anything else is not
   # a merge.
   def hidden_merge(text, toks, segments)
-    return :unparseable if wrapped_merge?(toks) || substitution?(text) && text.match?(/\bmerge\b/)
+    return :unparseable if wrapped_merge?(toks) || chaining_syntax?(text) && text.match?(/\bmerge\b/)
     return :unparseable if segments.any? { |segment| gh_with_pr_and_merge?(segment) }
+    return :unparseable if dynamic_command?(text, toks) || segments.any? { |segment| dynamic_gh_word?(segment) } && merge_words?(text)
 
     :none
   end
@@ -133,9 +137,14 @@ module MergeCommand
     nil
   end
 
+  # The tokens after `gh` in a segment, or nil when it has no `gh`.
+  def gh_rest(segment)
+    index = segment.index { |token| File.basename(token) == 'gh' }
+    index && segment[(index + 1)..]
+  end
+
   def gh_with_pr_and_merge?(segment)
-    index = segment.index { |token| File.basename(token) == 'gh' } or return false
-    rest = segment[(index + 1)..]
+    rest = gh_rest(segment) or return false
     rest.include?('pr') && rest.include?('merge') && !rest.first(3).include?('edit')
   end
 
@@ -148,9 +157,9 @@ module MergeCommand
     end
   end
 
-  # `$(`, a backtick, `<(` or `>(` outside single quotes, or an unquoted
-  # subshell parenthesis.
-  def substitution?(text)
+  # `$(`, a backtick, an unquoted subshell parenthesis, or an unquoted redirection
+  # (`<` or `>`, so `2>&1` too): anything that is not the merge and its argv.
+  def chaining_syntax?(text)
     quote = nil
     index = 0
     while index < text.length
@@ -163,7 +172,7 @@ module MergeCommand
 
         quote = nil if char == '"'
       elsif char == "'" || char == '"' then quote = char
-      elsif char == '(' || char == ')' then return true
+      elsif '()<>'.include?(char) then return true
       end
       index += 1
     end
@@ -180,18 +189,44 @@ module MergeCommand
   end
 
   def api_merge?(segment)
-    index = segment.index { |token| File.basename(token) == 'gh' } or return false
-    rest = segment[(index + 1)..]
+    rest = gh_rest(segment) or return false
     sub = rest.find { |token| !token.start_with?('-') }
     sub == 'api' && rest.any? { |token| token.match?(API_MERGE) || token.match?(GRAPHQL_MERGE) }
   end
 
+  # `gh api graphql` with its query read from a file (`-f query=@file`,
+  # `-F query=@file`, `--input file`): the guard cannot see what it merges.
+  def opaque_api?(segment)
+    rest = gh_rest(segment) or return false
+    rest.find { |token| !token.start_with?('-') } == 'api' && rest.include?('graphql') && rest.any? { |token| token.match?(OPAQUE_QUERY) }
+  end
+
   def alias_merge?(segment)
-    index = segment.index { |token| File.basename(token) == 'gh' } or return false
-    rest = segment[(index + 1)..]
+    rest = gh_rest(segment) or return false
     sub = rest.reject { |token| token.start_with?('-') }.first(2)
     return false unless sub.first == 'alias' && %w[set import].include?(sub[1])
 
     rest.any? { |token| token.match?(/\bpr\s+merge\b/) || token.match?(/\bgh\s+pr\b.*\bmerge\b/) }
+  end
+
+  def merge_words?(text) = text.match?(/\bpr\b/) && text.match?(/\bmerge\b/)
+
+  # A command word built at run time (`$x pr merge`, `$GH pr merge`, a backtick):
+  # the first word of a segment, past any VAR=value assignments, holds `$` or a
+  # backtick while the command also says `pr` and `merge`.
+  def dynamic_command?(text, toks)
+    return false unless merge_words?(text)
+
+    GuardedCommand.segments(toks).any? do |segment|
+      word = segment.find { |token| !token.match?(/\A[A-Za-z_][A-Za-z0-9_]*=/) }
+      word&.match?(/[$`]/)
+    end
+  end
+
+  # After `gh` and `pr`, a subcommand spelled with `$` or a backtick
+  # (`gh pr $'merge' 5`) within the first three words.
+  def dynamic_gh_word?(segment)
+    rest = gh_rest(segment) or return false
+    rest.first(3).any? { |token| token.match?(/[$`]/) }
   end
 end

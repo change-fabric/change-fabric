@@ -166,12 +166,12 @@ class ChangeMergeGuardTest < Minitest::Test
     assert_equal "deny", base_decision("gh pr merge 12 --squash", base_policy: :unreadable)
   end
 
-  def test_unreadable_base_allows_when_no_change_md_exists_anywhere
+  def test_unreadable_base_denies_even_when_no_change_md_exists_in_the_checkout
     FileUtils.rm_f(File.join(@root, "CHANGE.md"))
     event = { "tool_name" => "Bash", "tool_input" => { "command" => "gh pr merge 12 --squash" } }
     io = StringIO.new
     StubMergeGuard.new(event, root: @root, pr: [ "staging", SHA ], base_policy: :unreadable).emit(io)
-    assert_empty io.string
+    assert_match(/base branch's CHANGE.md could not be read/, io.string)
   end
 
   def test_base_without_a_change_md_at_all_merges_freely
@@ -915,11 +915,11 @@ class ChangeMergeGuardHeadBoundTest < Minitest::Test
 
   # ----- P1-1: a failure of the guard itself fails closed ------------------
 
-  def test_a_crash_denies_for_a_governed_repo_and_allows_an_ungoverned_one
+  def test_a_crash_denies_wherever_the_merge_runs
     reads = [ RuntimeError.new("boom") ]
     assert_match(/the merge guard failed \(RuntimeError\)/, verdict(@fx[:head_sha], reads: reads))
     FileUtils.rm(File.join(@fx[:checkout], "CHANGE.md"))
-    assert_nil verdict(@fx[:head_sha], reads: reads)
+    assert_match(/the merge guard failed \(RuntimeError\)/, verdict(@fx[:head_sha], reads: reads))
   end
 end
 
@@ -997,11 +997,11 @@ class ChangeMergeGuardShapeTest < Minitest::Test
     assert(seen.all? { |argv| argv.first(3) == %w[gh pr view] && argv.each_cons(2).include?(%w[-R acme/widgets]) && argv.include?("714") })
   end
 
-  def test_a_pr_that_cannot_be_read_denies_a_governed_checkout_or_an_explicit_target_and_allows_a_plain_one
+  def test_a_pr_that_cannot_be_read_denies_everywhere_and_says_so
     assert_match(/could not be read/, verdict("gh pr merge 5 --squash", root: @governed, pr: nil))
     assert_match(/could not be read/, verdict("gh pr merge 5 -R acme/widgets", pr: nil))
     assert_match(/could not be read/, verdict("gh pr merge #{URL}", pr: nil))
-    assert_nil verdict("gh pr merge 5 --squash", pr: nil), "an ungoverned checkout with no explicit target merges as before"
+    assert_match(/the PR could not be read/, verdict("gh pr merge 5 --squash", pr: nil), "a plain checkout too: the merge would fail anyway")
   end
 
   def test_a_merge_the_guard_cannot_parse_is_denied_even_from_a_plain_checkout
@@ -1043,10 +1043,10 @@ class ChangeMergeGuardShapeTest < Minitest::Test
 
   # ----- P1-2: one budget for everything -----------------------------------
 
-  def test_a_spent_budget_denies_for_a_governed_checkout_and_an_explicit_target
+  def test_a_spent_budget_denies_wherever_the_merge_runs
     assert_match(/the merge guard failed \(ChangePrFacts::TimedOut\)/, verdict("gh pr merge 714 --admin --match-head-commit #{SHA}", root: @governed, spent: true))
     assert_match(/the merge guard failed/, verdict("gh pr merge -R acme/widgets 714 --admin --match-head-commit #{SHA}", spent: true))
-    assert_nil verdict("gh pr merge 714 --admin --match-head-commit #{SHA}", root: @plain, spent: true)
+    assert_match(/the merge guard failed/, verdict("gh pr merge 714 --admin --match-head-commit #{SHA}", root: @plain, spent: true))
   end
 
   def test_an_unreadable_base_policy_denies_an_explicit_target_even_without_a_change_md
@@ -1056,5 +1056,48 @@ class ChangeMergeGuardShapeTest < Minitest::Test
                      root: @plain, pr: pr, policy: :unreadable).emit(io)
       io.string
     end).dig("hookSpecificOutput", "permissionDecision")
+  end
+
+  # ----- the third review: spellings, comments, the API, redirections -------
+
+  def test_a_merge_spelled_with_quotes_or_an_escape_is_judged_like_any_other
+    [ "g\\h pr merge 714 --admin", "g''h pr merge 714 --admin", '"gh" pr merge 714 --admin', "/opt/homebrew/bin/gh pr merge 714 --admin",
+      "command gh pr merge 714 --admin", "env gh pr merge 714 --admin", "env GH_REPO=acme/widgets gh pr merge 714 --admin" ].each do |command|
+      assert_match(/admin-bypass merge into 'main' is not permitted/, verdict("#{command} --match-head-commit #{SHA}", pr: pr), command)
+    end
+  end
+
+  def test_the_flag_in_a_comment_does_not_count
+    reason = verdict("gh pr merge 714 --admin # --match-head-commit #{SHA}", root: @governed, pr: pr)
+    assert_match(/must carry --match-head-commit #{SHA} exactly once/, reason)
+  end
+
+  def test_an_opaque_graphql_query_is_denied_for_a_governed_checkout_only
+    command = "gh api graphql -F query=@merge.gql"
+    assert_match(/reads its query from a file/, verdict(command, root: @governed, pr: pr))
+    assert_nil verdict(command, root: @plain, pr: pr)
+  end
+
+  def test_the_api_merge_endpoint_with_a_query_string_is_denied_for_a_governed_checkout
+    assert_match(/skips the merge guard/, verdict("gh api -X PUT repos/acme/widgets/pulls/714/merge?merge_method=squash", root: @governed, pr: pr))
+  end
+
+  def test_a_command_word_built_at_run_time_is_denied_even_from_a_plain_checkout
+    [ "x=gh; $x pr merge 714 --admin", "gh pr $'merge' 714 --admin", "$GH pr merge 714" ].each do |command|
+      assert_match(/cannot read/, verdict(command, pr: pr), command)
+    end
+  end
+
+  def test_a_pipe_or_a_redirection_is_denied_and_the_text_says_so
+    [ "--match-head-commit #{SHA} | tee out", "--match-head-commit #{SHA} 2>&1", "--match-head-commit #{SHA} > out" ].each do |tail|
+      reason = verdict("gh pr merge 714 --admin #{tail}", root: @governed, pr: pr)
+      assert_includes reason, "Run the merge as its own command with no pipe or redirection", tail
+    end
+  end
+
+  def test_a_quoted_cd_path_with_a_space_still_merges
+    path = File.join(@home, "my repo")
+    FileUtils.mkdir_p(path)
+    assert_match(/admin-bypass merge into 'main' is not permitted/, verdict(%(cd "#{path}" && gh pr merge 714 --admin --match-head-commit #{SHA}), root: @governed, pr: pr))
   end
 end

@@ -65,4 +65,61 @@ class MergeCommandTest < Minitest::Test
       assert_equal :none, parse(command).kind, command
     end
   end
+
+  def test_every_spelling_of_gh_is_a_merge
+    [ "g\\h pr merge 714 --admin", "g''h pr merge 714 --admin", '"gh" pr merge 714 --admin', "'g'h pr merge 714", "/opt/homebrew/bin/gh pr merge 714 --admin",
+      "command gh pr merge 714", "env gh pr merge 714", "env GH_REPO=o/r gh pr merge 714" ].each do |command|
+      assert_equal :merge, parse(command).kind, command
+    end
+    assert_equal "o/r", parse("env GH_REPO=o/r gh pr merge 714").repo
+  end
+
+  def test_a_comment_carries_no_arguments
+    result = parse("gh pr merge 714 --admin # --match-head-commit #{SHA}")
+    assert_equal :merge, result.kind
+    assert_equal [ "714", "--admin" ], result.args
+    assert_equal :none, parse("echo hi # gh pr merge 5").kind
+    assert_equal [ "5", "a#b" ], parse("gh pr merge 5 a#b").args, "a # inside a word is not a comment"
+    assert_equal [ "5", "#x" ], parse("gh pr merge 5 '#x'").args, "a quoted # is not a comment"
+  end
+
+  def test_the_api_merge_endpoint_with_a_query_string_a_slash_or_a_fragment
+    [ "gh api -X PUT repos/o/r/pulls/714/merge?merge_method=squash", "gh api -X PUT repos/o/r/pulls/714/merge/", "gh api repos/o/r/pulls/714/merge#x",
+      "gh api -X PUT /repos/o/r/pulls/714/merge" ].each { |command| assert_equal :api_merge, parse(command).kind, command }
+    assert_equal :none, parse("gh api repos/o/r/pulls/714/merged").kind
+    assert_equal :none, parse("gh api repos/o/r/pulls/714/mergeable").kind
+  end
+
+  def test_a_graphql_query_read_from_a_file_is_opaque
+    [ "gh api graphql -F query=@q.gql", "gh api graphql -f query=@q.gql", "gh api graphql --input q.json" ].each do |command|
+      assert_equal :api_opaque, parse(command).kind, command
+    end
+    assert_equal :none, parse("gh api graphql -f query='{ viewer { login } }'").kind
+  end
+
+  def test_a_command_word_built_at_run_time_with_pr_and_merge_is_unparseable
+    [ "x=gh; $x pr merge 714 --admin", "gh pr $'merge' 714", "$GH pr merge 5", "`which gh` pr merge 5", "gh pr ${M} 5 # merge" ].each do |command|
+      kind = parse(command).kind
+      assert_includes %i[unparseable compound], kind, command
+    end
+    assert_equal :unparseable, parse("x=gh; $x pr merge 714").kind
+    assert_equal :unparseable, parse("gh pr $'merge' 714").kind
+    assert_equal :none, parse("gh pr view $PR").kind
+    assert_equal :none, parse("echo $HOME pr merge").kind
+  end
+
+  def test_a_quoted_plain_path_may_lead_with_cd
+    assert_equal :merge, parse('cd "/tmp/my dir" && gh pr merge 5 --squash').kind
+    assert_equal :merge, parse("cd '/tmp/my dir' && gh pr merge 5").kind
+    [ 'cd "/tmp/$X" && gh pr merge 5', 'cd "/tmp/`pwd`" && gh pr merge 5', 'cd "$(pwd)" && gh pr merge 5' ].each do |command|
+      assert_equal :compound, parse(command).kind, command
+    end
+  end
+
+  def test_a_redirection_is_refused_deliberately_including_a_bare_2_and_1
+    [ "gh pr merge 5 2>&1", "gh pr merge 5 > out", "gh pr merge 5 >> out", "gh pr merge 5 < in", "gh pr merge 5 &> out" ].each do |command|
+      assert_equal :compound, parse(command).kind, command
+    end
+    assert_equal :merge, parse("gh pr merge 5 --body 'a > b'").kind, "inside quotes it is text"
+  end
 end

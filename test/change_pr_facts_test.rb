@@ -226,4 +226,35 @@ class ChangePrFactsLocalChangeTest < Minitest::Test
     error = assert_raises(ChangePrFacts::Unreadable) { ChangePrFacts.capture(ENV.to_h, [ "/bin/sleep", "5" ], 0.2, clean: false) }
     assert_match(/did not finish/, error.message)
   end
+
+  # ----- Enterprise: the host of the PR, not github.com ---------------------
+
+  def test_a_ghe_pr_reads_its_base_policy_from_the_ghe_host_with_hostname_on_every_gh_call
+    ghe_url = "https://ghe.example.com/up/proj/pull/7"
+    tip = "a" * 40
+    calls = []
+    fetches = []
+    runner = lambda do |dir, *args, **kw|
+      fetches << [ args, kw ] if args.include?("fetch")
+      case args.find { |arg| %w[init check-ref-format fetch rev-parse ls-tree show].include?(arg) }
+      when "rev-parse" then [ "#{tip}\n", true ]
+      when "ls-tree" then [ "CHANGE.md\n", true ]
+      when "show" then [ "---\nchange_policy: {}\n---\n", true ]
+      else ChangePrFacts.run_git(dir, *args, **kw).then { |out, ok| args.include?("fetch") ? [ "", true ] : [ out, ok ] }
+      end
+    end
+    gh = lambda do |*args|
+      calls << args
+      args.first == "api" ? "#{tip}\n" : "token\n"
+    end
+    text = ChangePrFacts.base_change_md(url: ghe_url, base_branch: "main", gh: gh, git: runner, state_dir: @state)
+    assert_match(/change_policy/, text)
+    assert_includes fetches.first.first, "https://ghe.example.com/up/proj"
+    assert_equal [ "http.https://ghe.example.com/.extraheader" ], fetches.first.last[:auth].keys
+    token_call = calls.find { |args| args.first(2) == %w[auth token] }
+    api_call = calls.find { |args| args.first == "api" }
+    assert_equal %w[--hostname ghe.example.com], token_call.last(2)
+    assert_equal %w[--hostname ghe.example.com], api_call.each_cons(2).find { |pair| pair.first == "--hostname" }
+    assert_includes api_call, "repos/up/proj/git/ref/heads/main"
+  end
 end

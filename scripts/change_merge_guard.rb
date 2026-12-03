@@ -45,13 +45,13 @@ class ChangeMergeGuard
     return unless @event['tool_name'] == 'Bash'
     return if parsed.kind == :none
 
-    @budget = ChangePrFacts::Budget.new
+    budget # starts the one clock
     reason = violation
     io.puts(JSON.generate(deny(reason))) if reason
   rescue StandardError => e
-    # A governed repo, or one the command names with -R, GH_REPO or a URL, fails
-    # closed on any failure of the guard itself, a spent budget included.
-    io.puts(JSON.generate(deny(crash_violation(e)))) if fail_closed?
+    # Once the command is a merge, any failure of the guard itself (a spent
+    # budget included) denies: whether the target is governed is unknown.
+    io.puts(JSON.generate(deny(crash_violation(e))))
   end
 
   private
@@ -75,11 +75,17 @@ class ChangeMergeGuard
     when :compound
       return nil unless fail_closed?
 
-      "this merge is chained with other commands, or runs in a subshell or a substitution, so what runs between the check and " \
-        "the merge is not what was checked. Run it as its own command: #{FORM}. A leading `cd <dir> &&` is the only chaining allowed. #{escape_note}"
+      "this merge is chained with other commands, or runs in a subshell, a substitution, a pipe or a redirection, so what runs between " \
+        "the check and the merge is not what was checked. Run the merge as its own command with no pipe or redirection: #{FORM}. " \
+        "A leading `cd <dir> &&` is the only chaining allowed. #{escape_note}"
     when :unparseable
       "this command merges a PR in a form the guard cannot read (behind bash -c or eval, in a subshell, or with flags it cannot follow), " \
         "so it fails closed. Run it as its own command: #{FORM}. #{escape_note}"
+    when :api_opaque
+      return nil unless governed?
+
+      "this `gh api graphql` call reads its query from a file, so the guard cannot see whether it merges. Pass the query inline, or merge " \
+        "with its own command: #{FORM}. #{escape_note}"
     when :api_merge, :alias_merge
       return nil unless governed?
 
@@ -93,8 +99,8 @@ class ChangeMergeGuard
     !parsed.repo.nil? || MergeCommand.positional(parsed.args).to_s.match?(%r{\Ahttps?://})
   end
 
-  # A governed checkout (a CHANGE.md in it) or an explicit target: where a guard
-  # that cannot finish denies instead of allowing.
+  # A governed checkout (a CHANGE.md in it) or an explicit target: where a chained
+  # merge is refused.
   def fail_closed? = governed? || explicit_target?
 
   # The deny reason, or nil to allow. No resolvable repo fails closed: a
@@ -103,13 +109,13 @@ class ChangeMergeGuard
   def violation
     shape = shape_violation
     return shape if shape
-    return nil if %i[api_merge alias_merge].include?(parsed.kind)
+    return nil if %i[api_merge alias_merge api_opaque].include?(parsed.kind)
 
     root = repo_root or return no_repo_violation
     pr = pr_facts or return pr_unreadable_violation
     base, sha, url = pr
     policy = base_policy(root, base, url)
-    return unreadable_violation(root, base) if policy == :unreadable
+    return unreadable_violation(base) if policy == :unreadable
     return nil if policy.nil?
 
     unbound = match_head_violation(sha)
@@ -145,10 +151,8 @@ class ChangeMergeGuard
   end
 
   def pr_unreadable_violation
-    return nil unless fail_closed?
-
-    "the PR could not be read (gh pr view failed), so the guard cannot tell whether the repository it belongs to is governed and fails closed. " \
-      "Run it as its own command: #{FORM}. #{escape_note}"
+    "the PR could not be read (gh pr view failed), so the guard cannot tell what is being merged or whether its repository is governed, " \
+      "and the merge would fail anyway. Check the PR number or URL, then run: #{FORM}. #{escape_note}"
   end
 
   # A PR whose changed files (both names of a rename) touch a policy file (the
@@ -264,23 +268,19 @@ class ChangeMergeGuard
     end
   end
 
-  # A governed repo (CHANGE.md in the checkout) whose guard failed outright is denied.
   def governed? = !repo_root.nil? && File.exist?(File.join(repo_root, 'CHANGE.md'))
 
   def crash_violation(error)
-    "the merge guard failed (#{error.class}) and fails closed for this governed repo. #{escape_note}"
+    "the merge guard failed (#{error.class}) and fails closed. Run it as its own command: #{FORM}. #{escape_note}"
   end
 
   def carve_out_store = ChangeCarveOutStore.new
   def proof_store = ApprovalConsole::LocalStore.new
 
-  # Fail-closed only when this repo is otherwise governed at all (a
-  # working-tree CHANGE.md exists); an unrelated repo that never opted into
-  # change-fabric must still merge freely even if, say, the base ref cannot be
-  # fetched for some unrelated network reason.
-  def unreadable_violation(root, base)
-    return nil unless File.exist?(File.join(root, 'CHANGE.md')) || explicit_target?
-
+  # The PR was read but its base branch's CHANGE.md could not be fetched or
+  # parsed: whether the target is governed is unknown, so it denies wherever
+  # the merge runs.
+  def unreadable_violation(base)
     "merge into '#{base}' is gated: the base branch's CHANGE.md could not be read " \
       "(fetch or git show failed), so this guard fails closed rather than judge the merge " \
       "by the PR's own copy. #{escape_note}"
