@@ -450,12 +450,24 @@ module TestSignals
     reasons = bug_fix_reasons(repo, base_sha, head_sha, bug_fix)
     globs = risky_globs(repo, base_sha)
     paths = repo.git('diff', '--name-only', '-z', base_sha, head_sha).split("\0")
-    hits = paths.select { |path| globs.any? { |glob| File.fnmatch?(glob, path, GLOB_FLAGS) } }
+    hits = paths.select { |path| globs.any? { |glob| risky_match?(glob, path) } }
     {
       'version' => VERSION, 'mode' => 'risk', 'base' => base_sha, 'head' => head_sha,
       'bug_fix' => !reasons.empty?, 'bug_fix_reasons' => reasons,
       'risky_paths_declared' => globs, 'risky_paths_hit' => hits, 'notes' => repo.notes
     }
+  end
+
+  # File.fnmatch? with FNM_PATHNAME does not let a trailing `/**` reach nested
+  # files, so a glob ending in `/**` matches when any ancestor directory of the
+  # path matches the glob without that suffix.
+  def risky_match?(glob, path)
+    return true if File.fnmatch?(glob, path, GLOB_FLAGS)
+    return false unless glob.end_with?('/**')
+
+    stem = glob.delete_suffix('/**')
+    dirs = path.split('/')[0...-1]
+    (1..dirs.size).any? { |n| File.fnmatch?(stem, dirs.first(n).join('/'), GLOB_FLAGS) }
   end
 
   def bug_fix_reasons(repo, base, head, forced)

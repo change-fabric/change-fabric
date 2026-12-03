@@ -484,10 +484,10 @@ class TestSignalsTest < Minitest::Test
   end
 
   def test_risk_lists_the_changed_paths_that_match_the_declared_globs
-    dir = risk_repo(files: [ "src/auth/login.ts", "web/billing/invoice.ts", "billing/top.ts", "db/migrations/001.sql", "src/other.ts" ])
+    dir = risk_repo(files: [ "src/auth/login.ts", "src/auth/deep/er/login.ts", "web/billing/x/invoice.ts", "billing/top.ts", "db/migrations/2026/001.sql", "src/authz/no.ts", "src/other.ts" ])
     report = risk_report(dir)
 
-    assert_equal %w[billing/top.ts db/migrations/001.sql src/auth/login.ts web/billing/invoice.ts], report["risky_paths_hit"].sort
+    assert_equal %w[billing/top.ts db/migrations/2026/001.sql src/auth/deep/er/login.ts src/auth/login.ts web/billing/x/invoice.ts], report["risky_paths_hit"].sort
     assert_equal [ "src/auth/**", "**/billing/**", "db/migrations/**" ], report["risky_paths_declared"]
     refute report["bug_fix"]
   end
