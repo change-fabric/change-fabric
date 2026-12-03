@@ -146,11 +146,12 @@ module MergeCommand
 
   # The PR a merge's argv selects (a number, URL or branch), or nil.
   def positional(args)
-    previous = nil
-    args.each do |token|
-      return token unless token.start_with?('-') || VALUE_FLAGS.include?(previous)
+    index = 0
+    while index < args.size
+      token = args[index]
+      return token unless token.start_with?('-')
 
-      previous = token
+      index += value_flag_step(token)
     end
     nil
   end
