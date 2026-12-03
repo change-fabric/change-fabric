@@ -27,7 +27,9 @@ Read first:
    Never ask the human to type "approved". A release is the
    same: request `--type release --tag <tag>`, wait for the phone, record it,
    then push the tag. An active autopilot with the `release` scope waives that
-   per-tag tap, logged; `image/v*` is never waived. Any queued manual script is the same: `request
+   per-tag tap, logged; `image/v*` is never waived. At each PR boundary run
+   `change_autopilot.rb renew-check`; on exit 10 run each printed
+   `request --type autopilot --renew <id>` and record it like any request. Any queued manual script is the same: `request
    --type run-script`, record it, run it with `scripts/cf_run_approved.rb`.
    Homebrew follows the tag in CI.
 3. Merging stages; a pushed tag releases (a phone tap per tag, or an active

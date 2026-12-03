@@ -78,6 +78,26 @@ class ChangeAutopilotStore < ChangeReceiptStore
     end
   end
 
+  # The renewal request made for one window: its request id, when it was made
+  # and when its tap window closes. One marker per window id (the next
+  # request overwrites it), with its own extension so `all` never reads it.
+  def mark_renewal(autopilot_id, request_id:, expires_at:, at: Time.now)
+    FileUtils.mkdir_p(@root)
+    File.write(file_for(autopilot_id, 'renewal'), JSON.generate('request_id' => request_id.to_s, 'expires_at' => expires_at.utc.iso8601,
+                                                                'at' => at.utc.iso8601))
+  end
+
+  # {request_id:, expires_at:, at:} or nil when none or unreadable.
+  def renewal(autopilot_id)
+    path = file_for(autopilot_id, 'renewal')
+    return nil unless File.file?(path)
+
+    row = JSON.parse(File.read(path))
+    { request_id: row['request_id'], expires_at: Time.iso8601(row['expires_at']), at: Time.iso8601(row['at']) }
+  rescue JSON::ParserError, SystemCallError, ArgumentError, TypeError
+    nil
+  end
+
   # A tombstone of any content ends it; an unreadable id counts as ended.
   def ended?(autopilot_id)
     File.exist?(file_for(autopilot_id, 'ended'))

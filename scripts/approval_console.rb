@@ -17,6 +17,7 @@ require_relative 'approval_console/route'
 require_relative 'approval_console/sync'
 require_relative 'approval_console/totp'
 require_relative 'change_approval_store'
+require_relative 'change_autopilot'
 require_relative 'change_override_store'
 require_relative 'change_policy'
 require_relative 'change_pr_facts'
@@ -101,7 +102,7 @@ module ApprovalConsoleCli
 
   def usage(stderr)
     stderr.puts 'usage: approval_console.rb totp-enroll | enroll --url URL --profile NAME | ' \
-                'request --type carve-out|release|override|run-script|grant|autopilot [--summary TEXT] [--expires 8h|ISO --scope a,b (grant, autopilot)] [--script PATH --title TEXT [--account ID]] [--pr-url URL] [--tag TAG] ' \
+                'request --type carve-out|release|override|run-script|grant|autopilot [--summary TEXT] [--expires 8h|ISO --scope a,b (grant, autopilot) | --renew AUTOPILOT_ID (autopilot)] [--script PATH --title TEXT [--account ID]] [--pr-url URL] [--tag TAG] ' \
                 '[--reason TEXT] [--scope merge|tag] [--profile NAME] [--sha SHA] [--no-wait] [-- argv...] | ' \
                 'wait <request_id> [--repo PATH] | record <request_id> [--repo PATH] | sync [--repo PATH] | ' \
                 'verify <sha> [--repo PATH] [--profile NAME] | status [--repo PATH] | migrate | unlock'
@@ -125,7 +126,7 @@ module ApprovalConsoleCli
     unrouted = route!(ctx, File.expand_path(opts[:repo] || Dir.pwd))
     return refuse(ctx.stderr, 'request', unrouted) if unrouted
 
-    refusal = request_refusal(opts, ctx)
+    refusal = resolve_renewal(opts, ctx) || request_refusal(opts, ctx)
     return refuse(ctx.stderr, 'request', refusal) if refusal
 
     attrs = request_attrs(opts, ctx.io[:gh])
@@ -133,6 +134,7 @@ module ApprovalConsoleCli
     body, url = ApprovalConsole::Remote.submit(attrs, store: ctx.store, client: client, now: opts[:now], ttl: opts[:ttl])
     ctx.stderr.puts "[approval_console] approve on your phone: #{url}"
     ctx.stderr.puts "[approval_console] #{window_line(body)}"
+    mark_renewal(opts, body, ctx)
     if opts[:no_wait]
       id = ApprovalConsole::Canonical.parse(body)['request_id']
       ctx.stdout.puts JSON.generate('request_id' => id, 'url' => url)
@@ -187,13 +189,14 @@ module ApprovalConsoleCli
       o.on('--reason TEXT') { |value| opts[:reason] = value }
       o.on('--scope SCOPE') { |value| opts[:scope] = value }
       o.on('--expires WHEN') { |value| opts[:expires] = value }
+      o.on('--renew ID') { |value| opts[:renew] = value }
       o.on('--profile NAME') { |value| opts[:profile] = value }
       o.on('--repo PATH') { |value| opts[:repo] = value }
       o.on('--ttl SECONDS', Integer) { |value| opts[:ttl] = value }
       o.on('--no-wait') { opts[:no_wait] = true }
     end.parse!(split ? args[0...split] : args.dup)
     opts[:ttl] ||= ApprovalConsole::Remote.default_ttl('type' => opts[:type])
-    return opts if REQUEST_TYPES.include?(opts[:type]) && scope_ok?(opts) && (!SUMMARY_TYPES.include?(opts[:type]) || !opts[:summary].to_s.strip.empty?)
+    return opts if REQUEST_TYPES.include?(opts[:type]) && scope_ok?(opts) && (!SUMMARY_TYPES.include?(opts[:type]) || opts[:renew] || !opts[:summary].to_s.strip.empty?)
 
     usage(stderr)
     nil
@@ -284,6 +287,84 @@ module ApprovalConsoleCli
     "autopilot --expires is over #{ApprovalConsole::Canonical::AUTOPILOT_MAX_LIFETIME / 3600} hours away" if expiry - opts[:now] > ApprovalConsole::Canonical::AUTOPILOT_MAX_LIFETIME
   end
 
+  GUARDRAIL_SENTENCE = 'carve_out also covers guardrail (locked) paths: the guards, CHANGE.md, the autopilot and the console code.'
+
+  # `--renew ID` copies exactly one due window: its gates and narrowing fields,
+  # a summary the CLI writes, nothing else. It cannot widen, so it refuses
+  # --scope and --summary. Returns a refusal, or nil after filling `opts`.
+  def resolve_renewal(opts, ctx)
+    return unless opts[:renew]
+    return '--renew belongs to --type autopilot' unless opts[:type] == 'autopilot'
+    return '--renew copies the gates of that window; it cannot be combined with --scope or --summary' if opts[:scope] || opts[:summary]
+
+    root = File.expand_path(opts[:repo] || Dir.pwd)
+    autopilot = ctx.io[:autopilot] ||
+                ChangeAutopilot.new(project: root, store: ctx.store, now: opts[:now], pins: ctx.io.fetch(:autopilot_pins, :authoritative))
+    renewals = begin
+      autopilot.renewals
+    rescue StandardError => e
+      return "could not read the active autopilots: #{e.class}: #{e.message}"
+    end
+    window = renewal_window(renewals, opts[:renew])
+    return window if window.is_a?(String)
+
+    problem = renewal_problem(window)
+    return problem if problem
+
+    opts[:autopilot] = autopilot
+    opts[:renewal] = window
+    opts[:scope] = window.gates.join(',')
+    opts[:expires] ||= ChangeAutopilotCLI::RENEW_EXPIRES
+    opts[:summary] = renewal_summary(window, grant_expiry(opts), opts[:now])
+    nil
+  end
+
+  # Built here, never agent-supplied: the gates, the window it replaces, and
+  # the new window's lifetime and end, so the phone shows what is being granted.
+  def renewal_summary(window, expiry, now)
+    seconds = (expiry - now).to_i
+    span = (seconds % 3600).zero? ? "#{seconds / 3600}h" : "#{seconds / 60}m"
+    "renew autopilot: #{window.gates.join(', ')}; replaces #{window.id[0, 12]} ending #{window.ends_at.utc.iso8601}; " \
+      "new window #{span}, ends #{expiry.utc.iso8601}"
+  end
+
+  # The one renewal entry for a full id or a unique prefix of 12 or more
+  # characters, else a refusal string.
+  def renewal_window(renewals, given)
+    found = renewals.select { |entry| entry.id == given || (given.length >= 12 && entry.id.start_with?(given)) }
+    return "no active autopilot matches --renew #{given}; run `change_autopilot.rb status`" if found.empty?
+    return "--renew #{given} matches more than one autopilot; give the full id" if found.size > 1
+
+    found.first
+  end
+
+  def renewal_problem(window)
+    name = "autopilot #{window.id[0, 12]}"
+    if !window.renewable
+      "#{name} lists a gate with a short ceiling and is not renewable; request it deliberately with --scope"
+    elsif window.covered
+      "#{name} is covered by another active window with the same gates; nothing to renew"
+    elsif window.pending
+      "#{name} already has a renewal pending; wait for its tap window to close"
+    elsif window.backoff_until
+      "#{name} was renewed recently; the next renewal request is allowed after #{window.backoff_until.utc.iso8601}"
+    elsif !window.ends_within_lead
+      "#{name} is not due: it ends #{window.ends_at.utc.iso8601}"
+    end
+  end
+
+  # Records the renewal against the window it replaces, so it is pending until
+  # its tap window closes and then backs off. A failed write never fails the
+  # request that already reached the phone.
+  def mark_renewal(opts, body, ctx)
+    return unless opts[:renewal]
+
+    parsed = ApprovalConsole::Canonical.parse(body)
+    opts[:autopilot].mark_renewal!(opts[:renewal].id, request_id: parsed['request_id'], expires_at: ApprovalConsole::Canonical.parse_time(parsed['expires_at']))
+  rescue SystemCallError => e
+    ctx.stderr.puts "[approval_console] could not record the renewal marker: #{e.message}"
+  end
+
   def grant_scopes(opts) = opts[:scope].to_s.split(',').map(&:strip).reject(&:empty?).uniq.sort
 
   def grant_scopes_valid?(opts)
@@ -324,8 +405,11 @@ module ApprovalConsoleCli
 
   # Bound to this repo and this machine (machine_id is filled in by Remote).
   def autopilot_attrs(opts, root)
+    scopes = grant_scopes(opts)
+    summary = scopes.include?('carve_out') ? "#{opts[:summary]} #{GUARDRAIL_SENTENCE}" : opts[:summary]
     { 'type' => 'autopilot', 'repo' => CfProjectIdentity.for(root).id, 'sha' => opts[:sha] || git_head(root), 'profile' => opts[:profile],
-      'summary' => opts[:summary], 'scope_list' => grant_scopes(opts), 'autopilot_expires_at' => grant_expiry(opts).utc.iso8601 }
+      'summary' => summary, 'scope_list' => scopes, 'autopilot_expires_at' => grant_expiry(opts).utc.iso8601 }
+      .merge(opts[:renewal]&.narrowing || {})
   end
 
   def run_script_refusal(opts)

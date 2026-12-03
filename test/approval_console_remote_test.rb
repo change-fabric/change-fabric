@@ -774,4 +774,104 @@ class ApprovalConsoleRemoteTest < Minitest::Test
     assert_match(/answers on/, err)
     assert_empty operator.puts_made
   end
+
+  # --- autopilot renewal and the guardrail sentence ---
+
+  WINDOW = "d" * 64
+  ENDS = Time.utc(2026, 11, 19, 17, 0, 0)
+
+  FakeRenewals = Struct.new(:entries, :marked, :leads) do
+    def renewals(lead: nil)
+      (self.leads ||= []) << lead
+      entries
+    end
+    def mark_renewal!(id, request_id:, expires_at:) = (self.marked = [ id, request_id, expires_at ])
+  end
+
+  def window(**over)
+    ChangeAutopilot::Renewal.new({ id: WINDOW, gates: %w[release review], narrowing: {}, ends_at: ENDS, ends_within_lead: true,
+                                   covered: false, pending: false, backoff_until: nil, renewable: true }.merge(over))
+  end
+
+  def renew(entry, extra = [], **io)
+    fake = FakeRenewals.new([ entry ], nil)
+    result = cli(%W[request --type autopilot --renew #{WINDOW} --repo #{@repo} --sha #{SHA} --no-wait] + extra, io: { autopilot: fake }.merge(io))
+    [ fake, *result ]
+  end
+
+  def last_body = Canonical.parse(pending_request_body)
+
+  def test_renew_copies_the_window_gates_writes_its_own_summary_and_marks_the_window
+    fake, status, out, err = renew(window)
+    assert_equal 0, status, err
+    body = last_body
+    assert_equal %w[release review], body["scope_list"]
+    assert_equal "renew autopilot: release, review; replaces #{WINDOW[0, 12]} ending 2026-11-19T17:00:00Z; " \
+                 "new window 72h, ends #{(@now + 72 * 3600).iso8601}", body["summary"]
+    assert_equal (@now + 72 * 3600).iso8601, body["autopilot_expires_at"]
+    assert_equal [ WINDOW, JSON.parse(out)["request_id"], Canonical.parse_time(body["expires_at"]) ], fake.marked
+  end
+
+  def test_a_failure_reading_the_windows_is_a_refusal_with_the_error_class_not_a_stack_trace
+    broken = Object.new
+    def broken.renewals(**) = raise(ArgumentError, "bad receipt store")
+    _, status, out, err = renew(window, [], autopilot: broken)
+    assert_equal 2, status
+    assert_empty out
+    assert_includes err, "could not read the active autopilots: ArgumentError: bad receipt store"
+  end
+
+  def test_renew_refuses_scope_or_summary_and_requests_nothing
+    [ %w[--scope review,release], %w[--summary x] ].each do |extra|
+      fake, status, out, err = renew(window, extra)
+      assert_equal 2, status, extra.inspect
+      assert_empty out
+      assert_match(/cannot be combined with --scope or --summary/, err)
+      assert_nil fake.marked
+    end
+    assert_empty @db.items.values.select { |item| item["sk"].to_s.start_with?("REQ#") }
+  end
+
+  def test_renew_refuses_a_window_that_is_pending_covered_not_due_in_backoff_or_not_renewable
+    cases = { pending: [ true, /already has a renewal pending/ ], covered: [ true, /is covered by another active window/ ],
+              ends_within_lead: [ false, /is not due: it ends/ ], backoff_until: [ @now + 3600, /renewed recently/ ],
+              renewable: [ false, /not renewable/ ] }
+    cases.each do |field, (value, message)|
+      fake, status, out, err = renew(window(field => value))
+      assert_equal 2, status, field.to_s
+      assert_empty out
+      assert_match(message, err)
+      assert_nil fake.marked
+    end
+  end
+
+  def test_renew_refuses_an_unknown_window_and_a_non_autopilot_type
+    _, status, _, err = renew(window, [], autopilot: FakeRenewals.new([], nil))
+    assert_equal 2, status
+    assert_match(/no active autopilot matches/, err)
+    status, _, err = cli(%W[request --type grant --renew #{WINDOW} --summary x --scope a --expires 2h --repo #{@repo} --no-wait])
+    assert_equal 2, status
+    assert_match(/--renew belongs to --type autopilot/, err)
+  end
+
+  def test_an_unique_prefix_of_twelve_characters_finds_the_window
+    fake = FakeRenewals.new([ window ], nil)
+    status, = cli(%W[request --type autopilot --renew #{WINDOW[0, 12]} --repo #{@repo} --sha #{SHA} --no-wait], io: { autopilot: fake })
+    assert_equal 0, status
+    status, _, err = cli(%W[request --type autopilot --renew #{WINDOW[0, 6]} --repo #{@repo} --sha #{SHA} --no-wait], io: { autopilot: fake })
+    assert_equal 2, status
+    assert_match(/no active autopilot matches/, err)
+  end
+
+  def test_a_carve_out_autopilot_summary_carries_the_guardrail_sentence_with_or_without_renewal
+    sentence = ApprovalConsoleCli::GUARDRAIL_SENTENCE
+    assert_equal "carve_out also covers guardrail (locked) paths: the guards, CHANGE.md, the autopilot and the console code.", sentence
+    status, = cli(%W[request --type autopilot --scope carve_out,review --expires 2h --summary pilot --repo #{@repo} --sha #{SHA} --no-wait])
+    assert_equal 0, status
+    assert_equal "pilot #{sentence}", last_body["summary"]
+    renew(window(gates: %w[carve_out review]))
+    assert_equal "renew autopilot: carve_out, review; replaces #{WINDOW[0, 12]} ending 2026-11-19T17:00:00Z; new window 72h, ends #{(@now + 72 * 3600).iso8601} #{sentence}", last_body["summary"]
+    cli(%W[request --type autopilot --scope review --expires 2h --summary pilot --repo #{@repo} --sha #{SHA} --no-wait])
+    assert_equal "pilot", last_body["summary"]
+  end
 end

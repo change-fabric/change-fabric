@@ -42,7 +42,29 @@ class ChangeAutopilot
                     scripts/approval_console*.rb scripts/approval_console/** approval_console/**
                     .github/workflows/release-*.yml .github/workflows/bump-tap-formula.yml .github/workflows/cf-prod.yml].freeze
 
-  Active = Struct.new(:id, :repo, :scope_list, :expires_at, keyword_init: true)
+  Active = Struct.new(:id, :repo, :scope_list, :expires_at, :narrowing, keyword_init: true)
+
+  # A gate here has a short signed ceiling (gate => seconds) and is granted
+  # deliberately each time: a window listing one is never renewed. Empty until
+  # a gate with a short ceiling exists.
+  SHORT_CEILING_GATES = {}.freeze
+  RENEW_LEAD = 12 * 3600
+  RENEW_BACKOFF = 3 * 3600
+
+  # One renewal question, for one active window. `due` is the only actionable
+  # state; the others say why a window needs nothing now.
+  Renewal = Struct.new(:id, :gates, :narrowing, :ends_at, :ends_within_lead, :covered, :pending, :backoff_until, :renewable,
+                       keyword_init: true) do
+    def due = ends_within_lead && renewable && !covered && !pending && backoff_until.nil?
+
+    def state
+      return 'not renewable' unless renewable
+      return 'covered' if covered
+      return 'pending' if pending
+      return 'backoff' if backoff_until
+      ends_within_lead ? 'due' : 'ok'
+    end
+  end
 
   def self.covers?(gate, project: Dir.pwd, now: Time.now)
     new(project: project, now: now).covers?(gate)
@@ -84,6 +106,26 @@ class ChangeAutopilot
 
   def active_for(gate) = active.find { |autopilot| autopilot.scope_list.include?(gate.to_s) }
 
+  # One entry per active window, judged on its own: a window is covered when
+  # another active window with the same gates and narrowing fields ends past
+  # the lead. A renewal is pending until its request window closes, then the
+  # next one waits out the back-off.
+  def renewals(lead: RENEW_LEAD)
+    windows = active
+    windows.map do |window|
+      marker = @autopilots.renewal(window.id)
+      Renewal.new(id: window.id, gates: window.scope_list, narrowing: window.narrowing, ends_at: window.expires_at,
+                  ends_within_lead: window.expires_at <= @now + lead, covered: covered?(window, windows, lead),
+                  pending: renewal_pending?(marker), backoff_until: backoff_until(marker),
+                  renewable: (window.scope_list & SHORT_CEILING_GATES.keys).empty?)
+    end
+  end
+
+  # The marker a successful renewal request left, keyed by the window id.
+  def mark_renewal!(window_id, request_id:, expires_at:)
+    @autopilots.mark_renewal(window_id, request_id: request_id, expires_at: expires_at, at: @now)
+  end
+
   def covers?(gate)
     !active_for(gate).nil?
   rescue StandardError
@@ -124,13 +166,30 @@ class ChangeAutopilot
 
   private
 
+  def covered?(window, windows, lead)
+    windows.any? do |other|
+      other.id != window.id && other.scope_list == window.scope_list && other.narrowing == window.narrowing &&
+        other.expires_at > @now + lead && other.expires_at > window.expires_at
+    end
+  end
+
+  def renewal_pending?(marker) = !marker.nil? && marker[:expires_at] > @now
+
+  def backoff_until(marker)
+    return nil if marker.nil? || renewal_pending?(marker)
+
+    limit = marker[:at] + RENEW_BACKOFF
+    limit > @now ? limit : nil
+  end
+
   def project_id = @project_id ||= CfProjectIdentity.for(@project).id
 
   def load(record, index)
     body = ApprovalConsole::StandingReceipt.body_of(record, 'autopilot')
     id = body ? ApprovalConsole::Canonical.body_sha256(record['proof']['body']) : "record-#{index}"
     reason = body ? problem(record, body, id) : 'malformed'
-    return Active.new(id: id, repo: body['repo'], scope_list: body['scope_list'], expires_at: Time.iso8601(body['autopilot_expires_at'])) unless reason
+    return Active.new(id: id, repo: body['repo'], scope_list: body['scope_list'], expires_at: Time.iso8601(body['autopilot_expires_at']),
+                          narrowing: body.slice(*ApprovalConsole::Canonical::OPTIONAL.fetch('autopilot', []))) unless reason
 
     @rejected[id] = reason
     nil
@@ -146,10 +205,15 @@ class ChangeAutopilot
   end
 end
 
-# CLI. `status [--json]`, `end [--reason TEXT]`, `ledger [ID]`. There is no
-# verb that opens or extends an autopilot: that is a new phone request.
+# CLI. `status [--json]`, `end [--reason TEXT]`, `ledger [ID]`, `renew-check
+# [--lead 12h] [--json]`. There is no verb that opens or extends an autopilot:
+# that is a new phone request. `renew-check` only reads; it prints the request
+# command for each window that is due and exits 10 when there is one (`status`
+# only reports a due window and exits 0). The lead is at most 12h.
 class ChangeAutopilotCLI
-  USAGE = 'usage: change_autopilot.rb status [--json] | end [--reason TEXT] | ledger [ID]'
+  USAGE = 'usage: change_autopilot.rb status [--json] | end [--reason TEXT] | ledger [ID] | renew-check [--lead 12h] [--json]'
+  EXIT_RENEWAL_DUE = 10
+  RENEW_EXPIRES = '72h'
   EXPIRED_NOTICE = 'the autopilot window expired and covers nothing now. An autopilot cannot be extended: ' \
                    'request a new one with `ruby ~/.claude/cf/bin/approval_console.rb request --type autopilot ' \
                    "--scope review,run_script --expires 2h --summary 'renew autopilot' --no-wait` (adjust --scope to the " \
@@ -161,34 +225,84 @@ class ChangeAutopilotCLI
     OptionParser.new do |o|
       o.on('--json') { opts[:json] = true }
       o.on('--reason TEXT') { |value| opts[:reason] = value }
+      o.on('--lead DURATION') { |value| opts[:lead] = value }
     end.parse!(rest)
     autopilot ||= ChangeAutopilot.new
     case verb
     when 'status' then status(autopilot, out, opts[:json])
+    when 'renew-check' then renew_check(autopilot, out, opts)
     when 'end' then finish(autopilot, out, err, by, opts[:reason] || 'ended early', root || CfProjectIdentity.for(Dir.pwd).root, ender)
     when 'ledger' then ledger(autopilot, out, rest.first)
     else
       err.puts USAGE
       2
     end
-  rescue OptionParser::ParseError
+  rescue OptionParser::ParseError => e
+    err.puts "change_autopilot: #{e.message}"
     err.puts USAGE
     2
   end
 
   def self.status(autopilot, out, json)
     active = autopilot.active
-    rows = active.map { |a| { 'id' => a.id, 'gates' => a.scope_list, 'ends_at' => a.expires_at.utc.iso8601 } }
+    renewals = autopilot.renewals.to_h { |renewal| [ renewal.id, renewal ] }
+    rows = active.map do |a|
+      { 'id' => a.id, 'gates' => a.scope_list, 'ends_at' => a.expires_at.utc.iso8601, 'renewal' => renewals[a.id]&.state }
+    end
     waiting = autopilot.unannounced.map { |row| row['id'] }
     if json
       out.puts JSON.generate('autopilot' => rows, 'rejected' => autopilot.rejected, 'ended_runner_not_told' => waiting)
     else
       out.puts 'no autopilot is active for this repo' if rows.empty?
       out.puts EXPIRED_NOTICE if rows.empty? && autopilot.rejected.value?('expired')
-      rows.each { |row| out.puts "autopilot #{row['id'][0, 12]}: #{row['gates'].join(', ')} until #{row['ends_at']}" }
+      rows.each do |row|
+        out.puts "autopilot #{row['id'][0, 12]}: #{row['gates'].join(', ')} until #{row['ends_at']}"
+        out.puts "  renewal due: #{renew_command(row['id'])}" if row['renewal'] == 'due'
+      end
       waiting.each { |id| out.puts "autopilot #{id[0, 12]}: ended locally, runner not yet told (run `end` to retry)" }
     end
     0
+  end
+
+  def self.renew_command(id)
+    "ruby ~/.claude/cf/bin/approval_console.rb request --type autopilot --renew #{id} --expires #{RENEW_EXPIRES} --no-wait"
+  end
+
+  def self.parse_lead(text)
+    return ChangeAutopilot::RENEW_LEAD if text.nil?
+
+    match = text.to_s.strip.match(/\A(\d+)([smhd]?)\z/) or raise OptionParser::InvalidArgument, "--lead #{text}"
+    seconds = match[1].to_i * { '' => 1, 's' => 1, 'm' => 60, 'h' => 3600, 'd' => 86_400 }.fetch(match[2])
+    # The request judges every window by the default lead, so a longer one
+    # would print commands the request refuses.
+    raise OptionParser::InvalidArgument, "--lead #{text} is over the default #{ChangeAutopilot::RENEW_LEAD / 3600}h" if seconds > ChangeAutopilot::RENEW_LEAD
+
+    seconds
+  end
+
+  # Judges every window on its own. Exit 0 when none is due, 10 when one is.
+  def self.renew_check(autopilot, out, opts)
+    lead = parse_lead(opts[:lead])
+    renewals = autopilot.renewals(lead: lead)
+    due = renewals.select(&:due)
+    if opts[:json]
+      out.puts JSON.generate('windows' => renewals.map { |r| renewal_row(r) }, 'due' => due.map(&:id))
+    else
+      out.puts 'no autopilot is active for this repo' if renewals.empty?
+      renewals.each { |r| out.puts renewal_line(r) }
+      due.each { |r| out.puts renew_command(r.id) }
+    end
+    due.empty? ? 0 : EXIT_RENEWAL_DUE
+  end
+
+  def self.renewal_row(renewal)
+    { 'id' => renewal.id, 'gates' => renewal.gates, 'ends_at' => renewal.ends_at.utc.iso8601, 'state' => renewal.state,
+      'due' => renewal.due, 'command' => renewal.due ? renew_command(renewal.id) : nil }
+  end
+
+  def self.renewal_line(renewal)
+    note = renewal.backoff_until ? " (next request after #{renewal.backoff_until.utc.iso8601})" : ''
+    "autopilot #{renewal.id[0, 12]}: #{renewal.gates.join(', ')} until #{renewal.ends_at.utc.iso8601}: #{renewal.state}#{note}"
   end
 
   # The local tombstone is the source of truth for the gates. The prod runner

@@ -53,4 +53,21 @@ class ChangeAutopilotStoreTest < Minitest::Test
       assert_equal "", store.published_root("c" * 64)
     end
   end
+
+  def test_a_renewal_marker_round_trips_under_its_own_extension_and_is_not_a_receipt
+    at = Time.utc(2026, 12, 2, 10, 0, 0)
+    assert_nil @store.renewal(ID)
+    @store.mark_renewal(ID, request_id: "req-1", expires_at: at + 3600, at: at)
+    assert_equal({ request_id: "req-1", expires_at: at + 3600, at: at }, @store.renewal(ID))
+    assert File.file?(File.join(@dir, "#{ID}.renewal"))
+    assert_empty @store.all
+  end
+
+  def test_an_unreadable_renewal_marker_reads_as_none_and_a_bad_id_is_refused
+    File.write(File.join(@dir, "#{ID}.renewal"), "not json")
+    assert_nil @store.renewal(ID)
+    File.write(File.join(@dir, "#{ID}.renewal"), JSON.generate("request_id" => "r", "expires_at" => "soon", "at" => "now"))
+    assert_nil @store.renewal(ID)
+    assert_raises(ArgumentError) { @store.mark_renewal("../x", request_id: "r", expires_at: Time.now) }
+  end
 end
