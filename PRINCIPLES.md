@@ -54,8 +54,11 @@ Enforcer: scripts/review_gate.rb, scripts/review_stage1.rb, scripts/review_findi
 
 The toolkit is shared across projects, so authored output here names no
 client, customer, or downstream project. Terms live in the user's own
-`~/.claude/cf/sensitive_terms.txt`, never committed. The guard is scoped to
-this repo's remote. Escape hatch: `CF_ALLOW_SENSITIVE_TERM=1`.
+files, never committed: `~/.claude/cf/sensitive_terms.txt` applies everywhere,
+and `~/.claude/cf/sensitive_terms.d/<key>.txt` (the project's absolute path,
+slashes to dashes) applies to one project, so a client's name is enforced
+only where that project asked for it. The guard is scoped to this repo's
+remote. Escape hatch: `CF_ALLOW_SENSITIVE_TERM=1`.
 
 Enforcer: scripts/client_name_guard.rb
 

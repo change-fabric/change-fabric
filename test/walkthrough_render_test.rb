@@ -1513,6 +1513,20 @@ end
     FileUtils.rm_rf(project) if project
   end
 
+  def test_the_roast_scan_gets_the_resolved_project_for_per_project_sensitive_terms
+    project = File.realpath(Dir.mktmpdir)
+    seen = []
+    base = providers
+    roast = lambda do |**kw|
+      seen << kw[:project]
+      base[:roast].call(**kw)
+    end
+    WalkthroughRender::Run.new(@root, providers: base.merge(roast: roast), out: StringIO.new, key_cwd: project).call
+    assert_equal [ project ], seen.uniq
+  ensure
+    FileUtils.rm_rf(project) if project
+  end
+
   def test_a_scratchpad_key_cwd_stops_at_the_first_paid_call_with_the_fix
     scratch = make_scratchpad!
     prov = providers.merge(tts: ->(**kw) { WalkthroughEnv.elevenlabs_key!(cwd: kw[:key_cwd]) })

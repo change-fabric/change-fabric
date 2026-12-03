@@ -312,6 +312,7 @@ module IncidentReport
       @client_template = client_template
       @known_roots = [ repo_path ].compact + known_roots.to_s.split(':').reject(&:empty?)
       @terms = terms
+      @repo_path = repo_path
     end
 
     def report_dir = File.join(dir, 'report')
@@ -464,7 +465,7 @@ module IncidentReport
         draft = m['drafts'][name] or next
         sha = IncidentReport.sha256_file(draft['path'])
         texts, notes = scan_texts(m, name, draft)
-        hits = Scan.hits(texts, terms: @terms || SensitiveTerms.load)
+        hits = Scan.hits(texts, terms: @terms || SensitiveTerms.load(project: @repo_path))
         m['scan'][name] = { 'content_sha256' => sha, 'ok' => hits.empty? && notes.none? { |n| n[:fatal] }, 'hits' => hits,
                             'notes' => notes.map { |n| n[:text] }, 'at' => Time.parse(at).utc.iso8601 }
       end
@@ -643,7 +644,7 @@ module IncidentReport
       reads = pages['files'].map { |page| [ page['file'], *@ocr.read(page['file']) ] }
       readable = reads.select { |_file, _text, ok| ok }
       texts = readable.to_h { |file, text, _ok| [ "pdf page #{File.basename(file)}", text ] }
-      hits = Scan.hits(texts, terms: @terms || SensitiveTerms.load)
+      hits = Scan.hits(texts, terms: @terms || SensitiveTerms.load(project: @repo_path))
       problems = hits.map { |h| "pdf: #{h[:kind]} in #{h[:source]}" }
       if readable.size < reads.size
         m['ocr']['final_pdf'] = { 'status' => 'unavailable', 'pdf_sha256' => sha, 'hits' => hits }

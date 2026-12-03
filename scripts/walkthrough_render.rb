@@ -1049,7 +1049,7 @@ module WalkthroughRender
       info = {}
       critic = @p[:roast].call(**inputs, cache_root: @cache, allow_sensitive: @gates[:allow_sensitive], backend: effective == 'codex' ? requested : 'api',
                                          probed: true, info: info, out: @out, codex_runner: @p[:codex_runner], pin: roast_pin,
-                                         max_usd: (roast_fallback_usd if effective == 'codex'), key_cwd: @key_cwd)
+                                         max_usd: (roast_fallback_usd if effective == 'codex'), key_cwd: @key_cwd, project: @key_cwd)
       Roast.write_round(roast_dir, inputs[:round], critic)
       WalkthroughRoast.record_spend(roast_dir, inputs[:round], info[:backend] == 'codex' ? 0.0 : api_usd, backend: info[:backend], subscription_tokens: info[:subscription_tokens])
       WalkthroughRoast.record_content(roast_dir, inputs[:round], @content_key)

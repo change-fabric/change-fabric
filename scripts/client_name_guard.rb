@@ -11,8 +11,9 @@ require_relative 'change_autopilot'
 # downstream-project name/domain. This exists to protect THIS toolkit, which is shared across
 # projects: the banned-term list is never committed here (that would defeat
 # the point, and would itself leak whatever it names); each user maintains
-# their own list at ~/.claude/cf/sensitive_terms.txt (one term per line, '#'
-# comments and blank lines ignored). Because the hook installs globally (every
+# their own lists (one term per line, '#' comments and blank lines ignored):
+# ~/.claude/cf/sensitive_terms.txt for every project, plus the event cwd's
+# project file under ~/.claude/cf/sensitive_terms.d/ (see sensitive_terms.rb). Because the hook installs globally (every
 # repo, every session), it must not fire outside this repo: a client's own
 # project mentioning its own name in its own repo is normal and correct, not a
 # leak. So it only activates when the current repo's remote is this toolkit's
@@ -26,8 +27,6 @@ require_relative 'change_autopilot'
 # the escape hatch for a genuine, deliberate mention).
 class ClientNameGuard
   EVENT = 'PreToolUse'
-
-  DEFAULT_TERMS_PATH = SensitiveTerms::DEFAULT_PATH
 
   # Matches this toolkit's own GitHub remote, however it is cloned (origin,
   # a fork remote, https or ssh). Not a client name: this is the tool's own
@@ -43,7 +42,7 @@ class ClientNameGuard
 
   MCP_AUTHORING = /create|edit|update|save|add|reply|comment|draft|post|worklog/i
 
-  def initialize(event, terms_path: ENV['CF_SENSITIVE_TERMS_FILE'] || DEFAULT_TERMS_PATH,
+  def initialize(event, terms_path: nil,
                  remote_v: -> { `git remote -v 2>/dev/null` })
     @event = event
     @terms_path = terms_path
@@ -82,7 +81,7 @@ class ClientNameGuard
   end
 
   def banned_terms
-    SensitiveTerms.load(@terms_path)
+    SensitiveTerms.load(@terms_path, cwd: @event['cwd'] || Dir.pwd)
   rescue SystemCallError, IOError
     []
   end

@@ -62,7 +62,7 @@ class DoctrineDigest
   CF_REPO_TENET =
     'This toolkit is shared across projects: keep authored output generic, no specific ' \
     'client, customer, or downstream-project name or domain. Maintain your own flagged-term ' \
-    'list at ~/.claude/cf/sensitive_terms.txt.'
+    'list in ~/.claude/cf/sensitive_terms.d/ (or ~/.claude/cf/sensitive_terms.txt for all projects).'
 
   CF_REPO_REMOTE = %r{[/:]change-fabric/change-fabric(?:\.git)?\b}i
 
