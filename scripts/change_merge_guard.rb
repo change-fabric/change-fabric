@@ -52,6 +52,8 @@ class ChangeMergeGuard
     # Once the command is a merge, any failure of the guard itself (a spent
     # budget included) denies: whether the target is governed is unknown.
     io.puts(JSON.generate(deny(crash_violation(e))))
+  ensure
+    @facts&.close
   end
 
   private
@@ -65,6 +67,12 @@ class ChangeMergeGuard
   # or a shape the guard refuses.
   def parsed = @parsed ||= MergeCommand.parse(command)
   def budget = @budget ||= ChangePrFacts::Budget.new
+
+  # The one scratch fetch of the PR's base and head this guard run reads
+  # everything from (the base CHANGE.md and the changed files).
+  def facts(url, base, sha)
+    @facts ||= ChangePrFacts::Session.new(url: url, base_branch: base, head_sha: sha, gh: api_runner, remote_url: @fetch_url, budget: budget)
+  end
 
   FORM = 'gh pr merge <n> --squash --admin --match-head-commit <the full 40-character sha of the PR head>'
 
@@ -114,7 +122,7 @@ class ChangeMergeGuard
     root = repo_root or return no_repo_violation
     pr = pr_facts or return pr_unreadable_violation
     base, sha, url = pr
-    policy = base_policy(root, base, url)
+    policy = base_policy(root, base, url, sha)
     return unreadable_violation(base) if policy == :unreadable
     return nil if policy.nil?
 
@@ -141,10 +149,10 @@ class ChangeMergeGuard
   #
   # The policy comes from the repository that owns the PR, fetched from the
   # canonical https URL built from the PR's URL into a guard-owned scratch
-  # repository with a clean git environment (ChangePrFacts.base_change_md): not
+  # repository with a clean git environment (ChangePrFacts::Session#change_md): not
   # from `origin`, and never through the agent's checkout or git configuration.
-  def base_policy(_root, base, url = nil)
-    text = ChangePrFacts.base_change_md(url: url, base_branch: base, gh: api_runner, remote_url: @fetch_url, budget: budget)
+  def base_policy(_root, base, url = nil, sha = nil)
+    text = facts(url, base, sha).change_md
     text && ChangePolicy.parse_ref_policy(text, "#{base}:CHANGE.md")
   rescue ChangePrFacts::Unreadable, ChangePolicy::Unreadable
     :unreadable
@@ -231,7 +239,7 @@ class ChangeMergeGuard
   # list for a PR the API says changes files, or any count difference, denies).
   # Unreadable (no fetch, a deadline, a moved head or base) denies the merge.
   def changed_files(url, base, head)
-    change = ChangePrFacts.local_change(url: url, head_sha: head, base_branch: base, gh: api_runner, remote_url: @fetch_url, budget: budget)
+    change = facts(url, base, head).change
     again = pr_facts or raise ChangePrFacts::Unreadable, 'the PR could not be read again after its files were computed'
     raise ChangePrFacts::Unreadable, 'the PR base changed while it was being checked' unless again[0] == base
     raise ChangePrFacts::Unreadable, 'the PR head changed while it was being checked' unless again[1] == head

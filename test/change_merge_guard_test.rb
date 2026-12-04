@@ -37,7 +37,7 @@ class StubMergeGuard < ChangeMergeGuard
   # head-bound classes test it with the real check.
   def match_head_violation(_sha) = nil
 
-  def base_policy(root, _base, _repo = nil)
+  def base_policy(root, _base, _repo = nil, _sha = nil)
     @stub_base_policy == :same_as_root ? ChangePolicy.for_repo(root) : @stub_base_policy
   end
 end
@@ -807,6 +807,38 @@ class ChangeMergeGuardHeadBoundTest < Minitest::Test
     attrs = { "type" => "carve-out", "repo" => REPO, "sha" => head, "profile" => nil, "summary" => "merge", "pr_url" => PrGitFixture::PR_URL,
               "pr_title" => "Guard change", "base" => "main", "files" => files }
     ChangeCarveOutStore.new.record(repo: REPO, pr: "612", sha: head, proof: phone_proof(attrs), policy_sha: POLICY_SHA, recorded_by: "t")
+  end
+
+  # The guard reads the base CHANGE.md and the changed files from one scratch
+  # fetch, and the fetch is blobless.
+  class RealPolicyGuard < LocalGuard
+    def base_policy(*args) = ChangeMergeGuard.instance_method(:base_policy).bind_call(self, *args)
+  end
+
+  def test_one_guard_run_fetches_once_and_blobless
+    git!(@fx[:origin], "config", "uploadpack.allowFilter", "true")
+    git!(@fx[:origin], "config", "uploadpack.allowAnySHA1InWant", "true")
+    File.write(File.join(@fx[:origin], "CHANGE.md"), "---\nchange_policy:\n  promotion:\n    main:\n      require_change_pass: false\n---\n")
+    git!(@fx[:origin], "add", "-A")
+    git!(@fx[:origin], "commit", "-q", "-m", "policy")
+    fetches = []
+    real = ChangePrFacts.method(:run_git)
+    spy = lambda do |dir, *args, **kw|
+      fetches << args if args.include?("fetch")
+      real.call(dir, *args, **kw)
+    end
+    command = "gh pr merge 612 --squash --match-head-commit #{@fx[:head_sha]}"
+    event = { "tool_name" => "Bash", "tool_input" => { "command" => command } }
+    guard = RealPolicyGuard.new(event, root: @fx[:checkout], reads: [ read(@fx[:head_sha]) ], base_policy: nil, proof_store: @store,
+                                       api: fake_api(@fx), fetch_url: "file://#{@fx[:origin]}")
+    begin
+      ChangePrFacts.define_singleton_method(:run_git, &spy)
+      guard.emit(StringIO.new)
+    ensure
+      ChangePrFacts.define_singleton_method(:run_git, real)
+    end
+    assert_equal 1, fetches.size
+    assert_includes fetches.first, "--filter=blob:none"
   end
 
   # ----- classification from the real head ---------------------------------
