@@ -23,3 +23,9 @@ defaults:
   docker: { ram_mb: 6144, disk_gb: 20 }
   # Memory cap for every browser container cf starts (docker --memory).
   browser_memory: 2g
+# Fixed needs for named ops with no stored profile yet (ram_mb is the need as
+# is, disk_gb a per-worktree delta; darwin_disk_gb replaces it on macOS). The
+# render gate in scripts/walkthrough_render.rb checks walkthrough_render:1.
+# Tuned by the Phase 12 probe.
+ops:
+  walkthrough_render: { ram_mb: 4096, disk_gb: 10, darwin_disk_gb: 15 }

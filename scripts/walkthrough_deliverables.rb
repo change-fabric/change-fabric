@@ -70,8 +70,10 @@ module WalkthroughDeliverables
 
   def write(root, slug, list)
     path = sidecar(root, slug)
-    File.write("#{path}.tmp", "#{JSON.pretty_generate('deliveries' => list)}\n")
-    File.rename("#{path}.tmp", path)
+    # A temp name the checkpoint protocol skips (*.tmp-*), renamed when whole.
+    tmp = "#{path}.tmp-#{Process.pid}-#{rand(1 << 32)}"
+    File.write(tmp, "#{JSON.pretty_generate('deliveries' => list)}\n")
+    File.rename(tmp, path)
   end
 
   def line(path, caption) = "#{LINE_PREFIX} #{File.expand_path(path)} | #{caption}"
