@@ -132,16 +132,44 @@ class WalkthroughRoastTest < Minitest::Test
     refute_includes WalkthroughRoast.transcript({ "scenes" => [] }, manifest), "Story block:"
   end
 
-  def test_decide_converges_only_with_target_and_no_blockers
+  def test_decide_converges_on_no_open_p0_p1_whatever_the_score
     Dir.mktmpdir do |dir|
       refute WalkthroughRoast.decide(dir)[:stop]
       round(dir, 1, [ issue("P1") ], score: 9)
       refute WalkthroughRoast.decide(dir)[:stop]
-      round(dir, 2, [ issue("P2") ], score: 8.5)
+      round(dir, 2, [ issue("P2") ], score: 3)
       verdict = WalkthroughRoast.decide(dir)
       assert verdict[:stop] && verdict[:converged]
-      round(dir, 3, [ issue("P2") ], score: 8.4)
+      assert_includes verdict[:reason], "score 3 (advisory)"
+      round(dir, 3, [ issue("P0") ], score: 10)
       refute WalkthroughRoast.decide(dir)[:stop]
+    end
+  end
+
+  def test_decide_stops_on_no_progress_at_round_three_and_a_dropping_count_continues
+    Dir.mktmpdir do |dir|
+      round(dir, 1, [ issue("P1"), issue("P1", "b") ])
+      round(dir, 2, [ issue("P1"), issue("P1", "b") ])
+      refute WalkthroughRoast.decide(dir, cap_usd: 99)[:stop]
+      round(dir, 3, [ issue("P1"), issue("P1", "b") ])
+      verdict = WalkthroughRoast.decide(dir, cap_usd: 99)
+      assert verdict[:stop]
+      refute verdict[:converged]
+      assert_includes verdict[:reason], "no progress"
+      round(dir, 3, [ issue("P1") ])
+      refute WalkthroughRoast.decide(dir, cap_usd: 99)[:stop]
+    end
+  end
+
+  def test_a_converged_stop_writes_the_p2_ledger_and_a_p1_loop_does_not
+    Dir.mktmpdir do |dir|
+      round(dir, 1, [ issue("P1") ])
+      WalkthroughRoast.decide(dir)
+      refute File.exist?(File.join(dir, "p2-ledger.jsonl"))
+      round(dir, 2, [ issue("P2", "Pale footer") ])
+      WalkthroughRoast.decide(dir)
+      line = JSON.parse(File.read(File.join(dir, "p2-ledger.jsonl")))
+      assert_equal [ "Pale footer", "roast", 2 ], line.values_at("problem", "source", "round")
     end
   end
 
@@ -159,15 +187,27 @@ class WalkthroughRoastTest < Minitest::Test
 
   def fidelity_issue(priority) = issue(priority, "foreign type scale")
 
-  def test_fidelity_at_target_with_a_p1_stops_with_a_followup_and_no_further_round
+  def test_fidelity_p1_continues_below_cap_and_stops_at_cap_with_a_followup
     Dir.mktmpdir do |dir|
-      round(dir, 1, [ fidelity_issue("P1") ], score: 8)
+      round(dir, 1, [ fidelity_issue("P1") ], score: 9)
+      refute WalkthroughRoast.fidelity_verdict(dir)[:stop]
+      round(dir, Roast::DEFAULT_CAP, [ fidelity_issue("P1") ], score: 9)
       verdict = WalkthroughRoast.fidelity_verdict(dir)
       assert verdict[:stop]
-      assert_equal 8.0, WalkthroughRoast::FIDELITY_TARGET
+      assert verdict[:pending_p1]
       assert_equal 1, verdict[:followups].size
-      stored = RoastFollowups.followups(File.join(dir, "round-1.response.json"))
+      stored = RoastFollowups.followups(File.join(dir, "round-#{Roast::DEFAULT_CAP}.response.json"))
       assert_equal [ verdict[:followups].first["id"] ], stored.map { |f| f["id"] }
+    end
+  end
+
+  def test_fidelity_with_no_open_p0_p1_stops_with_the_ledger_sourced_fidelity
+    Dir.mktmpdir do |dir|
+      round(dir, 1, [ fidelity_issue("P2") ], score: 2)
+      verdict = WalkthroughRoast.fidelity_verdict(dir)
+      assert verdict[:stop]
+      refute verdict[:blocking]
+      assert_equal "fidelity", JSON.parse(File.read(File.join(dir, "p2-ledger.jsonl")))["source"]
     end
   end
 
@@ -340,7 +380,7 @@ class WalkthroughRoastTest < Minitest::Test
 
   def test_an_unreadable_ledger_is_never_rescoped
     Dir.mktmpdir do |dir|
-      round(dir, 1, [ issue("P2") ])
+      round(dir, 1, [ issue("P1") ])
       File.write(File.join(dir, WalkthroughRoast::LEDGER), "{")
       assert_nil WalkthroughRoast.rescope!(dir, { "a" => "k" }, content: "c")
       assert_includes WalkthroughRoast.decide(dir)[:reason], "spend ledger unreadable"
@@ -395,7 +435,7 @@ class WalkthroughRoastTest < Minitest::Test
 
   def test_unreadable_ledger_fails_closed_as_cap_reached
     Dir.mktmpdir do |dir|
-      round(dir, 1, [ issue("P2") ], score: 7)
+      round(dir, 1, [ issue("P1") ], score: 7)
       ledger = File.join(dir, "spend.json")
       File.write(ledger, "{not json")
       verdict = WalkthroughRoast.decide(dir)
@@ -412,9 +452,10 @@ class WalkthroughRoastTest < Minitest::Test
   def test_gate_refuses_an_unfinished_loop_but_a_cap_releases_it
     Dir.mktmpdir do |dir|
       round(dir, 1, [ issue("P2") ], score: 7)
-      assert_raises(WalkthroughRoast::OpenFindingsError) { WalkthroughRoast.gate!(dir) }
-      WalkthroughRoast.mark_capped(dir)
       assert_nil WalkthroughRoast.gate!(dir)
+      assert_raises(WalkthroughRoast::OpenFindingsError) { WalkthroughRoast.gate!(dir, content: "edited") }
+      WalkthroughRoast.mark_capped(dir)
+      assert_nil WalkthroughRoast.gate!(dir, content: "edited")
     end
   end
 
@@ -425,7 +466,7 @@ class WalkthroughRoastTest < Minitest::Test
   def test_settings_default_with_no_change_md
     Dir.mktmpdir do |dir|
       s = WalkthroughRoast.settings(dir)
-      assert_equal({ roast: true, max_usd: 2.0, target: 8.5, rounds: 4, model: "gpt-6.1-sol", review: {} }, s.except(:backend, :model_pinned))
+      assert_equal({ roast: true, max_usd: 2.0, rounds: Roast::DEFAULT_CAP, model: "gpt-6.1-sol", review: {} }, s.except(:backend, :model_pinned))
     end
   end
 
@@ -433,9 +474,9 @@ class WalkthroughRoastTest < Minitest::Test
     Dir.mktmpdir do |dir|
       write_change(dir, { "auto" => false, "target" => 7, "rounds" => 2, "max_usd" => 1.25, "model" => "m-cfg" })
       s = WalkthroughRoast.settings(dir)
-      assert_equal({ roast: false, max_usd: 1.25, target: 7.0, rounds: 2, model: "m-cfg", review: {} }, s.except(:backend, :model_pinned))
-      s = WalkthroughRoast.settings(dir, roast: true, max_usd: 3.0, target: 9.0, rounds: 5, model: "m-flag")
-      assert_equal({ roast: true, max_usd: 3.0, target: 9.0, rounds: 5, model: "m-flag", review: {} }, s.except(:backend, :model_pinned))
+      assert_equal({ roast: false, max_usd: 1.25, rounds: 2, model: "m-cfg", review: {} }, s.except(:backend, :model_pinned))
+      s = WalkthroughRoast.settings(dir, roast: true, max_usd: 3.0, rounds: 5, model: "m-flag")
+      assert_equal({ roast: true, max_usd: 3.0, rounds: 5, model: "m-flag", review: {} }, s.except(:backend, :model_pinned))
       assert_equal "gpt-6.1-terra", WalkthroughRoast.settings(dir, model: "terra")[:model]
       s = WalkthroughRoast.settings(dir, roast: nil, max_usd: nil)
       assert_equal 1.25, s[:max_usd]
@@ -457,13 +498,12 @@ class WalkthroughRoastTest < Minitest::Test
     end
   end
 
-  def test_decide_honors_configured_target_and_rounds
+  def test_decide_honors_configured_rounds_and_never_a_target
     Dir.mktmpdir do |dir|
-      round(dir, 1, [ issue("P2") ], score: 7)
+      round(dir, 1, [ issue("P1") ], score: 10)
       refute WalkthroughRoast.decide(dir)[:stop]
-      assert WalkthroughRoast.decide(dir, target: 7)[:converged]
-      round(dir, 2, [ issue("P1") ], score: 6)
-      assert_includes WalkthroughRoast.decide(dir, rounds: 2)[:reason], "round cap 2"
+      assert_includes WalkthroughRoast.decide(dir, rounds: 1)[:reason], "round cap 1"
+      assert_raises(ArgumentError) { WalkthroughRoast.decide(dir, target: 7) }
     end
   end
 

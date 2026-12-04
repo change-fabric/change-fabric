@@ -2,7 +2,7 @@
 name: cf:roast
 group: workflow
 providers: [openai, elevenlabs]
-description: Multi-round roast of a UX, writing, architecture, git diff, or Terraform or AWS infra, optionally through cf rubric lenses. An OpenAI critic returns scored P0/P1/P2 issues as JSON; Claude accepts or rebuts each, applies the fixes, and starts the next round. Stops at a target score (default 8) or a round cap (default 5). Paid, so it runs only when invoked by name or loaded by cf:design, cf:walkthrough, cf:prototype, cf:plan, or cf:drive thorough.
+description: Multi-round roast of a UX, writing, architecture, git diff, or Terraform or AWS infra, optionally through cf rubric lenses. An OpenAI critic returns P0/P1/P2 issues as JSON; Claude accepts or rebuts each and fixes them. Stops when no P0 or P1 is open, on no progress, or at the round cap (8); the score is advisory. Paid, so it runs only when invoked by name or loaded by cf:design, cf:walkthrough, cf:prototype, cf:plan, or cf:drive thorough.
 ---
 
 # CF roast
@@ -34,9 +34,9 @@ Optional, after screens exist: cf:design may roast a draft's mock screens, cf:pr
 - `--cache <dir>` (default `~/.claude/cf/roasts/<dashed repo path>/`, outside the repo, shared with `--video`; critics an older run cached under `<repo>/.cache/roasts/` move there on the next run, same keys), `--estimate-only`, `--model <name>`, `--effort <level>`. The model resolves through one chain: `--model`, then `CF_ROAST_MODEL`, then the repo config `model`, then the per-kind default (`gpt-6.1-terra` for the text kinds `email`, `doc`, `pr`, `post`, `diff`, `code`, `arch`, `infra`; `gpt-6.1-sol` for screenshots, the walkthrough kinds `explainer`, `promo`, `demo`, and video). Each step accepts the aliases `terra` (`gpt-6.1-terra`) and `sol` (`gpt-6.1-sol`); any other name passes through as a full model ID. Any `--shot` defaults the model to Sol unless `--model`, env or config overrides it. The estimate prices the model that runs; a model with no known price is estimated at Sol rates with a warning line, so it is never underpriced.
 - `--effort none|low|medium|high|xhigh|max` (default `medium`) is always sent as `reasoning.effort`. `none` on a Sol model is refused (exit 2). The cache key gains an effort field only when the effort is not `medium`, so rounds cached before this flag existed still hit.
 
-`roast.rb decide --out-dir roast [--target 8] [--cap 5]` prints `roast decision: stop|continue: <reason>` from the latest logged round, so the stop rule is not re-derived by hand.
+`roast.rb decide --out-dir roast [--cap 8]` prints `roast decision: stop|continue: <reason>`, then `p2: <N> logged to <dir>/p2-ledger.jsonl` and `followups: <ids or none>`, from the latest logged round, so the stop rule is not re-derived by hand. `--target` is still accepted, prints a warning and is ignored. On a stop it writes the P2 ledger beside the rounds.
 
-Settings from CHANGE.md: when the repo's root `CHANGE.md` sets `change_config.design.roast`, its keys fill in for absent flags: `target` and `rounds` for `decide` (`--target`, `--cap`), `max_usd` for the ceiling (`--max-usd`), `model` for the critic (an alias or full ID; `--model` and `CF_ROAST_MODEL` both win over it), `kind` and `audience` as review defaults. A flag given always wins; a key left unset keeps this script's default. `--repo <dir>` names the repo (default the working directory). `roast.rb settings [--repo <dir>]` prints the resolved `auto`, `target`, `rounds`, `max_usd`, and `model`; a loading skill (cf:design, cf:prototype, cf:walkthrough) skips the roast when `auto` is false, the same as `--no-roast`. A malformed block is a named failure (exit 1).
+Settings from CHANGE.md: when the repo's root `CHANGE.md` sets `change_config.design.roast`, its keys fill in for absent flags: `rounds` for `decide` (`--cap`; `target` is deprecated and ignored), `max_usd` for the ceiling (`--max-usd`), `model` for the critic (an alias or full ID; `--model` and `CF_ROAST_MODEL` both win over it), `kind` and `audience` as review defaults. A flag given always wins; a key left unset keeps this script's default. `--repo <dir>` names the repo (default the working directory). `roast.rb settings [--repo <dir>]` prints the resolved `auto`, `rounds`, `max_usd`, and `model`; a loading skill (cf:design, cf:prototype, cf:walkthrough) skips the roast when `auto` is false, the same as `--no-roast`. A malformed block is a named failure (exit 1).
 
 Exit codes: 0 ok, 1 a named failure (ceiling, missing key, HTTP error, invalid reply, missing file, missing audience or purpose, sensitive term), 2 usage, 3 kind ambiguous, 4 enroll a key.
 
@@ -52,7 +52,7 @@ Privacy: before any call, the brief, `--text` files, the transcript, and prior r
 
 ## Fidelity roasts
 
-`--kind fidelity` with `--pair proto.png=ref.png` (repeatable; a pair implies the kind) compares a prototype still with a still of the production app it extends, for a monorepo design target (spec 0.18.0). Each pair sends the prototype then the reference, and the brief lists the pairing. The critic judges design-system fidelity only: type, spacing and layout, components, color, and the app shell. It ignores data content, copy, and masked regions. Audience and purpose default to the app's own team and "each prototype still reads as a screen of the production app"; flags still win. CLI-only: CHANGE.md `roast.kind` does not accept it. The sensitive-terms scan and the printed estimate run before the call as usual; reference stills come from `prototype_reference.rb` into the ignored `.cache/reference/<target>/` and are never published. In cf:prototype the loop logs to `roast/fidelity/`, stops at score 8 (advisory) or round cap 5 under the same stop rule below, and its stop is the stills sign-off.
+`--kind fidelity` with `--pair proto.png=ref.png` (repeatable; a pair implies the kind) compares a prototype still with a still of the production app it extends, for a monorepo design target (spec 0.18.0). Each pair sends the prototype then the reference, and the brief lists the pairing. The critic judges design-system fidelity only: type, spacing and layout, components, color, and the app shell. It ignores data content, copy, and masked regions. Audience and purpose default to the app's own team and "each prototype still reads as a screen of the production app"; flags still win. CLI-only: CHANGE.md `roast.kind` does not accept it. The sensitive-terms scan and the printed estimate run before the call as usual; reference stills come from `prototype_reference.rb` into the ignored `.cache/reference/<target>/` and are never published. In cf:prototype the loop logs to `roast/fidelity/`, stops at no open P0 or P1, a no-progress stop, or the round cap under the same stop rule below, and its stop is the stills sign-off.
 
 `/cf:roast --brief brief.md --pair .cache/stills/analytics/000001.png=.cache/reference/portal/admin-analytics.png --out-dir roast/fidelity`
 
@@ -144,17 +144,16 @@ Each issue in `round-N.json` carries a stable `id` (`R<round>-<priority>-<n>`, f
 
 ## Stop rule
 
-`roast.rb decide`, the fidelity loop, and `PRINCIPLES.md` share one table. First matching row on the latest round wins, with target T (default 8) and cap C (default 5):
+`roast.rb decide`, the fidelity loop, and `PRINCIPLES.md` share one findings-only rule. The score never enters a condition (it is printed as `Score (advisory)`). Open means a P0 or P1 the response file did not rebut. First matching row on the latest round wins, with cap C (default 8):
 
 | Row | Condition | Result | Reason text |
 | --- | --- | --- | --- |
-| 1 | P0 open, round below cap | continue | `N P0 issue(s) open, score S` |
-| 2 | P0 open, round at cap | stop, blocking | `round cap C reached with N P0 open (blocking)` |
-| 3 | no P0, score at or above T | stop | `score S at or above target T`, with followups for open P1s |
-| 4 | otherwise, below cap | continue | `score S below target T` |
-| 5 | otherwise, at cap | stop | `round cap C reached, score S`, with followups for open P1s |
+| 1 | no open P0 or P1 | stop, pass | `no open P0/P1` (P2s warn and go to the ledger) |
+| 2 | open P0 or P1, below the cap, progress | continue | `open P0 N, P1 M` |
+| 3 | open P0, at the cap or no progress | stop, blocking | `<round cap C reached\|no progress: ...>; open P0 blocks` |
+| 4 | open P1 only, at the cap or no progress | stop, blocking until the local pass settles it | `<...>; open P1 needs the local follow-up pass`, with followups |
 
-The user may override target and cap. Row 2 is not success: report the P0 as blocking. A P1 alone never causes `continue`, and past the cap no further paid round runs.
+No progress means the open P0 plus P1 count did not drop across two consecutive rounds (earliest at round 3). The user may override the cap. A P0 is never success: report it as blocking. An open P1 earns another paid round until the cap or no progress; past that, no further paid round runs and the P1s go through the local pass below. A P1 the pass resolves or escalates no longer blocks.
 
 ## Open P1s at the stop
 
@@ -192,4 +191,4 @@ Answer failures are named. An answer cut off at the output cap prints `truncated
 
 - Every paid round was preceded by a shown estimate and stayed under the ceiling.
 - `roast/` holds round-N.json, round-N.md, and round-N.response.json for each round run.
-- The report to the user gives the score per round, the stop reason, what was fixed, what was rebutted and why, and any open P0, and every P1 follow-up with its outcome.
+- The report to the user gives the open P0 and P1 count per round, the advisory score, the stop reason, what was fixed, what was rebutted and why, any open P0, every P1 follow-up with its outcome, and the P2 count with the ledger path.

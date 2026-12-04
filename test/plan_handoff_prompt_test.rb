@@ -34,7 +34,7 @@ class PlanHandoffPromptTest < Minitest::Test
   end
 
   VISUALS_NOTE = "Visuals in diagrams/ are illustrative; plan.md wins on any conflict. " \
-                 "Roast score and any open P0/P1 are in plan.md's ## Roast section."
+                 "Open roast findings (P0/P1; the score is advisory) are in plan.md's ## Roast section."
 
   def fenced_block
     PROMPT[/```markdown\n(.*?)```/m, 1]

@@ -252,14 +252,39 @@ class RoastAudioBatchTest < Minitest::Test
     assert_includes File.read(File.join(@out, "summary.md")), "| ready |"
   end
 
-  def test_score_or_a_p1_short_of_the_bar_is_blocked_not_ready
+  P1 = [ { "priority" => "P1", "cue" => 2, "area" => "artifact", "problem" => "p", "fix" => "f", "revoice" => true } ].freeze
+
+  def test_a_low_score_with_no_open_p0_p1_is_ready_because_the_score_never_gates
     a = bound_clip("a", "intro")
-    judged(a, http: Judge.new(score: 8))
-    assert_match(/blocked: src-\h{8} \(score 8 under 9/, decide("--target", "9"))
-    FileUtils.rm_rf(@out)
-    judged(a, http: Judge.new(score: 9, issues: [ { "priority" => "P1", "cue" => 2, "area" => "artifact", "problem" => "p", "fix" => "f", "revoice" => true } ]))
+    judged(a, http: Judge.new(score: 3))
+    assert_match(/\Aready: src-/, decide)
+    assert_equal "ready", JSON.parse(File.read(File.join(@out, "summary.json")))["clips"].first["state"]
+  end
+
+  def test_an_open_p1_is_blocked_not_ready_even_with_a_high_score
+    a = bound_clip("a", "intro")
+    judged(a, http: Judge.new(score: 10, issues: P1))
     assert_match(/1 P0\/P1/, decide)
+    refute_match(/score \d+ under/, decide)
     assert_match(/roast decision: stop: no clip is retryable/, decide)
+  end
+
+  def test_the_target_flag_is_ignored_with_a_warning
+    a = bound_clip("a", "intro")
+    judged(a, http: Judge.new(score: 3))
+    out = nil
+    _, err = capture_io { out = decide("--target", "9") }
+    assert_match(/\Aready: src-/, out)
+    assert_includes err, "--target is ignored"
+  end
+
+  def test_p2s_go_to_the_batch_ledger_at_the_stop_and_a_rerun_keeps_one_line
+    a = bound_clip("a", "intro")
+    judged(a, http: Judge.new(score: 9, issues: [ { "priority" => "P2", "cue" => 1, "area" => "pacing", "problem" => "slow", "fix" => "f", "revoice" => false } ]))
+    2.times { decide }
+    lines = File.readlines(File.join(@out, "p2-ledger.jsonl")).map { |l| JSON.parse(l) }
+    assert_equal 1, lines.size
+    assert_equal [ "audio", "P2", "slow" ], lines.first.values_at("source", "severity", "problem")
   end
 
   def test_mixed_attempts_continue_and_the_exhausted_clip_is_skipped
@@ -284,7 +309,7 @@ class RoastAudioBatchTest < Minitest::Test
 
   def test_all_exhausted_or_blocked_stops
     a = bound_clip("a", "intro")
-    judged(a, http: Judge.new(score: 3))
+    judged(a, http: Judge.new(score: 3, issues: P1))
     assert_match(/stop: no clip is retryable/, decide)
     assert_match(/exhausted: src-/, decide("--max-attempts", "1"))
   end

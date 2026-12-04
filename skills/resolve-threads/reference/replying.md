@@ -36,7 +36,7 @@ the next run, so they are exact, not stylistic:
   it; any other comment after it, ours included, leaves the thread
   deferred.
 - A tiebreak reply is `Tiebreak: <chosen option>. <one-line reason>.
-  (critic score n/10, see roast log)`. When the pick was a fix, the reply
+  (critic score n/10, advisory, see roast log)`. When the pick was a fix, the reply
   starts with `Fixed in <sha>.` first and stays under RT-6. A tiebreak
   that was not confident stays a needs_human reply and names the critic's
   leaning, if any.

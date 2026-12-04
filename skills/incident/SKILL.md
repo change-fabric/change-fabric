@@ -103,8 +103,8 @@ work tree or under the repo checkout or any path in `CF_KNOWN_REPO_ROOTS`
    from `roast.rb settings`), then `finalize`. Scan and roast always come
    after drafting. States run draft, scanned, roasted, ready, each bound to
    the file's SHA-256, so a later edit drops that draft back to draft. With
-   no OCR the PDF needs `finalize --attest-no-ocr "<Patrick's reason>"`; a
-   score under the bar needs `--accept-below-bar "<reason>"`. Drafts go to
+   no OCR the PDF needs `finalize --attest-no-ocr "<Patrick's reason>"`; an
+   open roast P0 or P1 needs `--accept-open-findings "<reason>"` (`--accept-below-bar` is a deprecated alias; the score is advisory). Drafts go to
    `CF_INCIDENT_CLIENT_DIR` (a template with `<client>` and `<date>`; each
    incident gets its own `<id>` subdirectory), else
    `report/out/` in the incident directory. Hand Patrick the paths. After he

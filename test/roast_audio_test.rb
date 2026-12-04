@@ -43,6 +43,12 @@ class RoastAudioTest < Minitest::Test
 
   def request(**over) = RoastAudio.build_request(audio: File.join(FIXTURES, "continuous.mp3"), brief: "b", cues: @cues, words: @words, history: [], **over)
 
+  def test_round_markdown_labels_the_score_advisory
+    md = RoastAudio.render_markdown({ "score" => 7, "summary" => "s", "issues" => [] }, 2)
+    assert_includes md, "Score (advisory): 7/10"
+    refute_match(/^Score: /, md)
+  end
+
   def test_the_request_is_chat_completions_with_one_base64_mp3_part
     r = request
     assert_equal "https://api.openai.com/v1/chat/completions", r[:url]

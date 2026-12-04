@@ -31,17 +31,17 @@ class IncidentReportTest < Minitest::Test
   # the configured score and P0 count; builds write placeholder files.
   class FakeShell
     attr_reader :calls
-    attr_accessor :score, :p0, :no_typst
+    attr_accessor :score, :p0, :p1, :no_typst
 
     def initialize
       @calls = []
       @score = 9
       @p0 = 0
+      @p1 = 0
     end
 
     def run(argv, env: {}, chdir: nil)
       @calls << argv
-      return settings if argv.include?("settings")
       return roast(argv) if argv.any? { |a| a.end_with?("roast.rb") }
       return [ "typst 0.13\n", !@no_typst ] if argv == %w[typst --version]
       return (argv.include?("--format") ? png(argv) : pdf(argv)) if argv.first(2) == %w[typst compile]
@@ -49,11 +49,9 @@ class IncidentReportTest < Minitest::Test
       [ "unexpected #{argv.inspect}", false ]
     end
 
-    def roast_calls = @calls.select { |c| c.any? { |a| a.end_with?("roast.rb") } && !c.include?("settings") }
+    def roast_calls = @calls.select { |c| c.any? { |a| a.end_with?("roast.rb") } }
 
     private
-
-    def settings = [ "roast settings: auto true, target 8, rounds 5, max_usd 0.50, model x\n", true ]
 
     def roast(argv)
       return [ "roast refused: no audience", false ] unless argv.include?("--audience")
@@ -61,7 +59,8 @@ class IncidentReportTest < Minitest::Test
 
       dir = argv[argv.index("--out-dir") + 1]
       FileUtils.mkdir_p(dir)
-      issues = Array.new(@p0) { { "priority" => "P0", "where" => "x", "problem" => "p", "fix" => "f" } }
+      issues = Array.new(@p0) { { "priority" => "P0", "where" => "x", "problem" => "p", "fix" => "f" } } +
+               Array.new(@p1) { { "priority" => "P1", "where" => "x", "problem" => "p", "fix" => "f" } }
       File.write(File.join(dir, "round-1.json"), JSON.generate("score" => @score, "issues" => issues))
       [ "roast ok\n", true ]
     end
@@ -430,10 +429,13 @@ class IncidentReportTest < Minitest::Test
     assert_equal 9, report_json.dig("drafts", "summary", "roast", "score")
   end
 
-  def test_the_roast_bar_comes_from_roast_settings_not_a_literal
+  def test_the_roast_receipt_carries_open_counts_and_no_score_bar
     rep = report
     ready!(rep)
-    assert_equal 8.0, rep.manifest.dig("roast", "summary", "target")
+    receipt = rep.manifest.dig("roast", "summary")
+    assert_equal [ 0, 0, 9 ], receipt.values_at("p0_open", "p1_open", "score")
+    refute receipt.key?("target")
+    assert(@shell.calls.none? { |c| c.include?("settings") })
     refute_match(/\b(?:target|bar)\s*[:=]\s*\d/, File.read(File.join(__dir__, "../scripts/incident_report.rb")))
   end
 
@@ -540,19 +542,42 @@ class IncidentReportTest < Minitest::Test
     assert_equal false, report_json["ready"]
   end
 
-  def test_a_roast_below_the_bar_or_with_a_p0_blocks_ready_until_accepted
-    @shell.score = 6
+  def roast_with_an_open_p1
+    @shell.p1 = 1
     rep = report
     capture!
     rep.draft(at: T1, sections: sections, title: "t")
     rep.ocr_screens(at: T1)
     rep.scan(at: T1)
     rep.roast(at: T1, repo_dir: @tmp)
+    rep
+  end
+
+  def test_an_open_p1_blocks_ready_even_with_a_high_score_until_accepted
+    rep = roast_with_an_open_p1
     _r, problems = rep.finalize(at: T2)
-    assert(problems.any? { |p| p.include?("below 8.0") })
-    _r, problems = rep.finalize(at: T2, accept_below_bar: "Patrick reviewed it")
+    assert(problems.any? { |p| p.include?("open P0 or P1") && p.include?("score 9 is advisory") })
+    report_json, problems = rep.finalize(at: T2, accept_open_findings: "Patrick reviewed it")
     assert_empty problems
+    assert_equal "Patrick reviewed it", report_json.dig("accepted_open_findings", "reason")
     assert_equal "ready", rep.states["summary"]
+  end
+
+  def test_a_low_score_with_no_open_p0_p1_is_ready
+    @shell.score = 2
+    rep = report
+    ready!(rep)
+    assert_equal "ready", rep.states["summary"]
+  end
+
+  def test_the_cli_accepts_the_old_accept_below_bar_alias_and_the_new_flag
+    %w[--accept-open-findings --accept-below-bar].each do |flag|
+      roast_with_an_open_p1
+      out = StringIO.new
+      cli = IncidentReport::Cli.new([ "finalize", "--repo", "shop-web", "--id", @id, "--at", T2, flag, "reviewed" ],
+                                    out: out, err: StringIO.new, shell: @shell, env: @env)
+      assert_equal 0, cli.run, "#{flag}: #{out.string}"
+    end
   end
 
   def test_an_open_p0_blocks_ready_even_with_a_high_score
@@ -664,18 +689,18 @@ class IncidentReportTest < Minitest::Test
 
   def test_a_redraft_clears_the_human_exceptions_it_does_not_cover
     @ocr_ok = false
-    @shell.score = 6
+    @shell.p1 = 1
     rep = report
     capture!
     rep.draft(at: T1, sections: sections, title: "t")
     rep.ocr_screens(at: T1)
     rep.scan(at: T1)
     rep.roast(at: T1, repo_dir: @tmp)
-    _r, problems = rep.finalize(at: T2, attest_no_ocr: "no docker", accept_below_bar: "reviewed")
+    _r, problems = rep.finalize(at: T2, attest_no_ocr: "no docker", accept_open_findings: "reviewed")
     assert_empty problems
     rep.draft(at: T2, sections: sections("fix" => "A different fix."), title: "t")
     refute rep.manifest.key?("ocr_attestation")
-    refute rep.manifest.key?("accepted_below_bar")
+    refute rep.manifest.key?("accepted_open_findings")
     assert_equal({ "summary" => "draft", "pdf" => "draft" }, rep.states)
   end
 
