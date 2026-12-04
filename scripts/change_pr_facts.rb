@@ -98,59 +98,114 @@ module ChangePrFacts
   # exactly `head_sha`, and the locally computed merge base must be an ancestor
   # of the base tip. Any failure, including the budget, raises Unreadable.
   # `git` is the runner, `(dir, *args, auth:, timeout:) -> [stdout, ok]`.
-  def local_change(url:, head_sha:, base_branch:, gh: method(:gh), remote_url: nil, git: method(:run_git), budget: Budget.new, state_dir: nil)
-    raise Unreadable, "#{head_sha.inspect} is not a full commit sha" unless FULL_SHA.match?(head_sha.to_s)
-
-    with_fetched_base(url, base_branch, head_sha, gh, remote_url, git, budget, state_dir) do |dir, tip|
-      compare(git, dir, head_sha, tip, budget.method(:left))
-    end
+  def local_change(head_sha:, **opts)
+    Session.open(head_sha: head_sha, **opts, &:change)
   end
 
   # The text of CHANGE.md at the tip of the PR's base branch, or nil when the
   # branch has none (ungoverned). Read from the same scratch repository, fetch
   # and API cross-check as the change, never through the agent's git setup.
-  def base_change_md(url:, base_branch:, gh: method(:gh), remote_url: nil, git: method(:run_git), budget: Budget.new, state_dir: nil)
-    with_fetched_base(url, base_branch, nil, gh, remote_url, git, budget, state_dir) do |dir, tip|
-      listed = checked(git, dir, 'ls-tree', '--name-only', tip, '--', 'CHANGE.md', timeout: budget.left)
-      listed.empty? ? nil : checked(git, dir, 'show', "#{tip}:CHANGE.md", strip: false, timeout: budget.left)
+  def base_change_md(**opts)
+    Session.open(head_sha: nil, **opts, &:change_md)
+  end
+
+  # One scratch repository and one fetch for everything the guard reads about a
+  # PR: the base branch's CHANGE.md and the changed files share them, and both
+  # draw on the one budget. The fetch is blobless (`--filter=blob:none`): the
+  # merge base and the name-only diff need commits and trees only, and the rare
+  # blob (CHANGE.md, a rename's content) is fetched on demand through the
+  # promisor remote git records for the URL, so later git calls carry the same
+  # https-only and auth settings. A server without filter support ignores the
+  # filter and sends everything: slower, never wrong.
+  class Session
+    def self.open(**args)
+      session = new(**args)
+      yield session
+    ensure
+      session&.close
+    end
+
+    def initialize(url:, base_branch:, head_sha: nil, gh: ChangePrFacts.method(:gh), remote_url: nil, git: ChangePrFacts.method(:run_git), budget: Budget.new, state_dir: nil)
+      raise Unreadable, "#{head_sha.inspect} is not a full commit sha" if head_sha && !FULL_SHA.match?(head_sha.to_s)
+
+      @url = url
+      @base = base_branch.to_s
+      @head_sha = head_sha
+      @gh = gh
+      @remote_url = remote_url
+      @git = git
+      @budget = budget
+      @state_dir = state_dir
+    end
+
+    def change
+      raise Unreadable, 'no head was fetched' unless @head_sha
+
+      prepare
+      ChangePrFacts.compare(@git, @dir, @head_sha, @tip, @budget.method(:left), @net)
+    end
+
+    def change_md
+      prepare
+      listed = ChangePrFacts.checked(@git, @dir, 'ls-tree', '--name-only', @tip, '--', 'CHANGE.md', timeout: @budget.left)
+      return nil if listed.empty?
+
+      ChangePrFacts.checked(@git, @dir, *@net[:only_https], 'show', "#{@tip}:CHANGE.md", strip: false, timeout: @budget.left, auth: @net[:auth])
+    end
+
+    def close
+      FileUtils.rm_rf(@dir) if @dir
+    end
+
+    private
+
+    # Once: a failure is remembered, so a second read never fetches again.
+    def prepare
+      raise @failure if @failure
+      return if @tip
+
+      fetch_base
+    rescue Unreadable => e
+      @failure = e
+      raise
+    rescue SystemCallError => e
+      @failure = Unreadable.new("the scratch repository could not be prepared (#{e.message})")
+      raise @failure
+    end
+
+    def fetch_base
+      fetch_url, host, owner, name = ChangePrFacts.canonical_remote(@url, @remote_url)
+      @dir = ChangePrFacts.create_scratch_repo(@state_dir, @git, @budget)
+      ok = !@base.empty? && !@base.start_with?('-') && @git.call(@dir, 'check-ref-format', "refs/heads/#{@base}", timeout: @budget.left).last
+      raise Unreadable, "#{@base.inspect} is not a usable base branch name" unless ok
+
+      @net = { only_https: @remote_url ? [] : %w[-c protocol.allow=never -c protocol.https.allow=always],
+               auth: @remote_url ? nil : ChangePrFacts.fetch_auth(host, @gh, @budget) }
+      ChangePrFacts.checked(@git, @dir, *@net[:only_https], 'fetch', '--quiet', '--no-tags', '--filter=blob:none', '--', fetch_url, "+refs/heads/#{@base}:refs/cf/base", *@head_sha,
+                            auth: @net[:auth], timeout: @budget.left, what: "fetch of #{@base} from #{host}/#{owner}/#{name}")
+      tip = ChangePrFacts.checked(@git, @dir, 'rev-parse', '--verify', 'refs/cf/base^{commit}', timeout: @budget.left)
+      api_tip = ChangePrFacts.api_base_tip(@gh, host, owner, name, @base, @budget)
+      raise Unreadable, "the fetched #{@base} tip #{tip} is not the API's #{api_tip}" unless api_tip == tip
+
+      @tip = tip
     end
   end
 
-  # Yields [scratch dir, fetched base tip] once the base branch (and the head,
-  # when given) are fetched into a scratch repository and the base tip matches
-  # the API's ref for the branch.
-  def with_fetched_base(url, base_branch, head_sha, gh, remote_url, git, budget, state_dir)
-    fetch_url, host, owner, name = canonical_remote(url, remote_url)
-    with_scratch_repo(state_dir, git, budget) do |dir|
-      base = base_branch.to_s
-      ok = !base.empty? && !base.start_with?('-') && git.call(dir, 'check-ref-format', "refs/heads/#{base}", timeout: budget.left).last
-      raise Unreadable, "#{base.inspect} is not a usable base branch name" unless ok
-
-      auth = remote_url ? nil : fetch_auth(host, gh, budget)
-      only_https = remote_url ? [] : %w[-c protocol.allow=never -c protocol.https.allow=always]
-      checked(git, dir, *only_https, 'fetch', '--quiet', '--no-tags', '--', fetch_url, "+refs/heads/#{base}:refs/cf/base", *head_sha,
-              auth: auth, timeout: budget.left, what: "fetch of #{base} from #{host}/#{owner}/#{name}")
-      tip = checked(git, dir, 'rev-parse', '--verify', 'refs/cf/base^{commit}', timeout: budget.left)
-      api_tip = api_base_tip(gh, host, owner, name, base, budget)
-      raise Unreadable, "the fetched #{base} tip #{tip} is not the API's #{api_tip}" unless api_tip == tip
-
-      yield dir, tip
-    end
-  end
-
-  def compare(git, dir, head_sha, tip, left)
+  # `net` carries the https-only options and the auth of the fetch: a diff or a
+  # show may fetch a missing blob on demand and must do it the same way.
+  def compare(git, dir, head_sha, tip, left, net)
     fetched = checked(git, dir, 'rev-parse', '--verify', "#{head_sha}^{commit}", timeout: left.call)
     raise Unreadable, "#{head_sha} is not the commit fetched" unless fetched == head_sha
 
     merge_base = checked(git, dir, 'merge-base', tip, head_sha, timeout: left.call)
     raise Unreadable, "the merge base #{merge_base} is not an ancestor of the base tip" unless git.call(dir, 'merge-base', '--is-ancestor', merge_base, tip, timeout: left.call).last
 
-    diff = %w[diff --name-only --no-ext-diff --ignore-submodules=none -z]
-    names = checked(git, dir, *diff, '--no-renames', merge_base, head_sha, '--', strip: false, timeout: left.call)
+    diff = [ *net[:only_https], *%w[diff --name-only --no-ext-diff --ignore-submodules=none -z] ]
+    names = checked(git, dir, *diff, '--no-renames', merge_base, head_sha, '--', strip: false, timeout: left.call, auth: net[:auth])
     files = names.split("\0").reject(&:empty?).uniq.sort
     raise Unreadable, "#{head_sha} changes #{files.size} files; at most #{MAX_FILES} can be signed" if files.size > MAX_FILES
 
-    entries = checked(git, dir, *diff, merge_base, head_sha, '--', strip: false, timeout: left.call).split("\0").reject(&:empty?).size
+    entries = checked(git, dir, *diff, merge_base, head_sha, '--', strip: false, timeout: left.call, auth: net[:auth]).split("\0").reject(&:empty?).size
     Change.new(files, entries)
   end
 
@@ -164,19 +219,18 @@ module ChangePrFacts
   end
 
   # A fresh 0700 directory under the cf state directory, owned by this user and
-  # checked before use, holding an empty bare repository; removed afterwards.
-  def with_scratch_repo(state_dir, git, budget)
+  # checked before use, holding an empty bare repository. The caller removes it.
+  def create_scratch_repo(state_dir, git, budget)
     root = state_dir || File.join(CfState.root, 'merge-guard')
     FileUtils.mkdir_p(root, mode: 0o700)
     verify_private_dir(root, 0o022)
     dir = Dir.mktmpdir('scratch-', root)
     verify_private_dir(dir, 0o077)
     checked(git, dir, 'init', '--quiet', '--bare', '--template=', timeout: budget.left)
-    yield dir
-  rescue SystemCallError => e
-    raise Unreadable, "the scratch repository could not be prepared (#{e.message})"
-  ensure
+    dir
+  rescue StandardError
     FileUtils.rm_rf(dir) if dir
+    raise
   end
 
   # A real directory (not a symlink) owned by this user whose mode has none of

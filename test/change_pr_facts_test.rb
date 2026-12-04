@@ -123,6 +123,68 @@ class ChangePrFactsLocalChangeTest < Minitest::Test
     assert_match(/not an ancestor/, error.message)
   end
 
+  # A server that honours the filter sends no blobs; CHANGE.md and a rename's
+  # content are then fetched on demand, so the reads must still work.
+  def serve_filtered_with_change_md
+    git!(@fx[:origin], "config", "uploadpack.allowFilter", "true")
+    git!(@fx[:origin], "config", "uploadpack.allowAnySHA1InWant", "true")
+    write_files!(@fx[:origin], "CHANGE.md" => "---\nchange_policy: {}\n---\n")
+    git!(@fx[:origin], "add", "-A")
+    git!(@fx[:origin], "commit", "-q", "-m", "policy")
+  end
+
+  def open_session(git: ChangePrFacts.method(:run_git), remote_url: @fx[:origin], **opts, &block)
+    ChangePrFacts::Session.open(url: PrGitFixture::PR_URL, base_branch: "main", head_sha: @fx[:head_sha], remote_url: remote_url,
+                                gh: fake_api(@fx), git: git, state_dir: @state, **opts, &block)
+  end
+
+  def test_the_fetch_is_blobless
+    seen = []
+    spy = lambda do |dir, *args, **kw|
+      seen << args
+      ChangePrFacts.run_git(dir, *args, **kw)
+    end
+    change(git: spy)
+    fetch = seen.find { |args| args.include?("fetch") }
+    assert_includes fetch, "--filter=blob:none"
+  end
+
+  def test_the_policy_and_the_change_share_one_fetch_and_one_scratch_repository
+    serve_filtered_with_change_md
+    seen = []
+    spy = lambda do |dir, *args, **kw|
+      seen << [ dir, args ]
+      ChangePrFacts.run_git(dir, *args, **kw)
+    end
+    # A file:// URL, not a path: git names the promisor remote after the URL and refuses a name that starts with a slash.
+    open_session(git: spy, remote_url: "file://#{@fx[:origin]}") do |session|
+      assert_match(/change_policy/, session.change_md)
+      assert_equal [ "docs/a.md" ], session.change.files
+    end
+    assert_equal 1, seen.count { |_, args| args.include?("fetch") }
+    assert_equal 1, seen.map(&:first).uniq.size
+    assert_empty Dir.children(@state)
+  end
+
+  def test_a_failed_fetch_is_not_retried_by_the_second_read
+    fetches = 0
+    failing = lambda do |dir, *args, **kw|
+      fetches += 1 if args.include?("fetch")
+      args.include?("fetch") ? [ "", false ] : ChangePrFacts.run_git(dir, *args, **kw)
+    end
+    open_session(git: failing) do |session|
+      assert_raises(ChangePrFacts::Unreadable) { session.change_md }
+      assert_raises(ChangePrFacts::Unreadable) { session.change }
+    end
+    assert_equal 1, fetches
+  end
+
+  def test_a_spent_budget_still_denies_through_the_shared_session
+    open_session(budget: ChangePrFacts::Budget.new(0)) do |session|
+      assert_raises(ChangePrFacts::TimedOut) { session.change }
+    end
+  end
+
   def test_the_deadline_denies_instead_of_running_on
     assert_raises(ChangePrFacts::Unreadable) { change(budget: ChangePrFacts::Budget.new(0)) }
     error = assert_raises(ChangePrFacts::Unreadable) { ChangePrFacts.capture({}, [ "/bin/sleep", "5" ], 0.2) }
