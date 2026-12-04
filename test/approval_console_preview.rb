@@ -25,7 +25,8 @@ require_relative "../scripts/approval_console/canonical"
 
 class ApprovalConsolePreview
   Canonical = ApprovalConsole::Canonical
-  TYPES = Canonical::TYPES
+  # A bundle has no page until the console bundle phase; it is shared code only now.
+  TYPES = Canonical::TYPES - %w[bundle]
   FIXTURES = File.expand_path("fixtures/approval_console", __dir__)
   STATES = %w[pending expired approved].freeze
   LIFETIME = 15 * 60

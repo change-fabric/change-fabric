@@ -378,6 +378,145 @@ class ApprovalConsoleVerifierTest < Minitest::Test
     assert_rejected verifier.verify(signed, expected: expected), /UTF-8|JSON/
   end
 
+  # ----- bundles ----------------------------------------------------------
+
+  CHILD_IDS = %w[aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa bbbbbbbb-2222-4222-8222-bbbbbbbbbbbb].freeze
+
+  def child_attrs(id, type: "carve-out", **over)
+    base = body_attrs(type: type, request_id: id).reject { |key, _| key == :items }
+    payload = type == "release" ? { tag: "skills/v1.0.0", commit: SHA } : { summary: "merge", pr_url: "https://github.com/a/b/pull/1", pr_title: "T", base: "main", files: [ "a.rb" ] }
+    base.merge(payload).merge(over)
+  end
+
+  def child_expected(type: "carve-out") = expected(type: type).reject { |key, _| key == :items }.merge(child_attrs(CHILD_IDS[0], type: type).slice(:summary, :pr_url, :pr_title, :base, :files, :tag, :commit))
+
+  def bundle_for(bodies, types: nil, **over)
+    kids = bodies.each_with_index.map do |body, i|
+      parsed = Canonical.parse(body)
+      { body_sha256: Canonical.body_sha256(body), request_id: parsed["request_id"], type: (types ? types[i] : parsed["type"]) }
+    end
+    Canonical.build(body_attrs(type: "bundle", request_id: "cccccccc-3333-4333-8333-cccccccccccc", summary: "two", children: kids).reject { |key, _| key == :items }.merge(over))
+  end
+
+  # A bundled proof for child `index`: the passkey signs the selection (or
+  # `challenge_source`) and the receipt binds the bundle and selection hashes.
+  def bundled(index: 0, selected: nil, challenge_source: nil, receipt: {}, bundle_over: {})
+    @children = CHILD_IDS.map { |id| Canonical.build(child_attrs(id)) }
+    @bundle = bundle_for(@children, **bundle_over)
+    hashes = @children.map { |body| Canonical.body_sha256(body) }
+    @selection = Canonical.selection(@bundle, selected || hashes)
+    signed = { "kind" => "webauthn+totp", "body" => @children[index], "totp_step" => STEP }
+             .merge(@passkey.assert(challenge_source || @selection, rp_id: RP_ID))
+    signed["bundle"] = { "body" => @bundle, "selection" => @selection }
+    bound = { "request_id" => CHILD_IDS[index], "bundle_sha256" => Canonical.body_sha256(@bundle), "selection_sha256" => Canonical.body_sha256(@selection) }
+    signed["receipt"] = receipt_for(signed, **bound.merge(receipt))
+    signed
+  end
+
+  def test_a_bundled_proof_verifies_for_a_selected_child
+    result = verifier.verify(bundled, expected: child_expected, require_receipt: true)
+    assert_predicate result, :ok?, result.reason
+    assert_equal :receipt, result.level
+  end
+
+  def test_a_bundled_proof_verifies_for_each_selected_child
+    signed = bundled(index: 1)
+    wanted = child_expected.merge(summary: "merge")
+    assert_predicate verifier.verify(signed, expected: wanted, require_receipt: true), :ok?
+  end
+
+  def test_rejects_a_child_whose_hash_is_not_selected
+    bundled
+    signed = bundled(selected: [ Canonical.body_sha256(@children[1]) ])
+    assert_rejected verifier.verify(signed, expected: child_expected), /not in the signed selection/
+  end
+
+  def test_rejects_a_selected_hash_that_is_not_in_the_bundle
+    bundled
+    signed = bundled(selected: @children.map { |body| Canonical.body_sha256(body) } + [ "f" * 64 ])
+    assert_rejected verifier.verify(signed, expected: child_expected), /not in the bundle/
+  end
+
+  def test_rejects_a_challenge_that_commits_to_the_child_body
+    signed = bundled(challenge_source: Canonical.build(child_attrs(CHILD_IDS[0])))
+    assert_rejected verifier.verify(signed, expected: child_expected), /challenge does not commit/
+  end
+
+  def test_rejects_a_challenge_that_commits_to_a_different_selection
+    bundled
+    other = Canonical.selection(@bundle, [ Canonical.body_sha256(@children[0]) ])
+    signed = bundled(challenge_source: other)
+    assert_rejected verifier.verify(signed, expected: child_expected), /challenge does not commit/
+  end
+
+  def test_rejects_a_bundle_from_another_machine
+    kids = [ Canonical.build(child_attrs(CHILD_IDS[0])) ]
+    other = bundle_for(kids, machine_id: "00000000-0000-4000-8000-000000000009")
+    selection = Canonical.selection(other, [ Canonical.body_sha256(kids[0]) ])
+    signed = { "kind" => "webauthn+totp", "body" => kids[0], "totp_step" => STEP }.merge(@passkey.assert(selection, rp_id: RP_ID))
+    signed["bundle"] = { "body" => other, "selection" => selection }
+    signed["receipt"] = receipt_for(signed, "request_id" => CHILD_IDS[0], "bundle_sha256" => Canonical.body_sha256(other), "selection_sha256" => Canonical.body_sha256(selection))
+    assert_rejected verifier.verify(signed, expected: child_expected), /bundle machine/
+  end
+
+  def test_rejects_a_receipt_without_or_with_wrong_bundle_hashes
+    signed = bundled
+    plain = JSON.parse(receipt_for(signed, "request_id" => CHILD_IDS[0])["payload"]).except("bundle_sha256", "selection_sha256")
+    signed["receipt"] = @receipts.receipt(plain)
+    assert_rejected verifier.verify(signed, expected: child_expected), /receipt bundle_sha256/
+    %w[bundle_sha256 selection_sha256].each do |field|
+      signed = bundled(receipt: { field => "e" * 64 })
+      assert_rejected verifier.verify(signed, expected: child_expected), /receipt #{field}/
+    end
+  end
+
+  def test_rejects_a_child_type_that_is_not_bundlable
+    body = Canonical.build(body_attrs(type: "override", reason: "r").reject { |key, _| key == :items })
+    kid = { body_sha256: Canonical.body_sha256(body), request_id: REQUEST, type: "carve-out" }
+    bundle = Canonical.build(body_attrs(type: "bundle", request_id: "cccccccc-3333-4333-8333-cccccccccccc", summary: "x", children: [ kid ]).reject { |key, _| key == :items })
+    selection = Canonical.selection(bundle, [ kid[:body_sha256] ])
+    signed = { "kind" => "webauthn+totp", "body" => body, "totp_step" => STEP }.merge(@passkey.assert(selection, rp_id: RP_ID))
+    signed["bundle"] = { "body" => bundle, "selection" => selection }
+    assert_rejected verifier.verify(signed, expected: expected(type: "override", reason: "r").reject { |key, _| key == :items }), /not bundlable/
+  end
+
+  def test_rejects_a_bundle_entry_that_disagrees_with_the_child
+    signed = bundled(bundle_over: { types: %w[release carve-out] })
+    assert_rejected verifier.verify(signed, expected: child_expected), /bundle entry does not match/
+  end
+
+  def test_rejects_a_child_changed_by_one_byte_after_signing
+    signed = bundled
+    signed["body"] = signed["body"].sub("a.rb", "b.rb")
+    assert_rejected verifier.verify(signed, expected: child_expected), /in the signed selection|does not match|receipt/
+  end
+
+  def test_rejects_a_hash_added_to_or_removed_from_the_selection_after_signing
+    signed = bundled
+    extra = Canonical.selection(@bundle, @children.map { |body| Canonical.body_sha256(body) } + [ "f" * 64 ])
+    added = signed.merge("bundle" => { "body" => @bundle, "selection" => extra })
+    assert_rejected verifier.verify(added, expected: child_expected), /challenge does not commit|not in the bundle/
+    fewer = Canonical.selection(@bundle, [ Canonical.body_sha256(@children[0]) ])
+    removed = signed.merge("bundle" => { "body" => @bundle, "selection" => fewer })
+    assert_rejected verifier.verify(removed, expected: child_expected), /challenge does not commit/
+  end
+
+  def test_rejects_an_altered_bundle_body_after_signing
+    signed = bundled
+    signed["bundle"]["body"] = signed["bundle"]["body"].sub("two", "tws")
+    assert_rejected verifier.verify(signed, expected: child_expected), /different bundle/
+  end
+
+  def test_a_terminal_proof_cannot_carry_a_bundle
+    signed = bundled
+    terminal = terminal_proof(body: @children[0]).merge("bundle" => signed["bundle"])
+    assert_rejected verifier.verify(terminal, expected: child_expected), /passkey assertion/
+  end
+
+  def test_a_proof_without_a_bundle_ignores_bundle_receipt_rules
+    assert_predicate verifier.verify(proof, expected: expected), :ok?
+  end
+
   # ----- freshness (0.26.0) ----------------------------------------------
 
   def accepted(at) = { "receipt" => { "payload" => JSON.generate("accepted_at" => at) } }

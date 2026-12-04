@@ -15,7 +15,7 @@ module ApprovalConsole
     class Invalid < StandardError; end
 
     VERSION = 1
-    TYPES = %w[step override prod-op carve-out money release run-script grant autopilot].freeze
+    TYPES = %w[step override prod-op carve-out money release run-script grant autopilot bundle].freeze
     SCOPES = %w[merge tag].freeze
     MAX_LIFETIME = 3600
     # A carve-out signs its whole file list. The client and the Lambda share
@@ -41,8 +41,19 @@ module ApprovalConsole
       'release' => %w[tag commit],
       'run-script' => %w[script_sha256 script_path script_text title account],
       'grant' => %w[summary scope_list grant_expires_at],
-      'autopilot' => %w[summary scope_list autopilot_expires_at]
+      'autopilot' => %w[summary scope_list autopilot_expires_at],
+      'bundle' => %w[summary children]
     }.freeze
+    # A bundle attaches already-pending requests so one passkey assertion can
+    # stand behind them. BUNDLABLE is an allow list: grant, autopilot and
+    # override are standing or unlocking receipts (never batched), money and
+    # prod-op are never batched, step has no bundle caller, and a bundle does
+    # not nest.
+    BUNDLE_MAX_CHILDREN = 20
+    BUNDLABLE = %w[carve-out release run-script].freeze
+    BUNDLE_CHILD_KEYS = %w[body_sha256 request_id type].freeze
+    SHA256 = /\A[0-9a-f]{64}\z/
+    SELECTION_VERSION = 1
     # A grant is a standing permission, not a one-shot act: the request window
     # stays short (MAX_LIFETIME) but the signed grant_expires_at may run up to
     # three days past creation. The expiry is signed, so it cannot be widened.
@@ -201,8 +212,58 @@ module ApprovalConsole
       when 'run-script' then run_script_errors(body)
       when 'grant' then grant_errors(body)
       when 'autopilot' then autopilot_errors(body)
+      when 'bundle' then bundle_errors(body)
       else summary_errors(body) + argv_errors(body['argv'])
       end
+    end
+
+    def bundle_errors(body)
+      errors = summary_errors(body)
+      children = body['children']
+      unless children.is_a?(Array) && children.size.between?(1, BUNDLE_MAX_CHILDREN) && children.all? { |child| child_entry?(child) }
+        return errors << "children must be 1 to #{BUNDLE_MAX_CHILDREN} objects of exactly #{BUNDLE_CHILD_KEYS.join(', ')} with a bundlable type"
+      end
+      errors << 'children must have unique body_sha256 values' unless children.map { |c| c['body_sha256'] }.uniq.size == children.size
+      errors << 'children must have unique request_id values' unless children.map { |c| c['request_id'] }.uniq.size == children.size
+      errors
+    end
+
+    def child_entry?(child)
+      child.is_a?(Hash) && child.keys.sort == BUNDLE_CHILD_KEYS && child['body_sha256'].to_s.match?(SHA256) &&
+        child['request_id'].to_s.match?(UUID) && BUNDLABLE.include?(child['type'])
+    end
+
+    # The statement a bundle assertion signs: the bundle body's hash and the
+    # sorted child hashes selected on the page. Canonical JSON, like a body.
+    def selection(bundle_body, hashes)
+      serialize('bundle_sha256' => body_sha256(bundle_body), 'selected' => Array(hashes).uniq.sort, 'v' => SELECTION_VERSION).tap { |s| parse_selection(s) }
+    end
+
+    # Parses and validates a selection string; raises Invalid.
+    def parse_selection(string)
+      raise Invalid, 'selection is not valid UTF-8' unless utf8?(string)
+
+      data = JSON.parse(string)
+      raise Invalid, 'selection is not a JSON object' unless data.is_a?(Hash)
+      raise Invalid, 'selection is not in canonical form' unless serialize(data) == string
+
+      errors = selection_errors(data)
+      raise Invalid, errors.join('; ') unless errors.empty?
+
+      data
+    rescue JSON::ParserError, JSON::GeneratorError => e
+      raise Invalid, "selection is not valid JSON: #{e.message}"
+    end
+
+    def selection_errors(data)
+      errors = []
+      errors << 'selection has unexpected or missing fields' unless data.keys.sort == %w[bundle_sha256 selected v]
+      errors << "unsupported selection version #{data['v'].inspect}" unless data['v'] == SELECTION_VERSION
+      errors << 'selection bundle_sha256 must be 64 lowercase hex' unless data['bundle_sha256'].to_s.match?(SHA256)
+      picked = data['selected']
+      ok = picked.is_a?(Array) && picked.size.between?(1, BUNDLE_MAX_CHILDREN) && picked.all? { |h| h.is_a?(String) && h.match?(SHA256) } && picked == picked.uniq.sort
+      errors << 'selected must be a sorted, unique, non-empty array of body hashes' unless ok
+      errors
     end
 
     def override_errors(body)

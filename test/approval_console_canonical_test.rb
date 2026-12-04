@@ -119,6 +119,54 @@ class ApprovalConsoleCanonicalTest < Minitest::Test
     assert_raises(Canonical::Invalid) { Canonical.build(base.merge(type: "override", reason: "r" * 20, patch_sha256: sha)) }
   end
 
+  def bundle_attrs(children = nil, **over)
+    kids = children || [ { body_sha256: "a" * 64, request_id: "aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa", type: "carve-out" } ]
+    step_attrs.reject { |key, _| key == :items }.merge(type: "bundle", summary: "batch", children: kids).merge(over)
+  end
+
+  def bundle_child(index, type: "carve-out")
+    { body_sha256: format("%064x", index + 1), request_id: format("aaaaaaaa-1111-4111-8111-%012x", index + 1), type: type }
+  end
+
+  def test_a_bundle_signs_one_to_twenty_unique_bundlable_children
+    assert Canonical.parse(Canonical.build(bundle_attrs))
+    twenty = Array.new(20) { |i| bundle_child(i, type: %w[carve-out release run-script][i % 3]) }
+    assert_equal 20, Canonical.parse(Canonical.build(bundle_attrs(twenty)))["children"].size
+    assert_raises(Canonical::Invalid) { Canonical.build(bundle_attrs(Array.new(21) { |i| bundle_child(i) })) }
+    assert_raises(Canonical::Invalid) { Canonical.build(bundle_attrs([])) }
+  end
+
+  def test_a_bundle_refuses_unbundlable_duplicate_and_malformed_children
+    kid = bundle_child(1)
+    bad = %w[grant autopilot override money prod-op step bundle].map { |type| [ bundle_child(2, type: type) ] }
+    bad += [ [ kid, kid ], [ kid, kid.merge(body_sha256: "b" * 64) ], [ kid, kid.merge(request_id: "bbbbbbbb-1111-4111-8111-bbbbbbbbbbbb") ],
+             [ kid.merge(body_sha256: "A" * 64) ], [ kid.merge(request_id: "x") ], [ kid.merge(extra: 1) ], [ kid.except(:type) ], [ "x" ], "x" ]
+    bad.each { |children| assert_raises(Canonical::Invalid, children.inspect) { Canonical.build(bundle_attrs(children)) } }
+    assert_raises(Canonical::Invalid) { Canonical.build(bundle_attrs(summary: " ")) }
+  end
+
+  def test_a_selection_is_canonical_sorted_and_unique
+    body = Canonical.build(bundle_attrs)
+    text = Canonical.selection(body, [ "b" * 64, "a" * 64, "b" * 64 ])
+    parsed = Canonical.parse_selection(text)
+    assert_equal [ "a" * 64, "b" * 64 ], parsed["selected"]
+    assert_equal Canonical.body_sha256(body), parsed["bundle_sha256"]
+    assert_equal 1, parsed["v"]
+  end
+
+  def test_a_selection_refuses_malformed_input
+    good = { "bundle_sha256" => "a" * 64, "selected" => [ "b" * 64 ], "v" => 1 }
+    [ good.merge("selected" => []), good.merge("selected" => [ "b" * 64, "a" * 64 ]), good.merge("selected" => [ "b" * 64, "b" * 64 ]),
+      good.merge("selected" => [ "B" * 64 ]), good.merge("selected" => Array.new(21) { |i| format("%064x", i) }), good.merge("v" => 2),
+      good.merge("bundle_sha256" => "x"), good.merge("extra" => 1), good.except("v") ].each do |bad|
+      assert_raises(Canonical::Invalid, bad.inspect) { Canonical.parse_selection(Canonical.serialize(bad)) }
+    end
+    assert_raises(Canonical::Invalid) { Canonical.parse_selection("{ \"v\": 1 }") }
+    assert_raises(Canonical::Invalid) { Canonical.parse_selection("nope") }
+    assert_raises(Canonical::Invalid) { Canonical.parse_selection("[]") }
+    assert_raises(Canonical::Invalid) { Canonical.selection(Canonical.build(bundle_attrs), []) }
+  end
+
   def run_script_attrs(text: "echo hi\n", **over)
     { type: "run-script", script_text: text, script_sha256: Digest::SHA256.hexdigest(text.b), script_path: "/q/0001-x.sh", title: "x", account: nil,
       expires_at: "2026-11-18T12:15:00Z" }.merge(over)
