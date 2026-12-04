@@ -302,8 +302,8 @@ module BRoll
   # -- probe ---------------------------------------------------------------
 
   def probe!(path, docker: DEFAULT_DOCKER)
-    dir = File.dirname(File.expand_path(path))
-    args = %w[-v error -print_format json -show_streams -show_format] + [ File.join(WORK, File.basename(path)) ]
+    dir, rel = probe_root(path)
+    args = %w[-v error -print_format json -show_streams -show_format] + [ File.join(WORK, rel) ]
     argv = ChangeDocker.run_command(network: 'none', image: ChangeDocker::FFMPEG_IMAGE, entrypoint: 'ffprobe',
                                     mounts: { dir => WORK }, workdir: WORK, args: args, user: :host)
     output, status = docker.call(argv)
@@ -312,6 +312,20 @@ module BRoll
     check_probe!(JSON.parse(output))
   rescue JSON::ParserError
     raise ProbeError, 'ffprobe output was not JSON'
+  end
+
+  # Docker mounts the clip's own directory at /work. The native runner has one
+  # /work, the render root, so the clip is addressed relative to it instead.
+  def probe_root(path)
+    full = File.expand_path(path)
+    return [ File.dirname(full), File.basename(full) ] unless ChangeDocker.native?
+
+    root = File.realpath(ChangeDocker.native_work_link)
+    real = File.join(File.realpath(File.dirname(full)), File.basename(full))
+    rel = real.delete_prefix("#{root}/")
+    raise ProbeError, "clip #{path} is outside the native /work root #{root}" if rel == real
+
+    [ root, rel ]
   end
 
   def check_probe!(info)

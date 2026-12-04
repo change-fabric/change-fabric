@@ -838,12 +838,13 @@ module WalkthroughRender
     end
 
     def pass2!(args, total_ms)
-      # Named so the watchdog can `docker kill` it; stable per render so the
-      # argv stays deterministic for one manifest.
+      # Named so the watchdog can kill it (`docker kill` by name, or the
+      # process group by pid in native mode); stable per render so the argv
+      # stays deterministic for one manifest.
       name = "cf-walkthrough-pass2-#{Process.pid}-#{Digest::SHA256.hexdigest(args.last)[0, 12]}"
       argv = ChangeDocker.run_command(network: 'none', image: ChangeDocker::FFMPEG_IMAGE, args: args, name: name,
                                       mounts: { @root => WORK }, workdir: WORK, user: :host)
-      kill = -> { system('docker', 'kill', name, out: File::NULL, err: File::NULL) }
+      kill = ->(pid = nil) { ChangeDocker.kill_job(ChangeDocker.native? ? pid : name) }
       out, status = @p[:ffmpeg_watch].call(argv, limit_s: WalkthroughFfmpeg.runaway_limit(total_ms), kill: kill, label: 'ffmpeg pass 2')
       raise FfmpegError, "ffmpeg pass 2 failed:\n#{out.to_s.lines.last(20).join}" unless status.success?
     rescue FfmpegWatchdog::RunawayError => e

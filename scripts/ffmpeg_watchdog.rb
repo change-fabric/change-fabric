@@ -7,7 +7,7 @@ require 'open3'
 # input whose timestamps go backwards, can keep the encoder emitting audio
 # long after the video ended until memory runs out; a capture2e-style wait
 # would hang on that forever. `kill` stops the real process (for a docker run,
-# a `docker kill` of its named container); the client process is killed too.
+# a `docker kill` of its named container; native, the process group); the client process is killed too.
 module FfmpegWatchdog
   class RunawayError < StandardError; end
 
@@ -39,7 +39,9 @@ module FfmpegWatchdog
   end
 
   def stop(thr, kill)
-    kill&.call
+    # A kill hook may take the child pid (a native runner signals its process
+    # group); a zero-arity hook (docker kill by name) is called bare.
+    kill && (kill.arity.zero? ? kill.call : kill.call(thr.pid))
     Process.kill('KILL', thr.pid)
   rescue Errno::ESRCH
     nil
