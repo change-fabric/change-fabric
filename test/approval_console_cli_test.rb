@@ -462,6 +462,83 @@ class ApprovalConsoleRecordVerbTest < Minitest::Test
     assert_nil ChangeOverrideStore.new(SHA).read
   end
 
+  def carve_out_attrs
+    { "type" => "carve-out", "repo" => REPO, "sha" => SHA, "profile" => nil, "summary" => "merge", "pr_url" => "https://github.com/acme/widgets/pull/7",
+      "pr_title" => "Add a thing", "base" => "main", "files" => [ "scripts/prod_approval_guard.rb" ] }
+  end
+
+  def policy_authority
+    auth = authority
+    auth.policy.define_singleton_method(:policy_file?) { |path| [ "CHANGE.md", "apps/web/CHANGE.app.yml" ].include?(path) }
+    auth
+  end
+
+  def record_expired(rid, cover)
+    out = StringIO.new
+    err = StringIO.new
+    io = remote_io.merge(client: client, authority: policy_authority, sleeper: ->(_s) { @now += 1000 }, autopilot_cover: ->(_gate, _root, _now) { cover })
+    status = ApprovalConsoleCli.run([ "record", rid ], stdin: NoTty.new(false), stdout: out, stderr: err, env: { "CLAUDECODE" => "1" },
+                                                      store: @store, tty_open: -> { }, parents: -> { [ "claude" ] }, io: io)
+    [ status, err.string ]
+  end
+
+  def test_an_expired_record_names_the_autopilot_receipt_that_waives_the_gate
+    cover = Struct.new(:id, :expires_at, :repo).new("ab12" * 16, Time.utc(2026, 11, 30, 15), REPO)
+    status, err = record_expired(submit(carve_out_attrs), cover)
+    assert_equal 4, status
+    assert_match(/carve_out gate is already waived by autopilot receipt ab12ab12ab12 until 2026-11-30T15:00:00Z/, err)
+  end
+
+  def test_an_expired_image_release_is_never_called_waived_by_an_autopilot
+    cover = Struct.new(:id, :expires_at, :repo).new("ab12" * 16, Time.utc(2026, 11, 30, 15), REPO)
+    attrs = { "type" => "release", "repo" => REPO, "sha" => SHA, "profile" => nil, "tag" => "image/v1.2.3", "commit" => SHA }
+    status, err = record_expired(submit(attrs), cover)
+    assert_equal 4, status
+    assert_match(/expired; request it again/, err)
+    refute_match(/waived/, err)
+  end
+
+  def test_an_expired_carve_out_with_a_file_outside_the_locked_paths_is_not_called_waived
+    cover = Struct.new(:id, :expires_at, :repo).new("ab12" * 16, Time.utc(2026, 11, 30, 15), REPO)
+    attrs = carve_out_attrs.merge("files" => [ "apps/web/CHANGE.app.yml", "scripts/prod_approval_guard.rb" ])
+    status, err = record_expired(submit(attrs), cover)
+    assert_equal 4, status
+    assert_match(/expired; request it again/, err)
+    refute_match(/waived/, err)
+  end
+
+  def test_an_expired_carve_out_mixing_a_locked_path_with_an_ordinary_file_is_waived
+    cover = Struct.new(:id, :expires_at, :repo).new("ab12" * 16, Time.utc(2026, 11, 30, 15), REPO)
+    attrs = carve_out_attrs.merge("files" => [ "CHANGE.md", "scripts/x.rb" ])
+    status, err = record_expired(submit(attrs), cover)
+    assert_equal 4, status
+    assert_match(/already waived by autopilot receipt/, err)
+  end
+
+  def test_an_expired_prod_op_is_never_called_waived_because_the_runner_cannot_be_checked
+    cover = Struct.new(:id, :expires_at, :repo).new("ab12" * 16, Time.utc(2026, 11, 30, 15), REPO)
+    attrs = { "type" => "prod-op", "repo" => REPO, "sha" => SHA, "profile" => nil, "summary" => "deploy", "argv" => [ "terraform", "apply" ] }
+    status, err = record_expired(submit(attrs), cover)
+    assert_equal 4, status
+    assert_match(/expired; request it again/, err)
+    refute_match(/waived/, err)
+  end
+
+  def test_an_autopilot_for_another_repo_is_not_called_a_waiver
+    cover = Struct.new(:id, :expires_at, :repo).new("ab12" * 16, Time.utc(2026, 11, 30, 15), "repo:github.com/acme/other")
+    status, err = record_expired(submit(carve_out_attrs), cover)
+    assert_equal 4, status
+    assert_match(/expired; request it again/, err)
+    refute_match(/waived/, err)
+  end
+
+  def test_an_expired_record_without_a_covering_autopilot_suggests_re_requesting
+    status, err = record_expired(submit(carve_out_attrs), nil)
+    assert_equal 4, status
+    assert_match(/expired; request it again/, err)
+    refute_match(/waived/, err)
+  end
+
   def test_record_exits_3_when_the_phone_denies_the_request
     rid = submit(override_attrs)
     denied = Object.new

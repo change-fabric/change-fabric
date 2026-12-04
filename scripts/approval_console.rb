@@ -532,7 +532,7 @@ module ApprovalConsoleCli
     expected = ApprovalConsole::Remote.expected_from_body(body)
     waited = ApprovalConsole::Remote.wait(body, expected: expected, store: ctx.store, client: ctx.client,
                                                 sleeper: ctx.sleeper, clock: ctx.clock)
-    return refuse(ctx.stderr, 'record', waited.error, code: wait_code(waited)) unless waited.ok?
+    return refuse(ctx.stderr, 'record', expired_message(waited, body, root, ctx, authority), code: wait_code(waited)) unless waited.ok?
 
     publisher = ctx.io[:autopilot_publisher] || ChangeProdAutopilotRef.publisher(root)
     result = ApprovalConsole::Recorder.new(authority: authority, store: ctx.store, clock: ctx.clock, autopilot_publisher: publisher)
@@ -545,6 +545,54 @@ module ApprovalConsoleCli
     refuse(ctx.stderr, 'record', "cannot read the authoritative approval policy (#{e.message})")
   rescue OptionParser::ParseError
     usage(ctx.stderr)
+  end
+
+  # The request types whose autopilot gate this process can decide with the same
+  # local check the enforcing guard runs (scope, repo, and the file or tag rules
+  # below). prod-op is left out: the prod runner needs the receipt in its own
+  # autopilots refs, which nothing here can prove, so it always gets the
+  # re-request suggestion, as does any type with no gate.
+  GATE_FOR_TYPE = { 'carve-out' => 'carve_out', 'release' => 'release', 'run-script' => 'run_script' }.freeze
+
+  # An expired wait says what to do next: an active autopilot receipt that
+  # covers the request's gate already waives it, else ask again.
+  def expired_message(waited, body, root, ctx, authority)
+    return waited.error unless waited.outcome == :expired
+
+    parsed = ApprovalConsole::Canonical.parse(body)
+    type = parsed['type']
+    gate = GATE_FOR_TYPE[type]
+    # image/v* is never waived by an autopilot: it needs its own phone approval.
+    cover = gate && waivable?(parsed, gate, authority) && autopilot_cover(gate, root, ctx, parsed['repo'])
+    if cover
+      "#{waited.error}, but the #{gate} gate is already waived by autopilot receipt #{cover.id[0, 12]} until " \
+        "#{cover.expires_at.utc.iso8601}; no phone approval is needed while it is active"
+    else
+      "#{waited.error}; request it again (approval_console.rb request --type #{type} ... --no-wait) and record the new id"
+    end
+  rescue StandardError
+    waited.error
+  end
+
+  # Only what the merge and tag guards would waive: never image/v*, and a
+  # carve-out unless it changes a policy file outside the autopilot locked paths
+  # (the authoritative policy decides; with no policy to ask, nothing is claimed).
+  def waivable?(parsed, gate, authority)
+    return false if parsed['tag'].to_s.start_with?('image/')
+    return true unless gate == 'carve_out'
+
+    policy = authority.respond_to?(:policy) ? authority.policy : nil
+    files = parsed['files']
+    return false unless policy.respond_to?(:policy_file?) && files.is_a?(Array) && !files.empty?
+
+    files.none? { |file| policy.policy_file?(file) && !ChangeAutopilot.locked_path?(file) }
+  end
+
+  # The covering autopilot, only when it is for the request's own repo.
+  def autopilot_cover(gate, root, ctx, repo)
+    lookup = ctx.io[:autopilot_cover] || ->(g, r, now) { ChangeAutopilot.new(project: r, now: now).active_for(g) }
+    cover = lookup.call(gate, root, ctx.clock.call)
+    cover if cover && cover.repo == repo
   end
 
   def finish(result, ctx)
