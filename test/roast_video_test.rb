@@ -25,6 +25,15 @@ class RoastVideoTest < Minitest::Test
     "purpose_test" => [ { "outcome" => "Buyer can name the next step", "verdict" => "partial", "reason" => "Cue lands early" } ]
   }.freeze
 
+  def test_video_p2s_go_to_the_ledger_with_source_video
+    Dir.mktmpdir do |dir|
+      p2 = { "priority" => "P2", "timestamp" => "00:03", "where" => "intro", "problem" => "Slow cut", "fix" => "Trim" }
+      RoastVideo.write_round(dir, 1, CRITIC.merge("issues" => [ p2 ]))
+      line = JSON.parse(File.read(File.join(dir, "p2-ledger.jsonl")))
+      assert_equal [ "video", "Slow cut" ], line.values_at("source", "problem")
+    end
+  end
+
   def test_issue_schema_declares_every_required_field
     item = RoastVideo::SCHEMA["properties"]["issues"]["items"]
     assert_equal false, item["additionalProperties"]
@@ -93,6 +102,7 @@ class RoastVideoTest < Minitest::Test
     assert_includes body["text"]["format"]["schema"]["properties"]["issues"]["items"]["required"], "timestamp"
     refute_includes http.requests.first.body, "sk-test-secret"
     assert_match(/\[00:42\]/, File.read(File.join(@roast, "round-2.video.md")))
+    assert_match(/^Score \(advisory\): /, File.read(File.join(@roast, "round-2.video.md")))
     assert File.file?(File.join(@roast, "round-2.video.json"))
     assert_equal [ 2 ], Roast.load_history(@roast).map { |h| h[:round] }
 

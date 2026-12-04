@@ -28,13 +28,17 @@ Enforcer: scripts/glyph_guard.rb
 
 ## One roast stop rule
 
-cf:roast and the fidelity loop share one stop rule: a P0 continues until the
-cap, the cap stops with the P0 reported as blocking, a score of 8 or more with
-no P0 stops, otherwise continue. Open P1s become local follow-ups, never
-another paid round. The outbound roast floor is 8 (`roast_target` 8 to 10, up
-to 5 rounds).
+cf:roast, the fidelity loop, the audio batch and the incident report gate on
+findings, never on a score. An open, non-rebutted P0 or P1 blocks; P2 and
+below warn and go to the per-run ledger (the `p2-ledger.jsonl` file in the run directory). The 0 to 10
+score stays in the output labelled advisory and no gating code reads it. An
+open P0 or P1 continues the loop until the round cap (`Roast::DEFAULT_CAP`, one
+constant) or a no-progress stop (two consecutive rounds without a drop in open
+P0 plus P1). At that stop an open P0 always blocks; open P1s alone go through
+the local follow-up pass in skills/roast/SKILL.md, and only an unsettled one
+blocks. The config score keys are deprecated and gate nothing.
 
-Enforcer: scripts/execution_config_schema.rb, test/execution_config_schema_test.rb, scripts/roast.rb, scripts/roast_followups.rb, scripts/walkthrough_roast.rb, test/roast_test.rb, test/roast_followups_test.rb, test/walkthrough_roast_test.rb, skills/roast/SKILL.md, test/roast_p1_pass_test.rb
+Enforcer: scripts/roast.rb, scripts/roast_cap.rb, scripts/roast_ledger.rb, scripts/roast_followups.rb, scripts/walkthrough_roast.rb, scripts/roast_audio_batch.rb, scripts/incident_report.rb, test/roast_test.rb, test/roast_audio_batch_test.rb, test/incident_report_test.rb, test/roast_followups_test.rb, test/walkthrough_roast_test.rb, skills/roast/SKILL.md, test/roast_p1_pass_test.rb
 
 ## Push is gated on a design review
 

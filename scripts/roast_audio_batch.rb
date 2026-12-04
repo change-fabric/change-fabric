@@ -4,6 +4,7 @@ require 'digest'
 require 'fileutils'
 require 'json'
 require_relative 'roast_audio_ledger'
+require_relative 'roast_ledger'
 require_relative 'roast_audio_words'
 require_relative 'elevenlabs'
 require_relative 'key_project'
@@ -249,22 +250,22 @@ module RoastAudioBatch
 
   def blocking(judge) = Array(judge && judge['issues']).count { |i| %w[P0 P1].include?(i['priority']) }
 
-  def ready?(rec, target)
+  def ready?(rec)
     g, w, j = rec.values_at(:gate, :words, :judge)
-    g && g['status'] == 'pass' && w && w['counts']['accepted'].zero? && j && blocking(j).zero? && j['score'] >= target
+    g && g['status'] == 'pass' && w && w['counts']['accepted'].zero? && j && blocking(j).zero?
   end
 
   # [state, reason] for a clip over its fresh records. stop_at limits which
   # stages count as done for a gate-only or words-only run.
-  def state(clip, rec, target:, max_attempts: nil, stop_at: 'judge')
+  def state(clip, rec, max_attempts: nil, stop_at: 'judge')
     cap = max_attempts || clip['max_attempts']
-    return [ 'ready', "score #{rec[:judge]['score']}, no P0/P1, no word errors" ] if ready?(rec, target)
+    return [ 'ready', "no open P0/P1, no word errors (score #{rec[:judge]['score']} advisory)" ] if ready?(rec)
 
     pending = pending_stage(rec, stop_at)
     return [ 'exhausted', "#{clip['attempts']} of #{cap} attempts used" ] if clip['attempts'] >= cap
     return [ 'retryable', "#{pending} to run" ] if pending
 
-    [ 'blocked', blocked_reason(rec, target, stop_at) ]
+    [ 'blocked', blocked_reason(rec, stop_at) ]
   end
 
   def pending_stage(rec, stop_at)
@@ -276,7 +277,7 @@ module RoastAudioBatch
     rec[:judge] ? nil : 'judge'
   end
 
-  def blocked_reason(rec, target, stop_at)
+  def blocked_reason(rec, stop_at)
     g, w, j = rec.values_at(:gate, :words, :judge)
     return "gate #{g['terminal'].empty? ? 'failed' : "terminal: #{g['terminal'].join(', ')}"}" if g['status'] != 'pass'
     return "#{stop_at} done; unchanged since" if stop_at != 'judge'
@@ -284,16 +285,15 @@ module RoastAudioBatch
     parts = []
     parts << "#{w['counts']['accepted']} word error(s)" if w['counts']['accepted'].positive?
     parts << "#{blocking(j)} P0/P1" if blocking(j).positive?
-    parts << "score #{j['score']} under #{target}" if j['score'] < target
     "#{parts.join(', ')}; needs a new take, a caption fix or a rebuttal"
   end
 
   # Every clip's fresh records and state, from one read of batch.json.
-  def snapshot(dir, target:, max_attempts: nil, stop_at: 'judge')
+  def snapshot(dir, max_attempts: nil, stop_at: 'judge')
     batch = load(dir) or raise UsageError, "no batch at #{index_path(dir)}"
     clips = batch['clips'].map do |clip|
       rec = revalidate(dir, batch, clip)
-      st, reason = state(clip, rec, target: target, max_attempts: max_attempts, stop_at: stop_at)
+      st, reason = state(clip, rec, max_attempts: max_attempts, stop_at: stop_at)
       { clip: clip, rec: rec, state: st, reason: reason }
     end
     { batch: batch, clips: clips }
@@ -313,7 +313,7 @@ module RoastAudioBatch
     batch = snap[:batch]
     snap[:clips].each { |c| batch['clips'].find { |x| x['source_id'] == c[:clip]['source_id'] }['state'] = c[:state] }
     write(dir, batch)
-    props = proposals!(dir, snap, target: (batch['settings'] || {})['target'] || 9)
+    props = proposals!(dir, snap)
     rows = snap[:clips].map { |c| summary_row(c).merge('regen' => props.dig(c[:clip]['source_id'], 'action') || '-') }
     write_record(dir, '.', 'summary.json', { 'clips' => rows })
     head = %w[source_id source state attempts gate words timing score p0_p1 regen reason]
@@ -327,8 +327,8 @@ module RoastAudioBatch
   # One stop decision for the batch. It continues only while some clip is
   # retryable and the run ledger can still authorize spend.
   # pending_bound: ->(batch, snap_clip) { usd of the clip's next paid call }.
-  def decide(dir, target:, max_attempts: nil, pending_bound: ->(_batch, _clip) { 0.0 })
-    snap = snapshot(dir, target: target, max_attempts: max_attempts)
+  def decide(dir, max_attempts: nil, pending_bound: ->(_batch, _clip) { 0.0 })
+    snap = snapshot(dir, max_attempts: max_attempts)
     summary!(dir, snap)
     by = STATES.to_h { |s| [ s, snap[:clips].select { |c| c[:state] == s } ] }
     lines = STATES.filter_map do |s|
@@ -336,7 +336,23 @@ module RoastAudioBatch
 
       "#{s}: #{by[s].map { |c| s == 'blocked' ? "#{c[:clip]['source_id']} (#{c[:reason]}#{regen_note(dir, c)})" : c[:clip]['source_id'] }.join(', ')}"
     end
-    [ lines, verdict(dir, snap[:batch], by, pending_bound) ]
+    result = verdict(dir, snap[:batch], by, pending_bound)
+    write_p2_ledger(dir, snap) if result.first
+    [ lines, result ]
+  end
+
+  # The judge's P2s for every clip, to <batch>/p2-ledger.jsonl (never blocking).
+  def write_p2_ledger(dir, snap)
+    entries = snap[:clips].flat_map do |c|
+      sid = c[:clip]['source_id']
+      Array(c[:rec][:judge] && c[:rec][:judge]['issues']).each_with_index.filter_map do |i, idx|
+        next unless i['priority'] == 'P2'
+
+        issue = i.merge('where' => "#{sid} cue #{i['cue']}", 'index' => idx, 'kind' => i['area'])
+        RoastLedger.line(c[:clip]['attempts'], issue, dir: dir, source: 'audio', score: c[:rec][:judge]['score'])
+      end
+    end
+    RoastLedger.upsert(RoastLedger.path(dir), entries)
   end
 
   def regen_note(dir, c)
@@ -379,7 +395,7 @@ module RoastAudioBatch
   DEFAULT_TTS_FORMAT = 'mp3_44100_128'
 
   # Every reason this clip is not ready, from its fresh gate, words and judge.
-  def reasons(rec, target)
+  def reasons(rec)
     g, w, j = rec.values_at(:gate, :words, :judge)
     out = []
     Array(g && g['terminal']).each do |name|
@@ -397,7 +413,6 @@ module RoastAudioBatch
       out << { 'source' => 'judge', 'id' => "#{i['priority']}-#{i['area']}-#{i['cue']}", 'kind' => i['revoice'] ? 'revoice' : 'report', 'cue' => i['cue'], 'at' => i['at'],
                'area' => i['area'], 'detail' => "#{i['priority']} #{i['area']}: #{i['problem']}" }
     end
-    out << { 'source' => 'judge', 'id' => 'score', 'kind' => 'report', 'detail' => "score #{j['score']} under #{target}" } if j && j['score'] < target && out.none? { |r| r['source'] == 'judge' }
     out
   end
 
@@ -430,9 +445,9 @@ module RoastAudioBatch
   end
 
   # The regen.json proposal for one non-ready clip of a snapshot.
-  def proposal(batch, snap_clip, entry, target:)
+  def proposal(batch, snap_clip, entry)
     clip = snap_clip[:clip]
-    rs = reasons(snap_clip[:rec], target)
+    rs = reasons(snap_clip[:rec])
     revoice = rs.any? { |r| r['kind'] == 'revoice' }
     action = if revoice then 'revoice'
     elsif rs.any? { |r| r['kind'] == 'caption' } then 'caption-fix'
@@ -494,7 +509,7 @@ module RoastAudioBatch
 
   # Writes regen.json for every non-ready clip with a gate record, and drops it
   # for ready ones. Returns { source_id => proposal }.
-  def proposals!(dir, snap, target:)
+  def proposals!(dir, snap)
     entries = manifest_for(snap[:batch])
     snap[:clips].each_with_object({}) do |c, out|
       path = File.join(clip_dir(dir, c[:clip]['source_id']), 'regen.json')
@@ -503,7 +518,7 @@ module RoastAudioBatch
         next
       end
 
-      out[c[:clip]['source_id']] = proposal(snap[:batch], c, entry_for(snap[:batch], c[:clip], entries), target: target).tap do |prop|
+      out[c[:clip]['source_id']] = proposal(snap[:batch], c, entry_for(snap[:batch], c[:clip], entries)).tap do |prop|
         write_record(dir, c[:clip]['source_id'], 'regen.json', prop)
       end
     end
@@ -518,7 +533,7 @@ module RoastAudioBatch
   def regen!(dir, approve, transport: ElevenLabs::DEFAULT_TRANSPORT, sleeper: method(:sleep), allow_sensitive: false)
     batch = load(dir) or raise UsageError, "no batch at #{index_path(dir)}"
     st = batch['settings'] || {}
-    snap = snapshot(dir, target: st['target'] || 9)
+    snap = snapshot(dir)
     summary!(dir, snap)
     ledger = RoastAudioLedger.new(dir, cap_usd: st['run_max_usd'] || 1.0, max_usd: st['max_usd'] || 0.5)
     approve.map do |id|

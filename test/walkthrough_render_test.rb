@@ -794,7 +794,7 @@ class WalkthroughRenderTest < Minitest::Test
     assert_includes seen, "wpm]"
     assert_includes seen, "Caption cues:"
     assert_operator WalkthroughRoast.spent(File.join(@root, "roast")), :>, 0
-    assert_includes out.string, "roast loop: stop: score 9, 0 open P0/P1, target 8.5 reached"
+    assert_includes out.string, "roast loop: stop: 0 open P0/P1, score 9 (advisory), no open P0/P1"
   end
 
   def test_draft_roast_through_real_critique_is_scanned_for_sensitive_terms
@@ -931,12 +931,12 @@ class WalkthroughRenderTest < Minitest::Test
   end
 
   def test_unconverged_draft_says_continue_and_final_refuses_until_loop_finishes
-    @critic = @critic.merge("score" => 7)
+    @critic = @critic.merge("score" => 10, "issues" => [ { "priority" => "P1", "screen" => "list", "problem" => "Toast hides CTA", "fix" => "Move it" } ])
     out = StringIO.new
     WalkthroughRender::Run.new(@root, providers: providers, out: out).call
     assert_includes out.string, "roast loop: continue:"
     err = assert_raises(WalkthroughRoast::OpenFindingsError) { run_render(final: true) }
-    assert_includes err.message, "roast loop is unfinished"
+    assert_includes err.message, "unrebutted P0/P1 roast finding(s)"
     assert run_render(final: true, gates: { roast: false, allow_roast: true })[:mp4]
   end
 
