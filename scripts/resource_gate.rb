@@ -48,18 +48,37 @@ module ResourceGate
     def call(reader, *argv)
       Open3.popen2e(*argv) do |stdin, out, wait|
         stdin.close
-        reader_thread = Thread.new { out.read }
-        unless wait.join(@timeout)
-          Process.kill('KILL', wait.pid)
-          wait.join
-          raise MeasurementError.new(reader, "#{argv.first} timed out")
-        end
-        raise MeasurementError.new(reader, "#{argv.first} exited #{wait.value.exitstatus}") unless wait.value.success?
-
-        reader_thread.value
+        run(reader, argv, out, wait)
       end
-    rescue SystemCallError => e
+    rescue SystemCallError, IOError => e
       raise MeasurementError.new(reader, "#{argv.first} unavailable (#{e.class})")
+    end
+
+    private
+
+    # The reader thread swallows IOError (the pipe closing under it) and is
+    # joined with a bound, because a grandchild can hold the pipe open after
+    # the child is gone. The child is always killed on the way out.
+    def run(reader, argv, out, wait)
+      thread = Thread.new do
+        out.read
+      rescue IOError
+        ''
+      end
+      raise MeasurementError.new(reader, "#{argv.first} timed out") unless wait.join(@timeout)
+      raise MeasurementError.new(reader, "#{argv.first} exited #{wait.value.exitstatus}") unless wait.value.success?
+
+      thread.join(@timeout) ? thread.value : raise(MeasurementError.new(reader, "#{argv.first} output did not close"))
+    ensure
+      stop(wait, thread)
+    end
+
+    def stop(wait, thread)
+      Process.kill('KILL', wait.pid) if wait.alive?
+    rescue SystemCallError
+      nil
+    ensure
+      thread&.kill
     end
   end
 

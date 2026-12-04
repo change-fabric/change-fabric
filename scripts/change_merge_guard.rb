@@ -115,7 +115,7 @@ class ChangeMergeGuard
     pr = pr_facts or return pr_unreadable_violation
     base, sha, url = pr
     policy = base_policy(root, base, url)
-    return unreadable_violation(base) if policy == :unreadable
+    return (recorded_override?(root, sha) ? nil : unreadable_violation(base)) if policy == :unreadable
     return nil if policy.nil?
 
     unbound = match_head_violation(sha)
@@ -178,7 +178,34 @@ class ChangeMergeGuard
       "--type carve-out --pr-url #{url || '<pr-url>'} --summary <what and why>, add --no-wait, post the link, then start approval_console.rb record <id> as a background task (run_in_background) so the session is woken on the decision (never ask the human to type approved), then merge with " \
       "--match-head-commit #{sha}. #{escape_note}"
   rescue StandardError => e
+    return nil if recorded_override?(repo_root, sha)
+
     "the PR could not be classified (#{e.message}) against the carve-out paths; the guard fails closed. #{escape_note}"
+  end
+
+  # The recorded override for this exact head, consulted only when the base
+  # policy or the carve-out classification could not be read (git or gh slow
+  # or failing), so an approved override can still help. It needs the merge
+  # to carry the one exact --match-head-commit, and a console receipt
+  # (require_approval_proof 'remote': a signed receipt checked against this
+  # machine's enrolled pins). The passkey level needs the policy's
+  # authoritative pins, which are exactly what is unreadable here, and the
+  # profile lives in that policy too, so only an unprofiled record matches. Never consulted when classification succeeds: a standing
+  # override does not waive a carve-out, so a readable carve-out PR still
+  # needs its own receipt.
+  def recorded_override?(root, sha)
+    return false unless root && sha.to_s.match?(/\A\h{40}\z/) && match_head_values(parsed.args) == [ sha ]
+
+    gate = ChangeGateCheck.new(sha: sha, profile: nil, root: root, proof_level: 'remote', proof_store: proof_store, scope: 'merge')
+    gate.overridden? && fresh_override_proof?(gate.override_store.read)
+  rescue StandardError
+    false
+  end
+
+  # The remote level does not age a receipt out, so the same 24h bound the
+  # passkey level applies at use is applied here.
+  def fresh_override_proof?(record)
+    ApprovalConsole::ProofCheck.fresh?(record['proof'], at: Time.now)
   end
 
   def carve_out_problem(policy, base, sha, url, files)

@@ -498,6 +498,28 @@ class ResourceGateTest < Minitest::Test
     assert_raises(RG::MeasurementError) { RG::Runner.new.call("x", "/nonexistent/cf-resource-gate-test") }
   end
 
+  def test_runner_nonzero_exit_with_a_pipe_holding_grandchild_is_a_measurement_error
+    started = Time.now
+    err = nil
+    _, noise = capture_io { err = assert_raises(RG::MeasurementError) { RG::Runner.new(timeout: 2).call("x", "sh", "-c", "sleep 3 & exit 3") } }
+    assert_empty noise
+    assert_includes err.message, "exited 3"
+    assert_operator Time.now - started, :<, 2.5
+  end
+
+  def test_runner_timeout_with_a_pipe_holding_grandchild_is_a_measurement_error
+    started = Time.now
+    err = nil
+    _, noise = capture_io { err = assert_raises(RG::MeasurementError) { RG::Runner.new(timeout: 0.2).call("x", "sh", "-c", "sleep 3 & sleep 3") } }
+    assert_empty noise
+    assert_includes err.message, "timed out"
+    assert_operator Time.now - started, :<, 2.5
+  end
+
+  def test_runner_returns_output_on_success
+    assert_equal "hi\n", RG::Runner.new.call("x", "echo", "hi")
+  end
+
   def test_runner_turns_a_timeout_into_a_measurement_error
     err = assert_raises(RG::MeasurementError) { RG::Runner.new(timeout: 0.1).call("slow", "sleep", "5") }
     assert_includes err.message, "timed out"
