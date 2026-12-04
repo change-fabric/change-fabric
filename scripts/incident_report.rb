@@ -373,7 +373,7 @@ module IncidentReport
       draft_pdf(m, dest, title)
       # A human exception approved the old bytes, never the new ones.
       %w[scan roast].each { |key| m[key] = {} }
-      %w[ocr_attestation accepted_below_bar].each { |key| m.delete(key) }
+      %w[ocr_attestation accepted_open_findings accepted_below_bar].each { |key| m.delete(key) }
       FileUtils.rm_f(final_path)
       save(m)
       store.append(id, at: at, actor: 'report', text: "client report drafted into #{File.basename(dest)}")
@@ -509,14 +509,6 @@ module IncidentReport
 
     # --- roast ---------------------------------------------------------------
 
-    def roast_target(repo_dir)
-      out, ok = @shell.run([ RbConfig.ruby, ROAST_SCRIPT, 'settings', '--repo', repo_dir ])
-      target = out[/target\s+(\d+(?:\.\d+)?)/, 1]
-      raise Error, "roast settings failed: #{out.strip}" unless ok && target
-
-      target.to_f
-    end
-
     def roast(at:, repo_dir: Dir.pwd, max_usd: nil, project: nil)
       m = manifest
       raise Error, 'nothing to roast: run draft first' if m['drafts'].empty?
@@ -527,17 +519,16 @@ module IncidentReport
         scan = m['scan'][name]
         raise Error, "#{name} is not scanned at its current bytes: run scan first (scan and roast come after drafting)" unless scan && scan['content_sha256'] == sha && scan['ok']
       end
-      target = roast_target(repo_dir)
       names.each do |name|
         draft = m['drafts'][name]
         sha = IncidentReport.sha256_file(draft['path'])
-        m['roast'][name] = roast_one(name, draft, sha, m, repo_dir: repo_dir, at: at, target: target, max_usd: max_usd, project: project)
+        m['roast'][name] = roast_one(name, draft, sha, m, repo_dir: repo_dir, at: at, max_usd: max_usd, project: project)
       end
       save(m)
       m['roast']
     end
 
-    def roast_one(name, draft, sha, m, repo_dir:, at:, target:, max_usd:, project: nil)
+    def roast_one(name, draft, sha, m, repo_dir:, at:, max_usd:, project: nil)
       out_dir = File.join(report_dir, 'roast', name)
       FileUtils.mkdir_p(out_dir)
       brief = File.join(out_dir, 'brief.txt')
@@ -550,7 +541,7 @@ module IncidentReport
       out, ok = @shell.run(argv)
       raise Error, "roast failed for #{name}: #{out.lines.last(3).join.strip}" unless ok
 
-      receipt(out_dir, sha, target, at)
+      receipt(out_dir, sha, at)
     end
 
     def roast_pages(m, pdf_sha)
@@ -566,11 +557,12 @@ module IncidentReport
         'free of internal detail and blame, and show the client what happened and what changed.'
     end
 
-    def receipt(out_dir, sha, target, at)
+    def receipt(out_dir, sha, at)
       latest = Dir[File.join(out_dir, 'round-*.json')].max_by { |f| f[/round-(\d+)\.json\z/, 1].to_i } or raise Error, "roast wrote no round file in #{out_dir}"
       critic = JSON.parse(File.read(latest))
-      { 'content_sha256' => sha, 'score' => critic['score'], 'p0_open' => Array(critic['issues']).count { |i| i['priority'] == 'P0' },
-        'target' => target, 'round_file' => latest, 'at' => Time.parse(at).utc.iso8601 }
+      open = ->(sev) { Array(critic['issues']).count { |i| (i['priority'] || i['severity']) == sev } }
+      { 'content_sha256' => sha, 'score' => critic['score'], 'p0_open' => open.call('P0'), 'p1_open' => open.call('P1'),
+        'round_file' => latest, 'at' => Time.parse(at).utc.iso8601 }
     end
 
     # --- state ---------------------------------------------------------------
@@ -593,8 +585,11 @@ module IncidentReport
     def roast_passes?(roast, sha, m)
       return false unless roast && roast['content_sha256'] == sha
 
-      roast['p0_open'].zero? && (roast['score'] >= roast['target'] || m['accepted_below_bar'])
+      (roast['p0_open'].zero? && roast['p1_open'] == 0) || accepted_open_findings(m)
     end
+
+    # The override recorded by finalize; a manifest written under the old flag name still counts.
+    def accepted_open_findings(m) = m['accepted_open_findings'] || m['accepted_below_bar']
 
     def final_record = File.file?(final_path) ? JSON.parse(File.read(final_path)) : nil
 
@@ -607,16 +602,16 @@ module IncidentReport
 
     # Binds each draft's bytes, scan and roast receipt into report.json. Returns
     # [report, problems]; problems is empty only when every draft is ready.
-    def finalize(at:, attest_no_ocr: nil, accept_below_bar: nil)
+    def finalize(at:, attest_no_ocr: nil, accept_open_findings: nil)
       m = manifest
       raise Error, 'nothing to finalize: run draft first' if m['drafts'].empty?
 
-      m['accepted_below_bar'] = { 'reason' => accept_below_bar.to_s.strip, 'at' => Time.parse(at).utc.iso8601 } unless accept_below_bar.to_s.strip.empty?
+      m['accepted_open_findings'] = { 'reason' => accept_open_findings.to_s.strip, 'at' => Time.parse(at).utc.iso8601 } unless accept_open_findings.to_s.strip.empty?
       m['ocr_attestation'] = { 'reason' => attest_no_ocr.to_s.strip, 'at' => Time.parse(at).utc.iso8601 } unless attest_no_ocr.to_s.strip.empty?
       problems = []
       drafts = DRAFTS.filter_map { |name| (d = m['drafts'][name]) && [ name, finalize_draft(name, d, m, problems) ] }.to_h
       report = { 'schema' => SCHEMA, 'id' => id, 'finalized_at' => Time.parse(at).utc.iso8601, 'dest' => m['dest'], 'drafts' => drafts,
-                 'ocr_attestation' => m['ocr_attestation'], 'accepted_below_bar' => m['accepted_below_bar'], 'ready' => problems.empty? }
+                 'ocr_attestation' => m['ocr_attestation'], 'accepted_open_findings' => accepted_open_findings(m), 'ready' => problems.empty? }
       File.write(final_path, "#{JSON.pretty_generate(report)}\n")
       save(m)
       [ report, problems ]
@@ -629,7 +624,7 @@ module IncidentReport
       mine << "#{name}: not scanned at its current bytes" unless scan && scan['content_sha256'] == sha && scan['ok']
       roast = m['roast'][name]
       mine << "#{name}: no roast receipt matches the current bytes" unless roast && roast['content_sha256'] == sha
-      mine << "#{name}: roast score #{roast['score']} is below #{roast['target']} or a P0 is open (accept with --accept-below-bar)" if roast && roast['content_sha256'] == sha && !roast_passes?(roast, sha, m)
+      mine << "#{name}: roast leaves an open P0 or P1 (#{roast['p0_open']} P0, #{roast['p1_open'].inspect} P1; score #{roast['score']} is advisory; accept with --accept-open-findings)" if roast && roast['content_sha256'] == sha && !roast_passes?(roast, sha, m)
       mine.concat(final_pdf_check(m, sha)) if name == 'pdf'
       problems.concat(mine)
       { 'path' => draft['path'], 'content_sha256' => sha, 'scan' => scan, 'roast' => roast, 'ready' => mine.empty? }
@@ -667,7 +662,7 @@ module IncidentReport
         ocr --at ISO
         scan --at ISO
         roast --at ISO [--repo-dir DIR] [--max-usd N] [--project DIR]
-        finalize --at ISO [--attest-no-ocr REASON] [--accept-below-bar REASON]
+        finalize --at ISO [--attest-no-ocr REASON] [--accept-open-findings REASON] (--accept-below-bar is a deprecated alias)
         status
       A client report is drafted, scanned and roasted, and only a human sends it. Nothing here sends.
     TEXT
@@ -772,13 +767,13 @@ module IncidentReport
       # children stop with the fix only if they need a paid key.
       project = nil if KeyProject.scratch_root?(KeyProject.real_path(project))
       @report.roast(at: opt('at'), repo_dir: @opts['repo-dir'] || Dir.pwd, max_usd: @opts['max-usd'], project: project).each do |name, r|
-        @out.puts("roast #{name}: #{r['score']}/10 (target #{r['target']}), P0 open #{r['p0_open']}")
+        @out.puts("roast #{name}: P0 open #{r['p0_open']}, P1 open #{r['p1_open']}, score (advisory) #{r['score']}/10")
       end
       0
     end
 
     def cmd_finalize
-      report, problems = @report.finalize(at: opt('at'), attest_no_ocr: @opts['attest-no-ocr'], accept_below_bar: @opts['accept-below-bar'])
+      report, problems = @report.finalize(at: opt('at'), attest_no_ocr: @opts['attest-no-ocr'], accept_open_findings: @opts['accept-open-findings'] || @opts['accept-below-bar'])
       report['drafts'].each { |name, d| @out.puts("#{name}: #{d['ready'] ? 'ready' : 'not ready'}") }
       problems.each { |problem| @out.puts("  #{problem}") }
       problems.empty? ? 0 : 1

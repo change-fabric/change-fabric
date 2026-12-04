@@ -206,7 +206,7 @@ module RoastVideo
   end
 
   def render_markdown(critic, round)
-    lines = [ "# Video roast round #{round}", '', "Score: #{critic['score']}/10", '', critic['summary'], '' ]
+    lines = [ "# Video roast round #{round}", '', "Score (advisory): #{critic['score']}/10", '', critic['summary'], '' ]
     Roast::PRIORITIES.each do |p|
       critic['issues'].select { |i| i['priority'] == p }.each do |i|
         lines << "- #{Roast.id_label(i)}#{p} [#{i['timestamp']}] (#{Roast.location(i)}): #{i['problem']}" << "  Fix: #{i['fix']}"
@@ -227,9 +227,16 @@ module RoastVideo
     record = master_sha256 ? critic.merge('craft' => { 'version' => CRAFT_VERSION, 'master_sha256' => master_sha256 }) : critic
     File.write(File.join(dir, "round-#{round}.video.json"), "#{JSON.pretty_generate(record)}\n")
     File.write(File.join(dir, "round-#{round}.video.md"), render_markdown(critic, round))
+    write_p2_ledger(dir, round, critic)
   end
 
-  private_class_method :sample!, :user_text, :render_markdown
+  # The round's P2s (never blocking) go to the ledger beside the rounds.
+  def write_p2_ledger(dir, round, critic)
+    entry = { round: round, critic: critic, response: nil }
+    Roast.write_p2_ledger([ entry ], dir: dir, source: 'video')
+  end
+
+  private_class_method :sample!, :user_text, :render_markdown, :write_p2_ledger
 
   module Cli
     module_function
@@ -318,7 +325,7 @@ module RoastVideo
       opts[:key_cwd] = KeyProject.resolve(argv_project: opts[:project]) unless cached && !opts[:project]
       critic = fetch_critic(cache, request, out, http, opts[:key_cwd] || Dir.pwd)
       RoastVideo.write_round(opts[:out_dir], round, critic, master_sha256: sha)
-      out.puts("roast: #{File.join(opts[:out_dir], "round-#{round}.video.json")} score #{critic['score']}/10")
+      out.puts("roast: #{File.join(opts[:out_dir], "round-#{round}.video.json")} score (advisory) #{critic['score']}/10")
     end
 
     # The cached critic JSON, making the paid call (and printing its usage) only on a miss.

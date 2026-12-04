@@ -990,7 +990,7 @@ module WalkthroughRender
 
     def roast_cap = @gates[:roast_max_usd]
 
-    def roast_stop = { target: @gates[:roast_target], rounds: @gates[:roast_rounds] }.compact
+    def roast_stop = { rounds: @gates[:roast_rounds] }.compact
 
     # The exact command that renders the draft a missing roast loop runs on.
     def draft_command
@@ -1143,7 +1143,7 @@ module WalkthroughRender
 
     def report_roast_round(round, critic)
       blockers = WalkthroughRoast.open_blockers(Roast.load_history(roast_dir)).size
-      say("roast: #{relative(File.join(roast_dir, "round-#{round}.json"))} score #{critic['score']}/10, #{blockers} open P0/P1")
+      say("roast: #{relative(File.join(roast_dir, "round-#{round}.json"))} #{blockers} open P0/P1, score #{critic['score']}/10 (advisory)")
       verdict = roast_verdict
       say("roast loop: #{verdict[:stop] ? 'stop' : 'continue'}: #{verdict[:reason]}")
       return if verdict[:stop]
@@ -1527,7 +1527,7 @@ if __FILE__ == $PROGRAM_NAME
     max_usd = 0.0
   end
   gates = { allow_ux: ARGV.include?('--allow-ux-findings'), allow_roast: ARGV.include?('--allow-roast-findings'), allow_sensitive: ARGV.include?('--allow-sensitive'),
-            roast: roast[:roast], roast_max_usd: roast[:max_usd], roast_target: roast[:target],
+            roast: roast[:roast], roast_max_usd: roast[:max_usd],
             roast_rounds: roast[:rounds], roast_model: roast[:model], roast_backend: roast[:backend], roast_model_pinned: roast[:model_pinned], roast_review: roast[:review],
             allow_fidelity: ARGV.include?('--allow-fidelity-findings'), fidelity_targets: fidelity_targets }
   key_cwd = Dir.pwd
