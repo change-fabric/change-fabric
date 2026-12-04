@@ -190,4 +190,15 @@ class ChangeDockerNativeTest < Minitest::Test
     assert_includes argv, "/work/out.mp4"
     assert_includes argv, "/work"
   end
+
+  def test_broll_probe_addresses_the_clip_relative_to_the_work_root
+    native!
+    require_relative "../scripts/b_roll"
+    FileUtils.mkdir_p(File.join(@root, ".cache", "broll"))
+    seen = nil
+    ok = Struct.new(:success?).new(true)
+    runner = ->(argv) { seen = argv; [ { "streams" => [ { "codec_type" => "video", "width" => 8, "height" => 8 } ], "format" => { "duration" => "9" } }.to_json, ok ] }
+    BRoll.probe!(File.join(@root, ".cache", "broll", "c.mp4"), docker: runner)
+    assert_includes seen, "/work/.cache/broll/c.mp4"
+  end
 end
