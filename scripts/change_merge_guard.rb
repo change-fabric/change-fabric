@@ -115,14 +115,16 @@ class ChangeMergeGuard
     pr = pr_facts or return pr_unreadable_violation
     base, sha, url = pr
     policy = base_policy(root, base, url)
-    return unreadable_violation(base) if policy == :unreadable
+    if policy == :unreadable
+      return match_head_violation(sha) || (phone_override?(root, base, sha) ? nil : unreadable_violation(base))
+    end
     return nil if policy.nil?
 
     unbound = match_head_violation(sha)
     return unbound if unbound
 
     carve_out = carve_out_violation(policy, base, sha, url)
-    return carve_out if carve_out
+    return carve_out if carve_out && !(@unclassified && phone_override?(root, base, sha))
     return nil unless policy.protects?(base)
     # An override counts only when its proof stands (ChangeGateCheck#overridden?).
     return nil if ChangeGateCheck.new(sha: sha, profile: policy.profile_for(base), root: root,
@@ -178,6 +180,7 @@ class ChangeMergeGuard
       "--type carve-out --pr-url #{url || '<pr-url>'} --summary <what and why>, add --no-wait, post the link, then start approval_console.rb record <id> as a background task (run_in_background) so the session is woken on the decision (never ask the human to type approved), then merge with " \
       "--match-head-commit #{sha}. #{escape_note}"
   rescue StandardError => e
+    @unclassified = true
     "the PR could not be classified (#{e.message}) against the carve-out paths; the guard fails closed. #{escape_note}"
   end
 
@@ -322,6 +325,20 @@ class ChangeMergeGuard
   # The PR was read but its base branch's CHANGE.md could not be fetched or
   # parsed: whether the target is governed is unknown, so it denies wherever
   # the merge runs.
+  # When the fetch-backed checks cannot run (the base CHANGE.md is unreadable
+  # or the PR cannot be classified), a phone-approved override for this exact
+  # head still unblocks the merge, so the phone path works when the network
+  # does not. The proof must be passkey level, checked against the pins of
+  # CHANGE.md at the local origin/<base> (never the working tree, which the PR
+  # controls). With no readable base policy there, nothing is waived.
+  def phone_override?(root, base, sha)
+    local = ChangePolicy.for_ref(root, "origin/#{base}") or return false
+    ChangeGateCheck.new(sha: sha, profile: local.profile_for(base), root: root, proof_level: 'passkey',
+                        proof_pins: local.approval_pins, scope: 'merge').overridden?
+  rescue StandardError
+    false
+  end
+
   def unreadable_violation(base)
     "merge into '#{base}' is gated: the base branch's CHANGE.md could not be read " \
       "(fetch or git show failed), so this guard fails closed rather than judge the merge " \
