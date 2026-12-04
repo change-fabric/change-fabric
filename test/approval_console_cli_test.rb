@@ -482,6 +482,68 @@ class ApprovalConsoleRecordVerbTest < Minitest::Test
     assert_nil ChangeOverrideStore.new(SHA).read
   end
 
+  def tap_rows = TapLedger.new(repo_id: REPO).rows
+
+  def test_record_writes_an_approved_ledger_row_dated_by_the_signed_approval_time
+    rid = submit(override_attrs)
+    status, = cli([ "record", rid ])
+    assert_equal 0, status
+    row = tap_rows.find { |r| r["event"] == "approved" }
+    assert_equal [ "override", rid, "acme/widgets", SHA ], row.values_at("type", "request_id", "repo", "sha")
+    assert_match(/\A\d{4}-\d\d-\d\dT/, row["approved_at"])
+  end
+
+  def test_repeated_record_calls_leave_one_approval_in_the_report
+    rid = submit(override_attrs)
+    2.times { assert_equal 0, cli([ "record", rid ]).first }
+    approved = tap_rows.select { |r| r["event"] == "approved" && r["request_id"] == rid }
+    assert_operator approved.size, :>=, 1
+    assert_equal 1, approved.map { |r| r["request_id"] }.uniq.size
+  end
+
+  def test_a_failed_ledger_write_never_changes_the_exit_code
+    rid = submit(override_attrs)
+    FileUtils.mkdir_p(File.join(@home, ".claude", "cf", "change"))
+    File.write(File.join(@home, ".claude", "cf", "change", "taps"), "in the way")
+    status, _out, err = cli([ "record", rid ])
+    assert_equal 0, status, err
+    assert_match(/tap ledger not written/, err)
+    assert_equal ChangeOverrideStore.new(SHA).read["policy_sha"], POLICY_SHA
+  end
+
+  def test_denied_and_expired_records_write_their_rows
+    rid = submit(override_attrs)
+    denied = Object.new
+    denied.define_singleton_method(:proof) { |_id| { "status" => "denied" } }
+    status = ApprovalConsoleCli.run([ "record", rid ], stdin: NoTty.new(false), stdout: StringIO.new, stderr: StringIO.new,
+                                                      env: { "CLAUDECODE" => "1" }, store: @store, tty_open: -> { }, parents: -> { [ "claude" ] },
+                                                      io: remote_io.merge(client: denied, authority: authority))
+    assert_equal 3, status
+    assert_equal "denied", tap_rows.last["event"]
+    rid2 = submit(override_attrs)
+    io = remote_io.merge(client: client, authority: authority, sleeper: ->(_s) { @now += 1000 })
+    status = ApprovalConsoleCli.run([ "record", rid2 ], stdin: NoTty.new(false), stdout: StringIO.new, stderr: StringIO.new,
+                                                       env: { "CLAUDECODE" => "1" }, store: @store, tty_open: -> { }, parents: -> { [ "claude" ] }, io: io)
+    assert_equal 4, status
+    assert_equal [ "expired", rid2 ], tap_rows.last.values_at("event", "request_id")
+  end
+
+  def test_a_request_writes_a_requested_row_and_a_refusal_writes_a_refused_row
+    checkout = grant_checkout
+    healthy_host do
+      script = File.join(@home, "x.sh")
+      File.write(script, "echo\n")
+      base = [ "request", "--type", "run-script", "--script", script, "--title", "t", "--repo", checkout, "--no-wait" ]
+      status, out, err = cli(base)
+      assert_equal 0, status, err
+      rid = JSON.parse(out)["request_id"]
+      assert_equal [ "requested", "run-script", rid ], tap_rows.last.values_at("event", "type", "request_id")
+      assert_equal 2, cli(base + %w[--ttl 3600]).first
+      assert_equal [ "refused", "run-script", nil ], tap_rows.last.values_at("event", "type", "request_id")
+      assert_match(/outside 60 to 900/, tap_rows.last["detail"])
+    end
+  end
+
   # The host-health preflight wants the read guard installed.
   def healthy_host
     guard = File.join(@home, ApprovalConsole::HostHealth::GUARD)

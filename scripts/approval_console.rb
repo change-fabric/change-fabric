@@ -23,6 +23,7 @@ require_relative 'change_policy'
 require_relative 'change_pr_facts'
 require_relative 'change_prod_autopilot_ref'
 require_relative 'cf_project_identity'
+require_relative 'tap_ledger'
 
 # The approval console CLI.
 #
@@ -127,7 +128,11 @@ module ApprovalConsoleCli
     return refuse(ctx.stderr, 'request', unrouted) if unrouted
 
     refusal = resolve_renewal(opts, ctx) || request_refusal(opts, ctx)
-    return refuse(ctx.stderr, 'request', refusal) if refusal
+    if refusal
+      ledger_row(ctx, repo_id: CfProjectIdentity.for(File.expand_path(opts[:repo] || Dir.pwd)).id, event: 'refused', type: opts[:type],
+                      detail: refusal)
+      return refuse(ctx.stderr, 'request', refusal)
+    end
 
     attrs = request_attrs(opts, ctx.io[:gh], ctx.io[:fetch_url])
     client = ctx.client
@@ -135,6 +140,7 @@ module ApprovalConsoleCli
     ctx.stderr.puts "[approval_console] approve on your phone: #{url}"
     ctx.stderr.puts "[approval_console] #{window_line(body)}"
     mark_renewal(opts, body, ctx)
+    ledger_body(ctx, body, 'requested')
     if opts[:no_wait]
       id = ApprovalConsole::Canonical.parse(body)['request_id']
       ctx.stdout.puts JSON.generate('request_id' => id, 'url' => url)
@@ -519,9 +525,45 @@ module ApprovalConsoleCli
   # default branch's policy for the repo at --repo (default: cwd) and writes
   # the store for its signed type.
   def record(args, ctx)
+    seen = {}
+    code = record_flow(args, ctx, seen)
+    outcome = { EXIT_DENIED => 'denied', EXIT_EXPIRED => 'expired', 0 => 'approved' }[code]
+    ledger_body(ctx, seen[:body], outcome, approved_at: seen[:proof] && signed_approval_time(seen[:proof])) if outcome && seen[:body]
+    code
+  end
+
+  # Writes one tap ledger row for a signed request body. A ledger error never
+  # changes an exit code: one stderr line, and the report's reconciliation
+  # against the receipt stores catches the missing row.
+  def ledger_body(ctx, body, event, approved_at: nil)
+    parsed = ApprovalConsole::Canonical.parse(body)
+    window = parsed['type'] == 'autopilot' && event == 'approved' ? ApprovalConsole::Canonical.body_sha256(body) : nil
+    ledger_row(ctx, repo_id: parsed['repo'], event: event, type: parsed['type'], request_id: parsed['request_id'], sha: parsed['sha'],
+                    window_id: window, approved_at: approved_at)
+  rescue StandardError => e
+    ctx.stderr.puts "[approval_console] tap ledger not written: #{e.message}"
+  end
+
+  def ledger_row(ctx, **row)
+    TapLedger.append(**row, now: ctx.clock.call)
+  rescue StandardError => e
+    ctx.stderr.puts "[approval_console] tap ledger not written: #{e.message}"
+  end
+
+  # The approval time the console signed into the receipt, not the time of
+  # this record call.
+  def signed_approval_time(proof)
+    JSON.parse(proof.dig('receipt', 'payload').to_s)['accepted_at']
+  rescue JSON::ParserError, TypeError
+    nil
+  end
+
+  def record_flow(args, ctx, seen)
     root = repo_opt(args = args.dup)
     body = ctx.store.saved_request(args.first)
     return refuse(ctx.stderr, 'record', 'no request with that id was made from this machine') unless body
+
+    seen[:body] = body
 
     watch_note(body, ctx.stderr)
     authority = ctx.authority == :default ? ApprovalConsole::Recorder.authority_for(root) : ctx.authority
@@ -534,6 +576,7 @@ module ApprovalConsoleCli
                                                 sleeper: ctx.sleeper, clock: ctx.clock)
     return refuse(ctx.stderr, 'record', waited.error, code: wait_code(waited)) unless waited.ok?
 
+    seen[:proof] = waited.proof
     publisher = ctx.io[:autopilot_publisher] || ChangeProdAutopilotRef.publisher(root)
     result = ApprovalConsole::Recorder.new(authority: authority, store: ctx.store, clock: ctx.clock, autopilot_publisher: publisher)
                                       .record(waited.proof, expected: expected)
