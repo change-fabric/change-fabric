@@ -264,3 +264,168 @@ class ChangePrFactsLocalChangeTest < Minitest::Test
     assert_includes api_call, "repos/up/proj/git/ref/heads/main"
   end
 end
+
+# The patch fingerprint (phase 6): the SHA-256 of the diff of the locally
+# computed merge base against the exact head, nil when it would be ambiguous
+# (git fixture repos, no network).
+class ChangePrFactsPatchSha256Test < Minitest::Test
+  include PrGitFixture
+
+  LIB = (1..20).map { |n| "line #{n}\n" }.join
+
+  def setup
+    @dir = File.realpath(Dir.mktmpdir)
+    @state = File.join(@dir, "state")
+    @env = ENV.to_h
+    @home = ENV["HOME"]
+    ENV["HOME"] = File.join(@dir, "home").tap { |h| FileUtils.mkdir_p(h) }
+    @count = 0
+  end
+
+  def teardown
+    ENV["HOME"] = @home
+    ENV.keys.grep(/\AGIT_/).each { |key| ENV.delete(key) }
+    @env.each { |key, value| ENV[key] = value if key.start_with?("GIT_") }
+    FileUtils.remove_entry(@dir)
+  end
+
+  def fixture(base: { "lib.txt" => LIB, "other.txt" => "o\n" }, pr_files: { "lib.txt" => LIB.sub("line 5\n", "line five\n") }, delete: [])
+    fx = build_pr_fixture(File.join(@dir, "fx#{@count += 1}").tap { |d| FileUtils.mkdir_p(d) }, base: base, pr_files: pr_files)
+    unless delete.empty?
+      git!(fx[:origin], "checkout", "-q", "pr")
+      git!(fx[:origin], "rm", "-q", *delete)
+      git!(fx[:origin], "commit", "-q", "-m", "delete")
+      fx[:head_sha] = git!(fx[:origin], "rev-parse", "HEAD")
+      git!(fx[:origin], "checkout", "-q", "main")
+    end
+    fx
+  end
+
+  def fingerprint(fx, head: fx[:head_sha])
+    change = ChangePrFacts.local_change(url: PrGitFixture::PR_URL, head_sha: head, base_branch: "main", remote_url: fx[:origin],
+                                        gh: fake_api(fx), state_dir: @state, patch: true)
+    ChangePrFacts.patch_sha256(change)
+  end
+
+  def commit_on(fx, branch, files, message: "more")
+    git!(fx[:origin], "checkout", "-q", branch)
+    write_files!(fx[:origin], files)
+    git!(fx[:origin], "add", "-A")
+    git!(fx[:origin], "commit", "-q", "-m", message)
+    git!(fx[:origin], "rev-parse", "HEAD").tap { git!(fx[:origin], "checkout", "-q", "main") }
+  end
+
+  def rebase_onto_main(fx)
+    git!(fx[:origin], "checkout", "-q", "pr")
+    git!(fx[:origin], "rebase", "-q", "main")
+    git!(fx[:origin], "rev-parse", "HEAD").tap { git!(fx[:origin], "checkout", "-q", "main") }
+  end
+
+  # A new head for the PR branch with `path` rewritten (the old head stays fetchable by sha).
+  def edited(fx, text, path: "lib.txt")
+    git!(fx[:origin], "checkout", "-q", "pr")
+    write_files!(fx[:origin], path => text)
+    git!(fx[:origin], "add", "-A")
+    git!(fx[:origin], "commit", "-q", "--amend", "-m", "pr edited")
+    git!(fx[:origin], "rev-parse", "HEAD").tap { git!(fx[:origin], "checkout", "-q", "main") }
+  end
+
+  def test_the_value_is_64_hex_for_an_ordinary_edit
+    assert_match(/\A\h{64}\z/, fingerprint(fixture))
+  end
+
+  def test_a_rebase_onto_a_base_that_changed_other_files_keeps_the_value
+    fx = fixture
+    before = fingerprint(fx)
+    commit_on(fx, "main", { "other.txt" => "moved\n" }, message: "later")
+    rebased = rebase_onto_main(fx)
+    refute_equal fx[:head_sha], rebased
+    assert_equal before, fingerprint(fx, head: rebased)
+  end
+
+  def test_a_one_space_change_changes_the_value
+    fx = fixture
+    refute_equal fingerprint(fx), fingerprint(fx, head: edited(fx, LIB.sub("line 5\n", "line five \n")))
+  end
+
+  def test_an_added_line_changes_the_value
+    fx = fixture
+    refute_equal fingerprint(fx), fingerprint(fx, head: edited(fx, LIB.sub("line 5\n", "line five\nextra\n")))
+  end
+
+  def test_a_changed_context_line_changes_the_value
+    fx = fixture
+    changed = LIB.sub("line 5\n", "line five\n").sub("line 7\n", "line seven\n")
+    refute_equal fingerprint(fx), fingerprint(fx, head: edited(fx, changed))
+  end
+
+  def test_a_changed_path_changes_the_value
+    other = fixture(base: { "lib2.txt" => LIB, "other.txt" => "o\n" }, pr_files: { "lib2.txt" => LIB.sub("line 5\n", "line five\n") })
+    refute_equal fingerprint(fixture), fingerprint(other)
+  end
+
+  def test_a_base_that_changed_one_of_the_prs_own_files_gives_a_different_value
+    fx = fixture
+    before = fingerprint(fx)
+    commit_on(fx, "main", { "lib.txt" => LIB.sub("line 18\n", "line eighteen\n") }, message: "base edits lib")
+    after = fingerprint(fx, head: rebase_onto_main(fx))
+    refute_nil after
+    refute_equal before, after
+  end
+
+  def test_duplicate_blocks_give_no_fingerprint_wherever_the_edit_sits
+    block = (1..7).map { |n| "dup #{n}\n" }.join
+    base = { "dup.txt" => "#{block}--\n#{block}", "other.txt" => "o\n" }
+    first = fixture(base: base, pr_files: { "dup.txt" => "#{block.sub("dup 4\n", "dup four\n")}--\n#{block}" })
+    second = fixture(base: base, pr_files: { "dup.txt" => "#{block}--\n#{block.sub("dup 4\n", "dup four\n")}" })
+    assert_nil fingerprint(first)
+    assert_nil fingerprint(second)
+  end
+
+  def test_a_post_image_block_that_fits_two_places_gives_nil
+    copy = "a\nb\nc\nX\nd\ne\nf\n"
+    base = { "dup.txt" => "a\nb\nc\nd\ne\nf\n--\n#{copy}" }
+    assert_nil fingerprint(fixture(base: base, pr_files: { "dup.txt" => "#{copy}--\n#{copy}" }))
+  end
+
+  def test_a_new_file_has_a_fingerprint_with_the_pre_image_side_skipped
+    assert_match(/\A\h{64}\z/, fingerprint(fixture(pr_files: { "docs/new.md" => "one\ntwo\nthree\n" })))
+  end
+
+  def test_a_deleted_file_has_a_fingerprint_with_the_post_image_side_skipped
+    assert_match(/\A\h{64}\z/, fingerprint(fixture(pr_files: { "extra.txt" => "x\n" }, delete: [ "lib.txt" ])))
+  end
+
+  def test_a_binary_change_gives_nil
+    assert_nil fingerprint(fixture(pr_files: { "blob.bin" => "a\0b\0\1\2\3".b }))
+  end
+
+  def test_an_empty_diff_gives_nil
+    fx = fixture
+    assert_nil fingerprint(fx, head: fx[:base_sha])
+  end
+
+  def test_the_uniqueness_scan_checks_the_deadline_while_it_runs
+    file = Array.new(5000) { |n| "line #{n}\n".b }
+    checks = 0
+    assert_raises(ChangePrFacts::TimedOut) do
+      ChangePrFacts.occurrences(file, [ "nothing\n".b ], -> { (checks += 1) > 2 ? raise(ChangePrFacts::TimedOut, "spent") : 1 })
+    end
+    assert_operator checks, :>, 2
+  end
+
+  def test_the_value_is_not_computed_unless_asked_for
+    fx = fixture
+    change = ChangePrFacts.local_change(url: PrGitFixture::PR_URL, head_sha: fx[:head_sha], base_branch: "main", remote_url: fx[:origin],
+                                        gh: fake_api(fx), state_dir: @state)
+    assert_nil ChangePrFacts.patch_sha256(change)
+  end
+
+  def test_each_head_gets_its_own_value_from_its_own_objects
+    fx = fixture
+    first = fingerprint(fx)
+    second = fingerprint(fx, head: edited(fx, LIB.sub("line 5\n", "line 5 b\n")))
+    refute_equal first, second
+    assert_equal first, fingerprint(fx)
+  end
+end

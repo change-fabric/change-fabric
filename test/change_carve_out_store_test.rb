@@ -34,6 +34,18 @@ class ChangeCarveOutStoreTest < Minitest::Test
     assert store.path(repo: REPO, pr: "612", sha: SHA).start_with?(File.join(@home, ".claude", "cf", "change", "carve_outs"))
   end
 
+  def test_the_patch_key_is_a_second_shape_that_never_answers_the_exact_key
+    patch = "e" * 64
+    store.record_patch(repo: REPO, pr: "612", patch_sha256: patch, proof: { "kind" => "k" }, policy_sha: "c" * 40, recorded_by: "t")
+    assert_equal "k", store.lookup_patch(repo: REPO, pr: "612", patch_sha256: patch).dig("proof", "kind")
+    assert_nil store.lookup_patch(repo: REPO, pr: "613", patch_sha256: patch)
+    assert_nil store.lookup_patch(repo: "repo:github.com/acme/other", pr: "612", patch_sha256: patch)
+    assert_nil store.lookup_patch(repo: REPO, pr: "612", patch_sha256: "f" * 64)
+    assert_nil store.lookup(repo: REPO, pr: "612", sha: SHA)
+    write
+    assert_nil store.lookup_patch(repo: REPO, pr: "612", patch_sha256: SHA)
+  end
+
   def test_another_sha_repo_or_pr_finds_nothing
     write
     assert_nil store.lookup(repo: REPO, pr: "612", sha: "d" * 40)

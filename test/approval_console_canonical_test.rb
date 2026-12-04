@@ -108,6 +108,17 @@ class ApprovalConsoleCanonicalTest < Minitest::Test
     assert_raises(Canonical::Invalid) { Canonical.build(base.merge(carve_out_attrs.except(:files))) }
   end
 
+  def test_a_carve_out_may_carry_a_patch_fingerprint_of_64_lowercase_hex
+    base = step_attrs.reject { |key, _| key == :items }
+    sha = "ab" * 32
+    assert_equal sha, Canonical.parse(Canonical.build(base.merge(carve_out_attrs(patch_sha256: sha))))["patch_sha256"]
+    refute Canonical.parse(Canonical.build(base.merge(carve_out_attrs))).key?("patch_sha256"), "a body without the field keeps its meaning"
+    [ "AB" * 32, "ab" * 31, "xy" * 32, "", nil ].each do |bad|
+      assert_raises(Canonical::Invalid, bad.inspect) { Canonical.build(base.merge(carve_out_attrs(patch_sha256: bad))) }
+    end
+    assert_raises(Canonical::Invalid) { Canonical.build(base.merge(type: "override", reason: "r" * 20, patch_sha256: sha)) }
+  end
+
   def run_script_attrs(text: "echo hi\n", **over)
     { type: "run-script", script_text: text, script_sha256: Digest::SHA256.hexdigest(text.b), script_path: "/q/0001-x.sh", title: "x", account: nil,
       expires_at: "2026-11-18T12:15:00Z" }.merge(over)
