@@ -49,6 +49,8 @@ module ApprovalConsole
     class PinMismatch < StandardError; end
 
     FILE_MODE = 0o600
+    # Sidecar content marking a request saved by a bundle-capable install.
+    BUNDLE_CAPABLE = "bundle-v1"
     DIR_MODE = 0o700
     SEED_BYTES = 20
     LOCK_AFTER = 5
@@ -262,7 +264,12 @@ module ApprovalConsole
       write_atomic(request_path(request_id, "json"), body)
       rp = console_id
       write_atomic(request_path(request_id, "console"), rp) if self.class.rp_id?(rp)
+      write_atomic(request_path(request_id, "bundle"), BUNDLE_CAPABLE)
     end
+
+    # True when the request was saved by an install that can verify a bundled
+    # proof; a request saved earlier has no marker, so its watcher cannot.
+    def bundle_capable?(request_id) = request_file(request_id, 'bundle')&.strip == BUNDLE_CAPABLE
 
     # The rpId a saved request was sent to, or nil (unknown, or saved before
     # multi-console).

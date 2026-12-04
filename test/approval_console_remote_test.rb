@@ -135,6 +135,36 @@ class ApprovalConsoleRemoteTest < Minitest::Test
     assert_equal Totp.step_for(@now - 3), @store.status[:last_step], "the local fence mirrors the console's"
   end
 
+  def test_a_bundled_proof_checks_against_the_child_body_the_machine_saved
+    attrs = { "type" => "carve-out", "repo" => repo_id, "sha" => SHA, "profile" => nil, "summary" => "merge",
+              "pr_url" => "https://github.com/a/b/pull/1", "pr_title" => "T", "base" => "main", "files" => [ "a.rb" ] }
+    body = ApprovalConsole::Remote.build_body(attrs, @store, now: @now)
+    parsed = Canonical.parse(body)
+    kid = { "body_sha256" => Canonical.body_sha256(body), "request_id" => parsed["request_id"], "type" => "carve-out" }
+    bundle = Canonical.build(attrs.except("files", "pr_url", "pr_title", "base").merge("type" => "bundle", "summary" => "x", "children" => [ kid ], "machine_id" => mid,
+                                                                                    "request_id" => SecureRandom.uuid, "created_at" => @now.iso8601, "expires_at" => (@now + 600).iso8601))
+    selection = Canonical.selection(bundle, [ kid["body_sha256"] ])
+    proof = { "kind" => "webauthn+totp", "body" => body, "totp_step" => 5, "bundle" => { "body" => bundle, "selection" => selection } }.merge(@passkey.assert(selection, rp_id: HOST))
+    assertion = Digest::SHA256.hexdigest(%w[authenticator_data client_data_json signature].map { |k| proof[k].tr("-_", "+/").then { |t| (t + "=" * ((4 - t.length % 4) % 4)).unpack1("m0") } }.join)
+    proof["receipt"] = @signer.receipt({ "v" => 1, "kind" => "webauthn+totp", "machine_id" => mid, "request_id" => parsed["request_id"], "body_sha256" => kid["body_sha256"],
+                                       "assertion_sha256" => assertion, "totp_step" => 5, "channel" => "console", "accepted_at" => @now.iso8601,
+                                       "bundle_sha256" => Canonical.body_sha256(bundle), "selection_sha256" => Canonical.body_sha256(selection) })
+    expected = ApprovalConsole::Remote.expected(attrs, mid)
+    assert_nil ApprovalConsole::Remote.check(proof, body, expected, @store, kind: "webauthn+totp")
+    other = Canonical.build(attrs.merge("request_id" => SecureRandom.uuid, "machine_id" => mid, "created_at" => @now.iso8601, "expires_at" => (@now + 600).iso8601, "files" => [ "z.rb" ]))
+    assert_equal "the proof is for a different body", ApprovalConsole::Remote.check(proof, other, expected, @store, kind: "webauthn+totp")
+  end
+
+  def test_a_saved_request_is_marked_bundle_capable
+    id = SecureRandom.uuid
+    refute @store.bundle_capable?(id)
+    @store.save_request(id, "{}")
+    assert @store.bundle_capable?(id)
+    refute @store.bundle_capable?("not-an-id")
+    File.write(File.join(@store.dir, "requests", "#{id}.bundle"), "other")
+    refute @store.bundle_capable?(id)
+  end
+
   def test_remote_wait_reports_an_expired_request
     sleeper = ->(_s) { @now += 1000 }
     result = ApprovalConsole::Remote.approve(step_attrs, store: @store, client: client, out: StringIO.new, sleeper: sleeper, clock: -> { @now })

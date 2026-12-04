@@ -60,8 +60,9 @@ module ApprovalConsole
       step = proof['totp_step']
       raise Reject, 'totp_step is not a non-negative integer' unless step.is_a?(Integer) && step >= 0
 
-      assertion = kind == 'webauthn+totp' ? check_assertion(proof, raw) : nil
-      level = check_receipt(proof, kind, [ raw, body ], assertion, step)
+      bundle = proof.key?('bundle') ? check_bundle(proof, kind, raw, body) : nil
+      assertion = kind == 'webauthn+totp' ? check_assertion(proof, bundle ? bundle[:selection] : raw) : nil
+      level = check_receipt(proof, kind, [ raw, body ], assertion, step, bundle)
       raise Reject, 'a console receipt is required' if require_receipt && level != :receipt
 
       Result.new(ok: true, level: level, totp_step: step)
@@ -218,7 +219,35 @@ module ApprovalConsole
       false
     end
 
-    def check_receipt(proof, kind, bodies, assertion, step)
+    # A bundled proof is a child proof plus the bundle body and the selection
+    # the passkey signed. Returns the strings the assertion and receipt bind.
+    def check_bundle(proof, kind, raw, body)
+      info = proof['bundle']
+      raise Reject, 'bundle is not an object' unless info.is_a?(Hash) && info['body'].is_a?(String) && info['selection'].is_a?(String)
+      raise Reject, 'a bundled proof needs a passkey assertion' unless kind == 'webauthn+totp'
+      raise Reject, 'child type is not bundlable' unless Canonical::BUNDLABLE.include?(body['type'])
+
+      parent = Canonical.parse(info['body'])
+      raise Reject, 'bundle body is not a bundle' unless parent['type'] == 'bundle'
+      raise Reject, 'bundle machine does not match the child' unless parent['machine_id'] == body['machine_id']
+
+      selection = Canonical.parse_selection(info['selection'])
+      raise Reject, 'selection is for a different bundle' unless selection['bundle_sha256'] == Canonical.body_sha256(info['body'])
+
+      match_selected(parent, selection['selected'], body, Canonical.body_sha256(raw))
+      { body: info['body'], selection: info['selection'] }
+    end
+
+    def match_selected(parent, selected, body, hash)
+      listed = parent['children'].to_h { |child| [ child['body_sha256'], child ] }
+      raise Reject, 'a selected hash is not in the bundle' unless (selected - listed.keys).empty?
+      raise Reject, 'the child is not in the signed selection' unless selected.include?(hash)
+
+      entry = listed[hash]
+      raise Reject, 'the bundle entry does not match the child' unless entry['request_id'] == body['request_id'] && entry['type'] == body['type']
+    end
+
+    def check_receipt(proof, kind, bodies, assertion, step, bundle = nil)
       receipt = proof['receipt']
       return (assertion ? :passkey : :local) if receipt.nil?
 
@@ -230,7 +259,7 @@ module ApprovalConsole
         raise Reject, 'receipt signature does not verify'
       end
 
-      match_receipt(parse_payload(receipt['payload']), kind, bodies, assertion, step)
+      match_receipt(parse_payload(receipt['payload']), kind, bodies, assertion, step, bundle)
       :receipt
     rescue OpenSSL::PKey::PKeyError
       raise Reject, 'receipt signature does not verify'
@@ -247,7 +276,7 @@ module ApprovalConsole
       raise Reject, 'receipt payload is not valid JSON'
     end
 
-    def match_receipt(payload, kind, bodies, assertion, step)
+    def match_receipt(payload, kind, bodies, assertion, step, bundle = nil)
       raw, body = bodies
       channel = assertion ? 'console' : 'terminal'
       checks = {
@@ -255,6 +284,10 @@ module ApprovalConsole
         'body_sha256' => Canonical.body_sha256(raw), 'assertion_sha256' => assertion,
         'totp_step' => step, 'channel' => channel
       }
+      if bundle
+        checks['bundle_sha256'] = Canonical.body_sha256(bundle[:body])
+        checks['selection_sha256'] = Canonical.body_sha256(bundle[:selection])
+      end
       checks.each do |field, value|
         raise Reject, "receipt #{field} does not match the record" unless payload.key?(field) && payload[field] == value
       end
