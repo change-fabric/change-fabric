@@ -153,11 +153,46 @@ class ChangePrFactsLocalChangeTest < Minitest::Test
       ChangePrFacts.local_change(url: PrGitFixture::PR_URL, head_sha: @fx[:head_sha], base_branch: "main", gh: gh, git: spy, state_dir: @state)
     end
     args, kw = seen.find { |a, _| a.include?("fetch") }
-    assert_includes args, "https://github.com/acme/widgets"
+    assert_includes seen.find { |a, _| a.include?("remote.cf.url") }.first, "https://github.com/acme/widgets"
     assert_includes args, "protocol.https.allow=always"
     refute(seen.any? { |a, _| a.join(" ").include?("sekrit-token") }, "the token is never an argument")
     assert_match(/\AAuthorization: Basic /, kw[:auth].values.first)
     assert_equal [ "http.https://github.com/.extraheader" ], kw[:auth].keys
+  end
+
+  # The fetch is blobless, so a large repository is not cloned whole within the
+  # budget; every later call can lazily fetch a blob with the same auth.
+  def test_the_fetch_is_blobless_and_later_calls_carry_the_fetch_auth
+    seen = []
+    spy = lambda do |dir, *args, **kw|
+      seen << [ args, kw ]
+      args.include?("fetch") ? [ "", true ] : ChangePrFacts.run_git(dir, *args, **kw)
+    end
+    gh = ->(*args) { args.first(2) == %w[auth token] ? "sekrit-token\n" : raise(ChangePrFacts::Unreadable, "no") }
+    assert_raises(ChangePrFacts::Unreadable) do
+      ChangePrFacts.base_change_md(url: PrGitFixture::PR_URL, base_branch: "main", gh: gh, git: spy, state_dir: @state)
+    end
+    fetch_args, fetch_kw = seen.find { |a, _| a.include?("fetch") }
+    assert_includes fetch_args, "--filter=blob:none"
+    after = seen.drop_while { |a, _| !a.include?("fetch") }.drop(1)
+    refute_empty after
+    after.each do |args, kw|
+      assert_equal fetch_kw[:auth], kw[:auth], "git #{args.last(3).join(' ')} lacks the fetch auth"
+      assert_includes args, "protocol.https.allow=always"
+    end
+  end
+
+  def test_a_partial_fetch_lazily_reads_change_md_and_detects_renames
+    git!(@fx[:origin], "config", "uploadpack.allowFilter", "true")
+    git!(@fx[:origin], "config", "uploadpack.allowAnySHA1InWant", "true")
+    git!(@fx[:origin], "checkout", "-q", "main")
+    write_files!(@fx[:origin], "CHANGE.md" => "policy\n")
+    git!(@fx[:origin], "add", "-A")
+    git!(@fx[:origin], "commit", "-q", "-m", "policy")
+    text = ChangePrFacts.base_change_md(url: PrGitFixture::PR_URL, base_branch: "main", remote_url: @fx[:origin],
+                                        gh: fake_api(@fx), state_dir: @state)
+    assert_equal "policy\n", text
+    assert_equal [ "docs/a.md" ], files
   end
 
   def test_a_hostile_global_url_rewrite_has_no_effect
@@ -241,7 +276,7 @@ class ChangePrFactsLocalChangeTest < Minitest::Test
     calls = []
     fetches = []
     runner = lambda do |dir, *args, **kw|
-      fetches << [ args, kw ] if args.include?("fetch")
+      fetches << [ args, kw ] if args.include?("fetch") || args.include?("remote.cf.url")
       case args.find { |arg| %w[init check-ref-format fetch rev-parse ls-tree show].include?(arg) }
       when "rev-parse" then [ "#{tip}\n", true ]
       when "ls-tree" then [ "CHANGE.md\n", true ]
@@ -256,7 +291,7 @@ class ChangePrFactsLocalChangeTest < Minitest::Test
     text = ChangePrFacts.base_change_md(url: ghe_url, base_branch: "main", gh: gh, git: runner, state_dir: @state)
     assert_match(/change_policy/, text)
     assert_includes fetches.first.first, "https://ghe.example.com/up/proj"
-    assert_equal [ "http.https://ghe.example.com/.extraheader" ], fetches.first.last[:auth].keys
+    assert_equal [ "http.https://ghe.example.com/.extraheader" ], fetches.last.last[:auth].keys
     token_call = calls.find { |args| args.first(2) == %w[auth token] }
     api_call = calls.find { |args| args.first == "api" }
     assert_equal %w[--hostname ghe.example.com], token_call.last(2)

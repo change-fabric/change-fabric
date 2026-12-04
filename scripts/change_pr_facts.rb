@@ -101,8 +101,8 @@ module ChangePrFacts
   def local_change(url:, head_sha:, base_branch:, gh: method(:gh), remote_url: nil, git: method(:run_git), budget: Budget.new, state_dir: nil)
     raise Unreadable, "#{head_sha.inspect} is not a full commit sha" unless FULL_SHA.match?(head_sha.to_s)
 
-    with_fetched_base(url, base_branch, head_sha, gh, remote_url, git, budget, state_dir) do |dir, tip|
-      compare(git, dir, head_sha, tip, budget.method(:left))
+    with_fetched_base(url, base_branch, head_sha, gh, remote_url, git, budget, state_dir) do |dir, tip, remote_git|
+      compare(remote_git, dir, head_sha, tip, budget.method(:left))
     end
   end
 
@@ -110,15 +110,20 @@ module ChangePrFacts
   # branch has none (ungoverned). Read from the same scratch repository, fetch
   # and API cross-check as the change, never through the agent's git setup.
   def base_change_md(url:, base_branch:, gh: method(:gh), remote_url: nil, git: method(:run_git), budget: Budget.new, state_dir: nil)
-    with_fetched_base(url, base_branch, nil, gh, remote_url, git, budget, state_dir) do |dir, tip|
-      listed = checked(git, dir, 'ls-tree', '--name-only', tip, '--', 'CHANGE.md', timeout: budget.left)
-      listed.empty? ? nil : checked(git, dir, 'show', "#{tip}:CHANGE.md", strip: false, timeout: budget.left)
+    with_fetched_base(url, base_branch, nil, gh, remote_url, git, budget, state_dir) do |dir, tip, remote_git|
+      listed = checked(remote_git, dir, 'ls-tree', '--name-only', tip, '--', 'CHANGE.md', timeout: budget.left)
+      listed.empty? ? nil : checked(remote_git, dir, 'show', "#{tip}:CHANGE.md", strip: false, timeout: budget.left)
     end
   end
 
-  # Yields [scratch dir, fetched base tip] once the base branch (and the head,
-  # when given) are fetched into a scratch repository and the base tip matches
-  # the API's ref for the branch.
+  # Yields [scratch dir, fetched base tip, git runner] once the base branch (and
+  # the head, when given) are fetched into a scratch repository and the base tip
+  # matches the API's ref for the branch. The fetch is blobless
+  # (--filter=blob:none): a full fetch into the empty scratch repository is a
+  # whole clone, which on a large repository spends the budget on its own. Blobs
+  # a later step needs (CHANGE.md, rename detection) are fetched lazily from the
+  # same URL (the scratch repository's `cf` remote, the promisor), so the yielded runner carries the fetch's auth and https-only
+  # options on every call.
   def with_fetched_base(url, base_branch, head_sha, gh, remote_url, git, budget, state_dir)
     fetch_url, host, owner, name = canonical_remote(url, remote_url)
     with_scratch_repo(state_dir, git, budget) do |dir|
@@ -128,13 +133,15 @@ module ChangePrFacts
 
       auth = remote_url ? nil : fetch_auth(host, gh, budget)
       only_https = remote_url ? [] : %w[-c protocol.allow=never -c protocol.https.allow=always]
-      checked(git, dir, *only_https, 'fetch', '--quiet', '--no-tags', '--', fetch_url, "+refs/heads/#{base}:refs/cf/base", *head_sha,
-              auth: auth, timeout: budget.left, what: "fetch of #{base} from #{host}/#{owner}/#{name}")
-      tip = checked(git, dir, 'rev-parse', '--verify', 'refs/cf/base^{commit}', timeout: budget.left)
+      remote_git = ->(d, *args, **kw) { git.call(d, *only_https, *args, auth: auth, **kw) }
+      checked(git, dir, 'config', 'remote.cf.url', fetch_url, timeout: budget.left)
+      checked(remote_git, dir, 'fetch', '--quiet', '--no-tags', '--filter=blob:none', 'cf', "+refs/heads/#{base}:refs/cf/base", *head_sha,
+              timeout: budget.left, what: "fetch of #{base} from #{host}/#{owner}/#{name}")
+      tip = checked(remote_git, dir, 'rev-parse', '--verify', 'refs/cf/base^{commit}', timeout: budget.left)
       api_tip = api_base_tip(gh, host, owner, name, base, budget)
       raise Unreadable, "the fetched #{base} tip #{tip} is not the API's #{api_tip}" unless api_tip == tip
 
-      yield dir, tip
+      yield dir, tip, remote_git
     end
   end
 

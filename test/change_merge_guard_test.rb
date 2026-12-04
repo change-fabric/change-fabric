@@ -510,6 +510,20 @@ class ChangeMergeGuardCarveOutTest < Minitest::Test
     assert_match(/could not be classified \(gh api failed\)/, verdict(files: failing))
   end
 
+  # A fail-closed denial leads with the phone override an agent can start, and
+  # keeps the terminal and session-variable paths as fallbacks after it.
+  def test_a_fail_closed_denial_leads_with_the_phone_override
+    timed_out = ->(_url) { raise ChangePrFacts::TimedOut, "git did not finish within the merge check's time budget" }
+    message = verdict(files: timed_out)
+    phone = message.index("change_override.rb <sha> --remote --reason")
+    assert phone, message
+    assert_match(/run_in_background/, message)
+    assert_match(/post the console link/, message)
+    terminal = message.index("from their own terminal")
+    ungated = message.index("CF_ALLOW_UNGATED_MERGE=1")
+    assert terminal && ungated && phone < terminal && phone < ungated, message
+  end
+
   def test_a_pr_outside_the_carve_out_paths_is_unchanged
     assert_nil verdict("gh pr merge 612 --squash --match-head-commit #{HEAD}", files: [ "docs/a.md" ])
   end
