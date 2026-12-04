@@ -218,6 +218,63 @@ class ChangeTagGuardTest < Minitest::Test
     end
   end
 
+  # An autopilot signed for these families (nil for none), judged the way the
+  # real reader judges a match; records the matches it is asked about.
+  def with_family_autopilot(families)
+    asked = []
+    original = ChangeAutopilot.method(:waive!)
+    ChangeAutopilot.define_singleton_method(:waive!) do |_gate, match: {}, **_row|
+      asked << match
+      families.nil? || (match[:release_tag] && families.include?(match[:release_tag])) ? "a" * 64 : nil
+    end
+    yield asked
+  ensure
+    ChangeAutopilot.define_singleton_method(:waive!, original)
+  end
+
+  def test_a_family_narrowed_autopilot_waives_a_listed_family_and_denies_another
+    start_phone_console(now: Time.now.utc)
+    write_change_md(passkey_policy.sub("tag:skills/v*: { require_change_pass: true }",
+                                       "tag:skills/v*: { require_change_pass: true }\n    tag:spec/v*: { require_change_pass: true }"))
+    git("tag", "skills/v1.0.0")
+    git("tag", "spec/v1.0.0")
+    record_pass
+    with_repo_identity do
+      with_family_autopilot(%w[skills]) do |asked|
+        assert_nil release_verdict("git push origin skills/v1.0.0")
+        assert_match(/needs a phone release approval/, release_verdict("git push origin spec/v1.0.0"))
+        assert_equal [ { release_tag: "skills" }, { release_tag: "spec" } ], asked
+      end
+    end
+  end
+
+  def test_a_tag_with_no_family_prefix_is_asked_with_no_family_and_a_narrowed_window_denies_it
+    start_phone_console(now: Time.now.utc)
+    write_change_md(passkey_policy.sub("tag:skills/v*:", "tag:v*:"))
+    git("tag", "v1.0.0")
+    record_pass
+    with_repo_identity do
+      with_family_autopilot(%w[skills]) do |asked|
+        assert_match(/needs a phone release approval/, release_verdict("git push origin v1.0.0"))
+        assert_equal [ { release_tag: nil } ], asked
+      end
+      with_family_autopilot(nil) { assert_nil release_verdict("git push origin v1.0.0") }
+    end
+  end
+
+  def test_an_image_tag_is_denied_before_any_family_is_asked
+    start_phone_console(now: Time.now.utc)
+    write_change_md(passkey_policy.sub("tag:skills/v*:", "tag:image/v*:"))
+    git("tag", "image/v1.0.0")
+    record_pass
+    with_repo_identity do
+      with_family_autopilot(nil) do |asked|
+        assert_match(/needs a phone release approval/, release_verdict("git push origin image/v1.0.0"))
+        assert_empty asked
+      end
+    end
+  end
+
   def test_without_an_active_release_scope_the_tag_push_is_denied
     release_fixture
     with_repo_identity do

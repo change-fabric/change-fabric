@@ -247,7 +247,14 @@ class ChangeTagGuard
     return false unless repo == CfProjectIdentity.for(@root).id
 
     !ChangeAutopilot.waive!('release', project: @root, guard: 'change_tag_guard', detail: "tag #{tag} at #{sha}",
-                                       command: command, session: @event['session_id']).nil?
+                                       command: command, session: @event['session_id'], match: { release_tag: tag_family(tag) }).nil?
+  end
+
+  # The text before the first `/` when it is a valid family name, else nil. A
+  # window narrowed to some families admits only a tag with a listed family.
+  def tag_family(tag)
+    family, rest = tag.split('/', 2)
+    rest && family.match?(ApprovalConsole::Canonical::RELEASE_TAG_FAMILY) ? family : nil
   end
 
   def release_problem(policy, tag, sha)

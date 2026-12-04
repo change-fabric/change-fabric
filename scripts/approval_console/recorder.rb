@@ -180,7 +180,18 @@ module ApprovalConsole
       store(:autopilot, ChangeAutopilotStore).record(repo: expected['repo'], autopilot_id: Canonical.body_sha256(proof['body']), proof: proof,
                                                      policy_sha: policy_sha, recorded_by: @recorded_by)
       note = @autopilot_publisher&.call(proof, expected)
-      "autopilot for #{expected['scope_list'].join(', ')} until #{expected['autopilot_expires_at']}#{note ? " (#{note})" : ''}"
+      "autopilot for #{expected['scope_list'].join(', ')}#{autopilot_breadth(expected)} until #{expected['autopilot_expires_at']}#{note ? " (#{note})" : ''}"
+    end
+
+    # Generated from the signed body, so the line never reads narrower than
+    # what was signed: release covers every family but image unless narrowed.
+    def autopilot_breadth(expected)
+      scope = expected['scope_list']
+      parts = []
+      parts << (expected['release_tags'] ? "release tags: #{expected['release_tags'].join(', ')}" : 'release tags: every family except image') if scope.include?('release')
+      parts << 'any queued script with whatever credentials this machine holds' if scope.include?('run_script')
+      parts << 'locked paths: the guards, CHANGE.md, the autopilot and the console code' if scope.include?('carve_out_locked')
+      parts.empty? ? '' : " [#{parts.join('; ')}]"
     end
 
     def approvals(sha) = @stores[:approval]&.call(sha) || ChangeApprovalStore.new(sha)

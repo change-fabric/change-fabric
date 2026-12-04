@@ -102,7 +102,7 @@ module ApprovalConsoleCli
 
   def usage(stderr)
     stderr.puts 'usage: approval_console.rb totp-enroll | enroll --url URL --profile NAME | ' \
-                'request --type carve-out|release|override|run-script|grant|autopilot [--summary TEXT] [--expires 8h|ISO --scope a,b (grant, autopilot) | --renew AUTOPILOT_ID (autopilot)] [--script PATH --title TEXT [--account ID]] [--pr-url URL] [--tag TAG] ' \
+                'request --type carve-out|release|override|run-script|grant|autopilot [--summary TEXT] [--expires 8h|ISO --scope a,b (grant, autopilot) [--release-tags skills,spec (autopilot with release)] | --renew AUTOPILOT_ID (autopilot)] [--script PATH --title TEXT [--account ID]] [--pr-url URL] [--tag TAG] ' \
                 '[--reason TEXT] [--scope merge|tag] [--profile NAME] [--sha SHA] [--no-wait] [-- argv...] | ' \
                 'wait <request_id> [--repo PATH] | record <request_id> [--repo PATH] | sync [--repo PATH] | ' \
                 'verify <sha> [--repo PATH] [--profile NAME] | status [--repo PATH] | migrate | unlock'
@@ -190,6 +190,7 @@ module ApprovalConsoleCli
       o.on('--scope SCOPE') { |value| opts[:scope] = value }
       o.on('--expires WHEN') { |value| opts[:expires] = value }
       o.on('--renew ID') { |value| opts[:renew] = value }
+      o.on('--release-tags FAMILIES') { |value| opts[:release_tags] = value }
       o.on('--profile NAME') { |value| opts[:profile] = value }
       o.on('--repo PATH') { |value| opts[:repo] = value }
       o.on('--ttl SECONDS', Integer) { |value| opts[:ttl] = value }
@@ -239,6 +240,8 @@ module ApprovalConsoleCli
       return "--script, --title and --account belong to --type run-script; this request is --type #{type}"
     end
 
+    return '--release-tags belongs to --type autopilot' if opts[:release_tags] && type != 'autopilot'
+
     ceiling = ttl_ceiling(type)
     return if opts[:ttl].between?(60, ceiling)
 
@@ -284,7 +287,34 @@ module ApprovalConsoleCli
     return 'autopilot needs --expires: a duration such as 2h or a UTC time like 2026-11-24T23:00:00Z' unless expiry
     return 'autopilot --expires must be later than the request window (--ttl, default 1 hour)' unless expiry > opts[:now] + opts[:ttl]
 
-    "autopilot --expires is over #{ApprovalConsole::Canonical::AUTOPILOT_MAX_LIFETIME / 3600} hours away" if expiry - opts[:now] > ApprovalConsole::Canonical::AUTOPILOT_MAX_LIFETIME
+    return "autopilot --expires is over #{ApprovalConsole::Canonical::AUTOPILOT_MAX_LIFETIME / 3600} hours away" if expiry - opts[:now] > ApprovalConsole::Canonical::AUTOPILOT_MAX_LIFETIME
+
+    locked_refusal(opts, expiry) || release_tags_refusal(opts)
+  end
+
+  # Mirrors Canonical: the locked gate stands alone and lasts at most 24 hours.
+  def locked_refusal(opts, expiry)
+    return unless grant_scopes(opts).include?(ApprovalConsole::Canonical::LOCKED_GATE)
+
+    gate = ApprovalConsole::Canonical::LOCKED_GATE
+    max = ApprovalConsole::Canonical::AUTOPILOT_GATE_MAX_LIFETIME.fetch(gate)
+    return "#{gate} must be requested on its own" unless grant_scopes(opts) == [ gate ]
+
+    "#{gate} lasts at most #{max / 3600} hours" if expiry - opts[:now] > max
+  end
+
+  def release_tags(opts) = opts[:release_tags].to_s.split(',').map(&:strip).reject(&:empty?).uniq.sort
+
+  # Mirrors Canonical: 1 to 8 family names, never image, only with release.
+  def release_tags_refusal(opts)
+    return if opts[:release_tags].nil?
+
+    tags = release_tags(opts)
+    return '--release-tags needs --scope to include release' unless grant_scopes(opts).include?('release')
+    return '--release-tags never includes image: image/v* tags stay per-tag' if tags.include?('image')
+
+    valid = tags.size.between?(1, ApprovalConsole::Canonical::RELEASE_TAGS_MAX) && tags.all? { |tag| tag.match?(ApprovalConsole::Canonical::RELEASE_TAG_FAMILY) }
+    "--release-tags needs 1 to #{ApprovalConsole::Canonical::RELEASE_TAGS_MAX} tag family names matching #{ApprovalConsole::Canonical::RELEASE_TAG_FAMILY.source}, such as skills,spec" unless valid
   end
 
   GUARDRAIL_SENTENCE = 'carve_out also covers guardrail (locked) paths: the guards, CHANGE.md, the autopilot and the console code.'
@@ -296,6 +326,7 @@ module ApprovalConsoleCli
     return unless opts[:renew]
     return '--renew belongs to --type autopilot' unless opts[:type] == 'autopilot'
     return '--renew copies the gates of that window; it cannot be combined with --scope or --summary' if opts[:scope] || opts[:summary]
+    return '--renew copies the release tags of that window; it cannot be combined with --release-tags' if opts[:release_tags]
 
     root = File.expand_path(opts[:repo] || Dir.pwd)
     autopilot = ctx.io[:autopilot] ||
@@ -315,7 +346,10 @@ module ApprovalConsoleCli
     opts[:renewal] = window
     opts[:scope] = window.gates.join(',')
     opts[:expires] ||= ChangeAutopilotCLI::RENEW_EXPIRES
-    opts[:summary] = renewal_summary(window, grant_expiry(opts), opts[:now])
+    expiry = grant_expiry(opts)
+    return 'autopilot needs --expires: a duration such as 2h or a UTC time like 2026-11-24T23:00:00Z' unless expiry
+
+    opts[:summary] = renewal_summary(window, expiry, opts[:now])
     nil
   end
 
@@ -324,7 +358,8 @@ module ApprovalConsoleCli
   def renewal_summary(window, expiry, now)
     seconds = (expiry - now).to_i
     span = (seconds % 3600).zero? ? "#{seconds / 3600}h" : "#{seconds / 60}m"
-    "renew autopilot: #{window.gates.join(', ')}; replaces #{window.id[0, 12]} ending #{window.ends_at.utc.iso8601}; " \
+    tags = window.narrowing&.dig('release_tags')
+    "renew autopilot: #{window.gates.join(', ')}#{tags ? " (release tags: #{tags.join(', ')})" : ''}; replaces #{window.id[0, 12]} ending #{window.ends_at.utc.iso8601}; " \
       "new window #{span}, ends #{expiry.utc.iso8601}"
   end
 
@@ -410,6 +445,7 @@ module ApprovalConsoleCli
     { 'type' => 'autopilot', 'repo' => CfProjectIdentity.for(root).id, 'sha' => opts[:sha] || git_head(root), 'profile' => opts[:profile],
       'summary' => summary, 'scope_list' => scopes, 'autopilot_expires_at' => grant_expiry(opts).utc.iso8601 }
       .merge(opts[:renewal]&.narrowing || {})
+      .merge(opts[:release_tags].nil? ? {} : { 'release_tags' => release_tags(opts) })
   end
 
   def run_script_refusal(opts)
