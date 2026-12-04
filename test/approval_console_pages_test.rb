@@ -88,6 +88,15 @@ class ApprovalConsolePagesTest < Minitest::Test
     end
   end
 
+  def test_a_carve_out_fingerprint_is_a_verified_fact_with_its_own_label
+    html = render("carve-out", patch_sha256: "ab" * 32)
+    verified = zone(html, "verified")
+    assert_includes verified, "Survives a rebase with this exact diff"
+    assert_equal "ab" * 32, fields(verified).to_h["patch_sha256"]
+    refute_includes zone(html, "agent").to_s, "ab" * 32
+    refute_includes zone(render("carve-out"), "verified"), "Survives a rebase"
+  end
+
   def test_technical_echoes_are_labelled_and_carry_no_data_field
     html = render("carve-out")
     technical = zone(html, "technical")

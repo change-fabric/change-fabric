@@ -73,7 +73,7 @@ module ApprovalConsole
     # Fields a body may omit: an override with no scope unlocks both the merge
     # and the tag guard; with one, only that guard. Absent equals nil when a
     # verifier compares a body to its expected context.
-    OPTIONAL = { 'override' => %w[scope], 'autopilot' => %w[release_tags] }.freeze
+    OPTIONAL = { 'override' => %w[scope], 'autopilot' => %w[release_tags], 'carve-out' => %w[patch_sha256] }.freeze
     UNVERIFIED = 'unverified-'
 
     module_function
@@ -218,6 +218,7 @@ module ApprovalConsole
       errors << 'base is empty' unless nonempty?(body['base'])
       files = body['files']
       errors << "files must be a sorted, unique array of at most #{MAX_FILES} non-empty strings" unless files.is_a?(Array) && files.size <= MAX_FILES && files.all? { |f| nonempty?(f) } && files == files.uniq.sort
+      errors << 'patch_sha256 must be 64 lowercase hex' if body.key?('patch_sha256') && !body['patch_sha256'].to_s.match?(/\A[0-9a-f]{64}\z/)
       errors
     end
 

@@ -103,7 +103,7 @@ module ApprovalConsoleCli
 
   def usage(stderr)
     stderr.puts 'usage: approval_console.rb totp-enroll | enroll --url URL --profile NAME | ' \
-                'request --type carve-out|release|override|run-script|grant|autopilot [--summary TEXT] [--expires 8h|ISO --scope a,b (grant, autopilot) [--release-tags skills,spec (autopilot with release)] | --renew AUTOPILOT_ID (autopilot)] [--script PATH --title TEXT [--account ID]] [--pr-url URL] [--tag TAG] ' \
+                'request --type carve-out|release|override|run-script|grant|autopilot [--summary TEXT] [--expires 8h|ISO --scope a,b (grant, autopilot) [--release-tags skills,spec (autopilot with release)] | --renew AUTOPILOT_ID (autopilot)] [--script PATH --title TEXT [--account ID]] [--pr-url URL [--bind-patch]] [--tag TAG] ' \
                 '[--reason TEXT] [--scope merge|tag] [--profile NAME] [--sha SHA] [--no-wait] [-- argv...] | ' \
                 'wait <request_id> [--repo PATH] | record <request_id> [--repo PATH] | sync [--repo PATH] | ' \
                 'verify <sha> [--repo PATH] [--profile NAME] | status [--repo PATH] | migrate | unlock'
@@ -200,6 +200,7 @@ module ApprovalConsoleCli
       o.on('--profile NAME') { |value| opts[:profile] = value }
       o.on('--repo PATH') { |value| opts[:repo] = value }
       o.on('--ttl SECONDS', Integer) { |value| opts[:ttl] = value }
+      o.on('--bind-patch') { opts[:bind_patch] = true }
       o.on('--no-wait') { opts[:no_wait] = true }
     end.parse!(split ? args[0...split] : args.dup)
     opts[:ttl] ||= ApprovalConsole::Remote.default_ttl('type' => opts[:type])
@@ -247,6 +248,7 @@ module ApprovalConsoleCli
     end
 
     return '--release-tags belongs to --type autopilot' if opts[:release_tags] && type != 'autopilot'
+    return '--bind-patch belongs to --type carve-out' if opts[:bind_patch] && type != 'carve-out'
 
     ceiling = ttl_ceiling(type)
     return if opts[:ttl].between?(60, ceiling)
@@ -483,17 +485,21 @@ module ApprovalConsoleCli
     head = ChangePrFacts.head(opts[:pr_url], runner: gh)
     raise RequestRefused, "--sha #{opts[:sha]} is not the PR head #{head[:sha]}" if opts[:sha] && opts[:sha] != head[:sha]
 
-    files = carve_out_files(opts[:pr_url], head, gh, fetch_url)
+    change = carve_out_change(opts, head, gh, fetch_url)
     # A push, rebase or retarget between the two reads would pair this sha with
     # another head's files, so the head read again must be the same.
     raise RequestRefused, 'the PR head moved while its files were read; run the request again' unless ChangePrFacts.head(opts[:pr_url], runner: gh) == head
 
-    { 'type' => 'carve-out', 'repo' => ChangePrFacts.repo_id(opts[:pr_url]), 'sha' => head[:sha], 'profile' => opts[:profile],
-      'summary' => opts[:summary], 'pr_url' => opts[:pr_url], 'pr_title' => head[:title], 'base' => head[:base], 'files' => files }
+    body = { 'type' => 'carve-out', 'repo' => ChangePrFacts.repo_id(opts[:pr_url]), 'sha' => head[:sha], 'profile' => opts[:profile],
+             'summary' => opts[:summary], 'pr_url' => opts[:pr_url], 'pr_title' => head[:title], 'base' => head[:base], 'files' => change.files }
+    patch = opts[:bind_patch] ? ChangePrFacts.patch_sha256(change) : nil
+    patch ? body.merge('patch_sha256' => patch) : body
   end
 
-  def carve_out_files(pr_url, head, gh, fetch_url)
-    ChangePrFacts.local_change(url: pr_url, head_sha: head[:sha], base_branch: head[:base], gh: gh, remote_url: fetch_url).files
+  # --bind-patch also computes the patch fingerprint from the same local change.
+  def carve_out_change(opts, head, gh, fetch_url)
+    ChangePrFacts.local_change(url: opts[:pr_url], head_sha: head[:sha], base_branch: head[:base], gh: gh, remote_url: fetch_url,
+                               patch: opts[:bind_patch] ? true : false)
   rescue ChangePrFacts::Unreadable => e
     raise RequestRefused, "the PR's files could not be computed from its repository (#{e.message}); run the request again"
   end

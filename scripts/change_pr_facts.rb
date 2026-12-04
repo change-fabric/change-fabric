@@ -1,6 +1,7 @@
 #!/usr/bin/env ruby
 # frozen_string_literal: true
 
+require 'digest'
 require 'json'
 require 'fileutils'
 require 'open3'
@@ -86,7 +87,7 @@ module ChangePrFacts
   # What `local_change` found: `files` is the sorted, unique list with both names
   # of a rename; `entries` is git's own count of changed files with renames
   # detected, the number the API's changedFiles is compared with.
-  Change = Struct.new(:files, :entries)
+  Change = Struct.new(:files, :entries, :patch_sha256)
 
   # The files the exact commit `head_sha` changes against its merge base with
   # the PR's base branch, computed in a scratch bare repository the guard owns
@@ -98,12 +99,108 @@ module ChangePrFacts
   # exactly `head_sha`, and the locally computed merge base must be an ancestor
   # of the base tip. Any failure, including the budget, raises Unreadable.
   # `git` is the runner, `(dir, *args, auth:, timeout:) -> [stdout, ok]`.
-  def local_change(url:, head_sha:, base_branch:, gh: method(:gh), remote_url: nil, git: method(:run_git), budget: Budget.new, state_dir: nil)
+  #
+  # With `patch: true` the change also carries `patch_sha256`, the fingerprint
+  # of the diff (see `patch_sha256`), computed in the same scratch repository
+  # from the same head and base, so it can never describe another head.
+  def local_change(url:, head_sha:, base_branch:, gh: method(:gh), remote_url: nil, git: method(:run_git), budget: Budget.new, state_dir: nil, patch: false)
     raise Unreadable, "#{head_sha.inspect} is not a full commit sha" unless FULL_SHA.match?(head_sha.to_s)
 
     with_fetched_base(url, base_branch, head_sha, gh, remote_url, git, budget, state_dir) do |dir, tip|
-      compare(git, dir, head_sha, tip, budget.method(:left))
+      compare(git, dir, head_sha, tip, budget.method(:left), patch: patch)
     end
+  end
+
+  # The patch fingerprint of a `local_change(..., patch: true)` result: the
+  # SHA-256 hex of the exact diff bytes of the merge base against the head, each
+  # file's paths, modes and (through --full-index) before and after blob ids
+  # included, or nil when there is none: an empty or binary diff, a submodule,
+  # or a hunk whose pre-image or post-image block fits more than one place in
+  # its file. nil always means "no fingerprint": the exact-head rule applies.
+  def patch_sha256(change) = change.patch_sha256
+
+  PATCH_DIFF = %w[-c core.quotepath=true -c diff.algorithm=myers diff --no-ext-diff --no-textconv --no-color --no-renames --full-index -U3].freeze
+  HUNK_HEADER = /\A@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@/
+  GITLINK_MODE = '160000'
+
+  # The fingerprint rule, in the scratch repository holding both commits.
+  def fingerprint(git, dir, base, head_sha, left)
+    diff = checked(git, dir, *PATCH_DIFF, base, head_sha, '--', strip: false, timeout: left.call).b
+    return nil if diff.empty? || diff.match?(/^(Binary files |GIT binary patch)/n)
+
+    raw = checked(git, dir, 'diff', '--raw', '-z', '--no-ext-diff', '--no-renames', '--full-index', base, head_sha, '--', strip: false, timeout: left.call).b
+    entries = raw_entries(raw)
+    chunks = diff.split(/^diff --git /n).reject(&:empty?)
+    return nil unless entries && chunks.size == entries.size
+    return nil if entries.any? { |entry| entry[:modes].include?(GITLINK_MODE) }
+
+    ok = chunks.zip(entries).all? { |chunk, entry| hunks_unique?(git, dir, chunk, entry, base, head_sha, left) }
+    ok ? Digest::SHA256.hexdigest(diff) : nil
+  end
+
+  # [{ path:, status:, modes: }] in diff order from `git diff --raw -z`; nil
+  # when the output is not the expected shape.
+  def raw_entries(raw)
+    tokens = raw.split("\0")
+    entries = []
+    until tokens.empty?
+      meta = tokens.shift.to_s.split(' ')
+      path = tokens.shift
+      return nil unless meta.size == 5 && meta.first.start_with?(':') && path && !path.empty?
+
+      entries << { path: path, status: meta.last[0], modes: [ meta[0][1..], meta[1] ] }
+    end
+    entries
+  end
+
+  # True when every hunk's pre-image block and post-image block occur exactly
+  # once, as consecutive lines, in the file's pre-image and post-image. A new
+  # file has no pre-image and a deleted file no post-image: that side is skipped.
+  def hunks_unique?(git, dir, chunk, entry, base, head_sha, left)
+    blocks = hunk_blocks(chunk)
+    return true if blocks.empty?
+
+    path = entry[:path].dup.force_encoding(Encoding::UTF_8)
+    sides = { pre: entry[:status] == 'A' ? nil : base, post: entry[:status] == 'D' ? nil : head_sha }
+    files = sides.transform_values do |commit|
+      commit && checked(git, dir, 'show', "#{commit}:#{path}", strip: false, timeout: left.call).b.each_line.to_a
+    end
+    blocks.all? do |block|
+      block.all? { |side, lines| files[side].nil? || lines.empty? || occurrences(files[side], lines) == 1 }
+    end
+  end
+
+  # One { pre: [lines], post: [lines] } per hunk, each line with its newline
+  # (none when git marks "No newline at end of file").
+  def hunk_blocks(chunk)
+    blocks = []
+    current = nil
+    touched = []
+    chunk.each_line("\n") do |raw|
+      line = raw.chomp("\n")
+      if HUNK_HEADER.match?(line)
+        current = { pre: [], post: [] }
+        blocks << current
+      elsif current && line.start_with?('\\')
+        touched.each { |lines| lines[-1] = lines[-1].chomp("\n") }
+      elsif current
+        touched = { ' ' => %i[pre post], '-' => %i[pre], '+' => %i[post] }.fetch(line[0], []).map { |side| current[side] }
+        touched.each { |lines| lines << "#{line[1..]}\n".b }
+      end
+    end
+    blocks
+  end
+
+  # How many places `block` occurs in `file` as consecutive lines (stops at two).
+  def occurrences(file, block)
+    count = 0
+    (0..(file.size - block.size)).each do |start|
+      next unless file[start] == block.first && file[start, block.size] == block
+
+      count += 1
+      break if count > 1
+    end
+    count
   end
 
   # The text of CHANGE.md at the tip of the PR's base branch, or nil when the
@@ -138,7 +235,7 @@ module ChangePrFacts
     end
   end
 
-  def compare(git, dir, head_sha, tip, left)
+  def compare(git, dir, head_sha, tip, left, patch: false)
     fetched = checked(git, dir, 'rev-parse', '--verify', "#{head_sha}^{commit}", timeout: left.call)
     raise Unreadable, "#{head_sha} is not the commit fetched" unless fetched == head_sha
 
@@ -151,7 +248,7 @@ module ChangePrFacts
     raise Unreadable, "#{head_sha} changes #{files.size} files; at most #{MAX_FILES} can be signed" if files.size > MAX_FILES
 
     entries = checked(git, dir, *diff, merge_base, head_sha, '--', strip: false, timeout: left.call).split("\0").reject(&:empty?).size
-    Change.new(files, entries)
+    Change.new(files, entries, patch ? fingerprint(git, dir, merge_base, head_sha, left) : nil)
   end
 
   # [fetch url, host, owner, name]: https://<host>/<owner>/<repo> from the PR URL

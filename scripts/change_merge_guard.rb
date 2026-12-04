@@ -188,21 +188,48 @@ class ChangeMergeGuard
     repo = ChangePrFacts.repo_id(url)
     number = ChangePrFacts.parse_url(url).last
     record = carve_out_store.lookup(repo: repo, pr: number, sha: sha)
-    return "no phone-approved carve-out is recorded for head #{sha[0, 12]}." unless record
+    return fingerprint_problem(policy, base, sha, url, files) unless record
 
     receipt_problem(record['proof'], policy, repo: repo, sha: sha, url: url, base: base, files: files)
   end
 
-  def receipt_problem(proof, policy, repo:, sha:, url:, base:, files:)
+  # `sha` is the head the receipt approved: the merged head on the exact path,
+  # the signed one on the fingerprint path, where `patch` is the recomputed
+  # fingerprint. On the exact path the signed fingerprint, when there is one,
+  # passes through like the other signed text.
+  def receipt_problem(proof, policy, repo:, sha:, url:, base:, files:, patch: :signed)
     signed = ApprovalConsole::Canonical.parse(proof.is_a?(Hash) ? proof['body'] : nil)
     expected = { 'type' => 'carve-out', 'repo' => repo, 'sha' => sha, 'profile' => signed['profile'], 'summary' => signed['summary'],
-                 'pr_url' => url, 'pr_title' => signed['pr_title'], 'base' => base, 'files' => files }
+                 'pr_url' => url, 'pr_title' => signed['pr_title'], 'base' => base, 'files' => files,
+                 'patch_sha256' => patch == :signed ? signed['patch_sha256'] : patch }
     check = ApprovalConsole::ProofCheck.new(level: 'passkey', store: proof_store, pins: policy.approval_pins, now: Time.now)
     problem = check.receipt_problem(proof, expected)
     return "the recorded carve-out receipt is refused: #{problem}." if problem
     return nil if ApprovalConsole::ProofCheck.fresh?(proof, at: Time.now)
 
     'the carve-out receipt is 24h old or older (or dated in the future); request a new approval.'
+  end
+
+  # No receipt for this exact head: a receipt for the same PR and the same
+  # patch fingerprint (a rebase or amend that left the diff byte-identical) may
+  # stand in. Everything the receipt is checked against is recomputed from the
+  # head being merged, a second time and in full, so no value read for another
+  # head is reused; only the approved head, the profile and the agent text come
+  # from the signed body. A diff with no fingerprint keeps the exact-head rule.
+  def fingerprint_problem(policy, base, sha, url, files)
+    none = "no phone-approved carve-out is recorded for head #{sha[0, 12]}"
+    change = checked_change(url, base, sha, patch: true)
+    return "#{none}, and its files changed between reads; request a new approval." unless change.files == files
+
+    patch = ChangePrFacts.patch_sha256(change)
+    return "#{none}, and its diff has no fingerprint (empty, binary or ambiguous), so only an exact-head approval applies." unless patch
+
+    repo = ChangePrFacts.repo_id(url)
+    record = carve_out_store.lookup_patch(repo: repo, pr: ChangePrFacts.parse_url(url).last, patch_sha256: patch)
+    return "#{none}, and no approval matches this diff (the diff changed since the approved head)." unless record
+
+    approved = ApprovalConsole::Canonical.parse(record['proof'].is_a?(Hash) ? record['proof']['body'] : nil)['sha'].to_s
+    receipt_problem(record['proof'], policy, repo: repo, sha: approved, url: url, base: base, files: files, patch: patch)
   end
 
   # An active autopilot naming carve_out stands in for the per-head tap on
@@ -230,8 +257,11 @@ class ChangeMergeGuard
   # and the API's changed-file count must agree with the local one (an empty local
   # list for a PR the API says changes files, or any count difference, denies).
   # Unreadable (no fetch, a deadline, a moved head or base) denies the merge.
-  def changed_files(url, base, head)
-    change = ChangePrFacts.local_change(url: url, head_sha: head, base_branch: base, gh: api_runner, remote_url: @fetch_url, budget: budget)
+  def changed_files(url, base, head) = checked_change(url, base, head).files
+
+  # `patch: true` also computes the patch fingerprint, from the same objects.
+  def checked_change(url, base, head, patch: false)
+    change = ChangePrFacts.local_change(url: url, head_sha: head, base_branch: base, gh: api_runner, remote_url: @fetch_url, budget: budget, patch: patch)
     again = pr_facts or raise ChangePrFacts::Unreadable, 'the PR could not be read again after its files were computed'
     raise ChangePrFacts::Unreadable, 'the PR base changed while it was being checked' unless again[0] == base
     raise ChangePrFacts::Unreadable, 'the PR head changed while it was being checked' unless again[1] == head
@@ -240,7 +270,7 @@ class ChangeMergeGuard
     raise ChangePrFacts::Unreadable, "the PR has #{count} changed files by the API but none were found locally" if change.files.empty? && count.positive?
     raise ChangePrFacts::Unreadable, "the API counts #{count} changed files, the local diff #{change.entries}" unless count == change.entries
 
-    change.files
+    change
   rescue ArgumentError
     raise ChangePrFacts::Unreadable, 'the PR changed-file count could not be read'
   end

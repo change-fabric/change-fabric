@@ -294,13 +294,13 @@ module ConsolePages
   VERIFIED_KEYS = %w[repo sha type created_at expires_at].freeze
   TECHNICAL_KEYS = %w[machine_id request_id profile v pr_url].freeze
   TYPED_VERIFIED = {
-    'override' => %w[scope], 'prod-op' => %w[argv], 'money' => %w[argv], 'carve-out' => %w[base files], 'release' => %w[tag commit],
+    'override' => %w[scope], 'prod-op' => %w[argv], 'money' => %w[argv], 'carve-out' => %w[base files patch_sha256], 'release' => %w[tag commit],
     'run-script' => %w[script_sha256 script_path script_text account], 'grant' => %w[scope_list grant_expires_at], 'autopilot' => %w[scope_list release_tags autopilot_expires_at]
   }.freeze
-  VERIFIED_ORDER = %w[repo machine sha tag commit base scope scope_list release_tags grant_expires_at autopilot_expires_at account script_path script_sha256 script_text items argv type created_at expires_at files].freeze
+  VERIFIED_ORDER = %w[repo machine sha tag commit base patch_sha256 scope scope_list release_tags grant_expires_at autopilot_expires_at account script_path script_sha256 script_text items argv type created_at expires_at files].freeze
   AGENT_ORDER = %w[pr_title title summary reason items].freeze
   LABELS = {
-    'repo' => 'Repo', 'sha' => 'Commit', 'tag' => 'Tag', 'commit' => 'Release commit', 'base' => 'Base', 'scope' => 'Scope',
+    'repo' => 'Repo', 'sha' => 'Commit', 'tag' => 'Tag', 'commit' => 'Release commit', 'base' => 'Base', 'patch_sha256' => 'Survives a rebase with this exact diff', 'scope' => 'Scope',
     'type' => 'Type', 'created_at' => 'Created', 'expires_at' => 'Expires', 'pr_title' => 'PR title', 'summary' => 'Summary',
     'reason' => 'Reason', 'title' => 'Title', 'account' => 'AWS account', 'script_path' => 'Script path',
     'script_sha256' => 'Script SHA-256', 'script_text' => 'Script', 'scope_list' => 'Allowed actions', 'release_tags' => 'Release tags', 'grant_expires_at' => 'Grant expires', 'autopilot_expires_at' => 'Autopilot ends', 'machine' => 'Machine'

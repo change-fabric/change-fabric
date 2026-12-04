@@ -87,6 +87,21 @@ class ApprovalConsoleRecorderTest < Minitest::Test
     assert_nil ChangeCarveOutStore.new.lookup(repo: REPO, pr: "612", sha: "d" * 40), "a new head needs a new approval"
   end
 
+  def test_a_carve_out_with_a_patch_fingerprint_also_writes_the_second_key
+    patch = "ab" * 32
+    result = record(carve_out_attrs.merge("patch_sha256" => patch))
+    assert_predicate result, :ok?, result.error
+    exact = ChangeCarveOutStore.new.lookup(repo: REPO, pr: "612", sha: SHA)
+    by_patch = ChangeCarveOutStore.new.lookup_patch(repo: REPO, pr: "612", patch_sha256: patch)
+    assert_equal exact["proof"], by_patch["proof"]
+    assert_nil ChangeCarveOutStore.new.lookup_patch(repo: REPO, pr: "612", patch_sha256: "cd" * 32)
+  end
+
+  def test_a_carve_out_without_the_field_writes_only_the_exact_key
+    assert_predicate record(carve_out_attrs), :ok?
+    assert_empty Dir.glob(File.join(ENV["HOME"], ".claude", "cf", "change", "carve_outs", "*.json")).reject { |f| JSON.parse(File.read(f)).key?("sha") }
+  end
+
   def release_attrs(tag: "skills/v1.2.3", sha: SHA) = { "type" => "release", "repo" => REPO, "sha" => sha, "profile" => nil, "tag" => tag, "commit" => sha }
 
   def test_a_release_routes_to_the_release_store_by_repo_tag_and_sha

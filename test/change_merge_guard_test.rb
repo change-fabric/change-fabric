@@ -410,6 +410,8 @@ class ChangeMergeGuardCarveOutTest < Minitest::Test
     private
 
     def changed_files(url, _base = nil, _head = nil) = @files.respond_to?(:call) ? @files.call(url) : @files
+    # The fingerprint path asks for the whole change; these stubs have no fingerprint.
+    def checked_change(url, base = nil, head = nil, patch: false) = ChangePrFacts::Change.new(changed_files(url, base, head), 0, nil)
     def match_head_violation(sha) = ChangeMergeGuard.instance_method(:match_head_violation).bind_call(self, sha)
     def proof_store = @proof_store
   end
@@ -930,6 +932,147 @@ class ChangeMergeGuardHeadBoundTest < Minitest::Test
     assert_match(/the merge guard failed \(RuntimeError\)/, verdict(@fx[:head_sha], reads: reads))
     FileUtils.rm(File.join(@fx[:checkout], "CHANGE.md"))
     assert_match(/the merge guard failed \(RuntimeError\)/, verdict(@fx[:head_sha], reads: reads))
+  end
+
+  # ----- phase 6: the patch fingerprint path --------------------------------
+
+  LONG = (1..20).map { |n| "line #{n}\n" }.join
+
+  def fingerprint_of(head)
+    ChangePrFacts.patch_sha256(ChangePrFacts.local_change(url: PrGitFixture::PR_URL, head_sha: head, base_branch: "main", remote_url: @fx[:origin],
+                                                          gh: fake_api(@fx), patch: true))
+  end
+
+  # Records what the recorder writes for a console-approved carve-out that
+  # carries the fingerprint: the exact key and the second key.
+  def approve_with_patch(head, files, patch: fingerprint_of(head), pr: "612")
+    attrs = { "type" => "carve-out", "repo" => REPO, "sha" => head, "profile" => nil, "summary" => "merge", "pr_url" => PrGitFixture::PR_URL,
+              "pr_title" => "Guard change", "base" => "main", "files" => files, "patch_sha256" => patch }
+    proof = phone_proof(attrs)
+    store = ChangeCarveOutStore.new
+    store.record(repo: REPO, pr: pr, sha: head, proof: proof, policy_sha: POLICY_SHA, recorded_by: "t")
+    store.record_patch(repo: REPO, pr: pr, patch_sha256: patch, proof: proof, policy_sha: POLICY_SHA, recorded_by: "t")
+  end
+
+  def commit_on(branch, files, message: "change")
+    git!(@fx[:origin], "checkout", "-q", branch)
+    write_files!(@fx[:origin], files)
+    git!(@fx[:origin], "add", "-A")
+    git!(@fx[:origin], "commit", "-q", "-m", message)
+    git!(@fx[:origin], "rev-parse", "HEAD").tap { git!(@fx[:origin], "checkout", "-q", "main") }
+  end
+
+  def rebase_pr!
+    git!(@fx[:origin], "checkout", "-q", "pr")
+    git!(@fx[:origin], "rebase", "-q", "main")
+    git!(@fx[:origin], "rev-parse", "HEAD").tap { git!(@fx[:origin], "checkout", "-q", "main") }
+  end
+
+  # Approves head A (touching the guard), then rebases the PR onto a moved main: head B.
+  def approved_then_rebased
+    approved = head_touching_the_guard
+    approve_with_patch(approved, [ "docs/a.md", GUARD_FILE ])
+    commit_on("main", { "unrelated.md" => "u\n" }, message: "main moves")
+    [ approved, rebase_pr! ]
+  end
+
+  def run_guard(head, **opts)
+    io = StringIO.new
+    guard(head, **opts).emit(io)
+    io.string.empty? ? nil : JSON.parse(io.string).dig("hookSpecificOutput", "permissionDecisionReason")
+  end
+
+  def test_a_receipt_for_head_a_lets_a_rebased_head_b_with_the_same_diff_land
+    approved, head = approved_then_rebased
+    refute_equal approved, head
+    assert_nil verdict(head, reads: [ read(head, count: 2) ])
+  end
+
+  def test_the_exact_head_still_lands_with_only_the_exact_key
+    head = head_touching_the_guard
+    approve(head, [ "docs/a.md", GUARD_FILE ])
+    assert_nil verdict(head, reads: [ read(head, count: 2) ])
+  end
+
+  def test_a_changed_diff_at_the_new_head_needs_a_new_approval
+    approve_with_patch(head_touching_the_guard, [ "docs/a.md", GUARD_FILE ])
+    head = commit_on("pr", { GUARD_FILE => "# changed differently\n" })
+    assert_match(/no approval matches this diff \(the diff changed since the approved head\)/, verdict(head, reads: [ read(head, count: 2) ]))
+  end
+
+  def test_a_signed_file_list_that_differs_from_the_recomputed_one_is_refused
+    approved = head_touching_the_guard
+    approve_with_patch(approved, [ GUARD_FILE ], patch: fingerprint_of(approved))
+    commit_on("main", { "unrelated.md" => "u\n" }, message: "main moves")
+    head = rebase_pr!
+    assert_match(/files does not match/, verdict(head, reads: [ read(head, count: 2) ]))
+  end
+
+  def test_a_base_that_changed_one_of_the_prs_own_files_needs_a_new_approval
+    commit_on("main", { GUARD_FILE => LONG }, message: "guard on main")
+    rebase_pr!
+    approved = commit_on("pr", { GUARD_FILE => LONG.sub("line 5\n", "line five\n") })
+    approve_with_patch(approved, [ "docs/a.md", GUARD_FILE ])
+    commit_on("main", { GUARD_FILE => LONG.sub("line 18\n", "line eighteen\n") }, message: "base edits the same file")
+    head = rebase_pr!
+    refute_equal fingerprint_of(approved), fingerprint_of(head)
+    assert_match(/no approval matches this diff/, verdict(head, reads: [ read(head, count: 2) ]))
+  end
+
+  def test_an_ambiguous_hunk_has_no_fingerprint_so_only_the_exact_head_applies
+    block = (1..7).map { |n| "dup #{n}\n" }.join
+    commit_on("main", { GUARD_FILE => "#{block}--\n#{block}" }, message: "dups on main")
+    rebase_pr!
+    head = commit_on("pr", { GUARD_FILE => "#{block.sub("dup 4\n", "dup four\n")}--\n#{block}" })
+    assert_nil fingerprint_of(head)
+    assert_match(/no fingerprint \(empty, binary or ambiguous\)/, verdict(head, reads: [ read(head, count: 2) ]))
+  end
+
+  def test_the_head_moving_between_the_fingerprint_reads_is_refused_and_nothing_is_reused
+    _approved, head = approved_then_rebased
+    reads = [ read(head, count: 2), read(head, count: 2), read(@fx[:head_sha], count: 2) ]
+    assert_match(/could not be classified \(the PR head changed while it was being checked\)/, verdict(head, reads: reads))
+  end
+
+  def test_a_base_retargeted_between_the_fingerprint_reads_is_refused
+    _approved, head = approved_then_rebased
+    reads = [ read(head, count: 2), read(head, count: 2), read(head, count: 2, base: "release") ]
+    assert_match(/could not be classified \(the PR base changed while it was being checked\)/, verdict(head, reads: reads))
+  end
+
+  def test_a_receipt_signed_for_main_does_not_pass_for_the_pr_retargeted
+    _approved, head = approved_then_rebased
+    git!(@fx[:origin], "branch", "release", "main")
+    command = "gh pr merge 612 --squash --match-head-commit #{head}"
+    event = { "tool_name" => "Bash", "tool_input" => { "command" => command } }
+    retargeted = LocalGuard.new(event, root: @fx[:checkout], reads: [ read(head, base: "release", count: 2) ], base_policy: policy, proof_store: @store,
+                                       api: fake_api(@fx, branch: "release"), fetch_url: @fx[:origin])
+    io = StringIO.new
+    retargeted.emit(io)
+    assert_match(/base does not match the expected context/, JSON.parse(io.string).dig("hookSpecificOutput", "permissionDecisionReason"))
+  end
+
+  def test_a_receipt_for_another_pr_number_does_not_pass
+    approve_with_patch(head_touching_the_guard, [ "docs/a.md", GUARD_FILE ], pr: "613")
+    commit_on("main", { "unrelated.md" => "u\n" }, message: "main moves")
+    head = rebase_pr!
+    assert_match(/no approval matches this diff/, verdict(head, reads: [ read(head, count: 2) ]))
+  end
+
+  def test_a_receipt_a_day_old_does_not_pass_on_the_fingerprint_path
+    @now -= 90_000
+    approve_with_patch(head_touching_the_guard, [ "docs/a.md", GUARD_FILE ])
+    commit_on("main", { "unrelated.md" => "u\n" }, message: "main moves")
+    head = rebase_pr!
+    assert_match(/24h old or older/, verdict(head, reads: [ read(head, count: 2) ]))
+  end
+
+  def test_auto_and_a_wrong_head_flag_are_refused_before_the_fingerprint_path
+    _approved, head = approved_then_rebased
+    reads = [ read(head, count: 2) ]
+    assert_match(/exactly once/, verdict(head, command: "gh pr merge 612 --squash --auto", reads: reads))
+    assert_match(/exactly once/, verdict(head, command: "gh pr merge 612 --squash --match-head-commit #{@fx[:head_sha]}", reads: reads))
+    assert_match(/not with --auto/, verdict(head, command: "gh pr merge 612 --squash --auto --match-head-commit #{head}", reads: reads))
   end
 end
 

@@ -155,6 +155,10 @@ module ApprovalConsole
       pr = PR_URL.match(expected['pr_url'])[4]
       store(:carve_out, ChangeCarveOutStore).record(repo: expected['repo'], pr: pr, sha: expected['sha'], proof: proof,
                                                     policy_sha: policy_sha, recorded_by: @recorded_by)
+      if expected['patch_sha256']
+        store(:carve_out, ChangeCarveOutStore).record_patch(repo: expected['repo'], pr: pr, patch_sha256: expected['patch_sha256'], proof: proof,
+                                                            policy_sha: policy_sha, recorded_by: @recorded_by)
+      end
       "carve-out for PR ##{pr} at #{expected['sha'][0, 12]}"
     end
 
