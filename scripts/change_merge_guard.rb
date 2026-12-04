@@ -71,12 +71,7 @@ class ChangeMergeGuard
   # The one scratch fetch of the PR's base and head this guard run reads
   # everything from (the base CHANGE.md and the changed files).
   def facts(url, base, sha)
-    key = [ url, base, sha ]
-    return @facts if @facts && @facts_key == key
-
-    @facts&.close
-    @facts_key = key
-    @facts = ChangePrFacts::Session.new(url: url, base_branch: base, head_sha: sha, gh: api_runner, remote_url: @fetch_url, budget: budget)
+    @facts ||= ChangePrFacts::Session.new(url: url, base_branch: base, head_sha: sha, gh: api_runner, remote_url: @fetch_url, budget: budget)
   end
 
   FORM = 'gh pr merge <n> --squash --admin --match-head-commit <the full 40-character sha of the PR head>'
@@ -154,7 +149,7 @@ class ChangeMergeGuard
   #
   # The policy comes from the repository that owns the PR, fetched from the
   # canonical https URL built from the PR's URL into a guard-owned scratch
-  # repository with a clean git environment (ChangePrFacts.base_change_md): not
+  # repository with a clean git environment (ChangePrFacts::Session#change_md): not
   # from `origin`, and never through the agent's checkout or git configuration.
   def base_policy(_root, base, url = nil, sha = nil)
     text = facts(url, base, sha).change_md

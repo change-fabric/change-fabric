@@ -179,12 +179,6 @@ class ChangePrFactsLocalChangeTest < Minitest::Test
     assert_equal 1, fetches
   end
 
-  def test_a_spent_budget_still_denies_through_the_shared_session
-    open_session(budget: ChangePrFacts::Budget.new(0)) do |session|
-      assert_raises(ChangePrFacts::TimedOut) { session.change }
-    end
-  end
-
   def test_the_deadline_denies_instead_of_running_on
     assert_raises(ChangePrFacts::Unreadable) { change(budget: ChangePrFacts::Budget.new(0)) }
     error = assert_raises(ChangePrFacts::Unreadable) { ChangePrFacts.capture({}, [ "/bin/sleep", "5" ], 0.2) }
@@ -315,7 +309,7 @@ class ChangePrFactsLocalChangeTest < Minitest::Test
       calls << args
       args.first == "api" ? "#{tip}\n" : "token\n"
     end
-    text = ChangePrFacts.base_change_md(url: ghe_url, base_branch: "main", gh: gh, git: runner, state_dir: @state)
+    text = ChangePrFacts::Session.open(url: ghe_url, base_branch: "main", gh: gh, git: runner, state_dir: @state, &:change_md)
     assert_match(/change_policy/, text)
     assert_includes fetches.first.first, "https://ghe.example.com/up/proj"
     assert_equal [ "http.https://ghe.example.com/.extraheader" ], fetches.first.last[:auth].keys

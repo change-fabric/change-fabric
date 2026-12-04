@@ -102,21 +102,15 @@ module ChangePrFacts
     Session.open(head_sha: head_sha, **opts, &:change)
   end
 
-  # The text of CHANGE.md at the tip of the PR's base branch, or nil when the
-  # branch has none (ungoverned). Read from the same scratch repository, fetch
-  # and API cross-check as the change, never through the agent's git setup.
-  def base_change_md(**opts)
-    Session.open(head_sha: nil, **opts, &:change_md)
-  end
-
   # One scratch repository and one fetch for everything the guard reads about a
-  # PR: the base branch's CHANGE.md and the changed files share them, and both
-  # draw on the one budget. The fetch is blobless (`--filter=blob:none`): the
-  # merge base and the name-only diff need commits and trees only, and the rare
-  # blob (CHANGE.md, a rename's content) is fetched on demand through the
-  # promisor remote git records for the URL, so later git calls carry the same
-  # https-only and auth settings. A server without filter support ignores the
-  # filter and sends everything: slower, never wrong.
+  # PR: `change_md` (CHANGE.md at the tip of the base branch, nil when it has
+  # none) and `change` (the changed files) share them, and both draw on the one
+  # budget. The fetch is blobless (`--filter=blob:none`): the merge base and the
+  # name-only diff need commits and trees only, and the rare blob (CHANGE.md, a
+  # rename's content) is fetched on demand through the promisor remote git
+  # records for the URL, so later git calls carry the same https-only and auth
+  # settings. A server without filter support ignores the filter and sends
+  # everything: slower, never wrong.
   class Session
     def self.open(**args)
       session = new(**args)
