@@ -14,7 +14,26 @@ require_relative 'change_local_tls'
 # `--rm`, and nothing here stands up a host or long-lived daemon. A lane asks for
 # a one-shot run or a scoped browser; this module owns the run, the network, and
 # the teardown so a lane script never writes a raw `docker run`.
+#
+# Native runner (CF_DOCKER_RUNNER=native), for a host that is itself already
+# inside the pinned image (the AWS render task, whose orchestrator image is
+# built FROM FFMPEG_IMAGE and whose browser is a sidecar). The same lane
+# calls keep their contract with no docker daemon: run_command returns the
+# bare command (no docker prefix; a trailing options hash puts it in its own
+# process group), /work must be a symlink to the one mounted host path,
+# with_browserless reads CF_BROWSERLESS_ENDPOINT and CF_BROWSERLESS_TOKEN and
+# refuses live sessions, with_cache_links is a no-op, and kill_job signals the
+# process group. The pin in native mode is the task image digest, which a test
+# holds equal to FFMPEG_IMAGE; nothing here pulls or starts a container.
 module ChangeDocker
+  # Raised in native mode when the mount is not the single `/work` symlink.
+  class NativeMountError < StandardError; end
+
+  # Raised in native mode when a lane asks for a live session or a host alias.
+  class NativeLiveRefused < StandardError; end
+
+  NATIVE_KILL_GRACE_S = 5
+
   # Images reused verbatim from the ad hoc runners this platform subsumes, so
   # a project migrating off those files gets byte-identical tooling. Bump these in
   # one place when a runner is upgraded.
@@ -76,6 +95,11 @@ module ChangeDocker
   # and browserless lanes drifted from the spec's documented convention.
   def host_gateway_args = [ '--add-host', HOST_GATEWAY ]
 
+  # :native when CF_DOCKER_RUNNER=native, else :docker.
+  def runner = ENV['CF_DOCKER_RUNNER'] == 'native' ? :native : :docker
+
+  def native? = runner == :native
+
   def available?
     _out, status = Open3.capture2e('docker', 'info')
     status.success?
@@ -121,6 +145,11 @@ module ChangeDocker
   # non-secret build settings.
   def run_command(network:, image:, args:, env: {}, mounts: {}, name: nil, user: nil, workdir: nil, entrypoint: nil,
                   inline_env: true)
+    if native?
+      return native_command(image: image, args: args, env: env, mounts: mounts, workdir: workdir,
+                            entrypoint: entrypoint, inline_env: inline_env)
+    end
+
     cmd = [ 'docker', 'run', '--rm' ]
     cmd += [ '--entrypoint', entrypoint ] if entrypoint
     # Only a named container can match the sweep's prefix filter, so only it
@@ -136,10 +165,72 @@ module ChangeDocker
     cmd + Array(args)
   end
 
+  # The native-mode argv: the command itself, no docker prefix. The ffmpeg
+  # image's entrypoint is `ffmpeg`, so a bare arg list gets it prepended; an
+  # explicit entrypoint (sh, ffprobe) leads instead. A working directory
+  # becomes `env -C`, inline env becomes `env K=V`, and the trailing options
+  # hash (`pgroup: true`) makes the child its own process group so kill_job
+  # can signal the whole tree. Image, network, name and user are ignored.
+  def native_command(image:, args:, env:, mounts:, workdir:, entrypoint:, inline_env:)
+    verify_native_mounts!(mounts)
+    cmd = []
+    cmd += [ 'env' ] if workdir || (inline_env && !env.empty?)
+    cmd += [ '-C', workdir ] if workdir
+    env.each { |key, value| cmd << "#{key}=#{value}" } if inline_env
+    cmd << entrypoint if entrypoint
+    cmd << 'ffmpeg' if !entrypoint && image == FFMPEG_IMAGE
+    cmd + Array(args) + [ { pgroup: true } ]
+  end
+
+  # Exactly one mount, mapped to `/work`, and `/work` a symlink resolving to
+  # that host path: one task renders exactly one root.
+  def verify_native_mounts!(mounts)
+    pairs = mounts.map { |host, spec| [ host.to_s, spec.is_a?(Hash) ? spec.fetch(:target) : spec ] }
+    unless pairs.size == 1 && pairs.first.last == '/work'
+      raise NativeMountError, "native runner needs exactly one mount mapped to /work, got #{pairs.inspect}"
+    end
+
+    host = pairs.first.first
+    link = native_work_link
+    linked = File.symlink?(link) ? File.realpath(link) : nil
+    return if linked && linked == (File.exist?(host) ? File.realpath(host) : host)
+
+    raise NativeMountError, "native runner: /work must be a symlink to #{host}, found #{linked || 'no symlink'}"
+  end
+
+  # Where the /work symlink lives; the env override is a test hook.
+  def native_work_link = ENV.fetch('CF_NATIVE_WORK_LINK', '/work')
+
+  # Stops a job `run_command` started. `handle` is the container name in docker
+  # mode, a pid (the process-group leader) in native mode: TERM the group, then
+  # KILL it after NATIVE_KILL_GRACE_S if anything is left.
+  def kill_job(handle, grace: NATIVE_KILL_GRACE_S)
+    return system('docker', 'kill', handle.to_s, out: File::NULL, err: File::NULL) unless native?
+
+    pgid = Integer(handle)
+    Process.kill('TERM', -pgid)
+    deadline = Time.now + grace
+    sleep 0.05 while group_alive?(pgid) && Time.now < deadline
+    Process.kill('KILL', -pgid) if group_alive?(pgid)
+    true
+  rescue Errno::ESRCH
+    true
+  end
+
+  def group_alive?(pgid)
+    Process.kill(0, -pgid)
+    true
+  rescue Errno::ESRCH, Errno::EPERM
+    # EPERM: macOS reports an unreaped zombie group leader this way.
+    false
+  end
+
   # A mount source whose `.cache` is a symlink (cf:walkthrough's
   # CF_WALKTHROUGH_CACHE_ROOT) also mounts the link's target at the link's
   # own absolute path, so the link resolves inside the container too.
   def with_cache_links(mounts)
+    return mounts if native?
+
     extra = mounts.keys.filter_map do |host|
       link = File.join(host.to_s, '.cache')
       next unless File.symlink?(link) && File.directory?(link)
@@ -204,7 +295,9 @@ module ChangeDocker
   # `allow_file_protocol` lets a page open file:// urls, which browserless
   # refuses by default; only a container with nothing but a report dir
   # mounted should ask for it.
-  def with_browserless(network:, add_hosts: [], local_tls_hosts: nil, mounts: {}, allow_file_protocol: false, run_id: nil)
+  def with_browserless(network:, add_hosts: [], local_tls_hosts: nil, mounts: {}, allow_file_protocol: false, run_id: nil, &block)
+    return with_native_browserless(add_hosts, local_tls_hosts, mounts, &block) if native?
+
     token = SecureRandom.hex(8)
     name = browser_name(run_id)
     port = free_port
@@ -216,6 +309,24 @@ module ChangeDocker
     ensure
       Open3.capture2e('docker', 'rm', '-f', name)
     end
+  end
+
+  # Native mode: the browser is a sidecar the task did not start, so nothing
+  # is started or removed. Live sessions (host aliases, local TLS) and mounts
+  # cannot cross to a sidecar and are refused rather than silently dropped.
+  def with_native_browserless(add_hosts, local_tls_hosts, mounts)
+    raise NativeLiveRefused, 'native runner refuses live sessions (add_hosts)' unless Array(add_hosts).empty?
+    raise NativeLiveRefused, 'native runner refuses live sessions (local TLS hosts)' if local_tls_hosts
+    raise NativeMountError, 'native runner cannot mount into an external browserless' unless mounts.to_h.empty?
+
+    endpoint = ENV['CF_BROWSERLESS_ENDPOINT'].to_s
+    token = ENV['CF_BROWSERLESS_TOKEN'].to_s
+    raise 'native runner needs CF_BROWSERLESS_ENDPOINT and CF_BROWSERLESS_TOKEN' if endpoint.empty? || token.empty?
+
+    uri = URI(endpoint)
+    session = Browserless.new(port: uri.port, token: token, host: uri.host)
+    session.wait_ready or raise 'browserless did not become ready'
+    yield session
   end
 
   # The longest a session may live (240 minute timebox plus grace), in ms, as
@@ -468,7 +579,8 @@ module ChangeDocker
     READY_TRIES = 30
     READY_SLEEP = 1
 
-    def initialize(port:, token:, local_tls_hosts: nil)
+    def initialize(port:, token:, local_tls_hosts: nil, host: '127.0.0.1')
+      @host = host
       @port = port
       @token = token
       @local_tls_hosts = local_tls_hosts
@@ -564,7 +676,7 @@ module ChangeDocker
     # `launch` query parameter, which starts this call's browser with them;
     # so does a protocolTimeout for a call longer than PROTOCOL_TIMEOUT_MS.
     def function_url(launch_args = [], timeout_ms: FUNCTION_TIMEOUT_MS)
-      url = "http://127.0.0.1:#{@port}/function?token=#{@token}&timeout=#{timeout_ms}"
+      url = "http://#{@host}:#{@port}/function?token=#{@token}&timeout=#{timeout_ms}"
       launch = launch_args.empty? ? {} : { 'args' => launch_args }
       launch['protocolTimeout'] = timeout_ms if timeout_ms > PROTOCOL_TIMEOUT_MS
       return url if launch.empty?
@@ -582,12 +694,12 @@ module ChangeDocker
 
     # The CDP endpoint a host-side Playwright run connects to with
     # `chromium.connectOverCDP`. Loopback only; the token dies with the container.
-    def ws_endpoint = "ws://127.0.0.1:#{@port}?token=#{@token}"
+    def ws_endpoint = "ws://#{@host}:#{@port}?token=#{@token}"
 
     private
 
     def version_ok?
-      uri = URI("http://127.0.0.1:#{@port}/json/version?token=#{@token}")
+      uri = URI("http://#{@host}:#{@port}/json/version?token=#{@token}")
       Net::HTTP.get_response(uri).is_a?(Net::HTTPSuccess)
     rescue StandardError
       false

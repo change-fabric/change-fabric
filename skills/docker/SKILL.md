@@ -21,3 +21,5 @@ auto:
 - Pin base images by tag; no `:latest` in a committed image. Keep secrets out of image layers and compose files.
 
 A one-shot launchd or systemd timer that runs a bounded command and exits is not a daemon. `docker_doctrine_guard.rb` denies the daemon commands.
+
+Native runner (`CF_DOCKER_RUNNER=native`): only inside the pinned task image, no daemon.
