@@ -239,6 +239,7 @@ module ResourceGate
 
     def initialize(platform:, repo_file:, user_file:, env:)
       @warnings = []
+      @platform = platform
       @config = load_yaml(repo_file) || {}
       @warnings << "shipped floors defaults missing at #{repo_file}; using built-in fallbacks" unless File.file?(repo_file)
       min = PLATFORM_MIN.fetch(platform)
@@ -253,6 +254,16 @@ module ResourceGate
     def headroom(kind) = Float(@config.dig('headroom', kind.to_s) || HEADROOM.fetch(kind))
     def ttl_seconds = Float(@config['ttl_days'] || 30) * 86_400
     def defaults = @config['defaults'] || {}
+
+    # A fixed need for a named op from the `ops` block, or nil. disk_gb is a
+    # per-worktree delta like a profile's; darwin_disk_gb replaces it on macOS.
+    def op(name)
+      entry = @config.dig('ops', name)
+      return nil unless entry.is_a?(Hash) && entry['ram_mb'] && entry['disk_gb']
+
+      disk = @platform == 'darwin' && entry['darwin_disk_gb'] ? entry['darwin_disk_gb'] : entry['disk_gb']
+      { ram_mb: entry['ram_mb'].to_f, disk_gb: disk.to_f }
+    end
 
     private
 
@@ -339,7 +350,15 @@ module ResourceGate
 
     # {op => {ram_mb:, disk_gb:, docker_mem_mb:, docker_disk_gb:, source:}}, RAM already headroomed.
     def resolve(ops)
-      ops.to_h { |op| [ op, @profile[op] ? from_profile(@profile[op]) : default_need(op) ] }
+      ops.to_h { |op| [ op, @profile[op] ? from_profile(@profile[op]) : configured_need(op) || default_need(op) ] }
+    end
+
+    # An op with a fixed floor in config/resource_floors.yml `ops`. Still
+    # provisional (source 'default') until a profile measures it.
+    def configured_need(op)
+      entry = @floors.op(op) or return nil
+
+      { ram_mb: entry[:ram_mb], disk_gb: entry[:disk_gb], docker_mem_mb: 0.0, docker_disk_gb: 0.0, source: 'default' }
     end
 
     def from_profile(entry)

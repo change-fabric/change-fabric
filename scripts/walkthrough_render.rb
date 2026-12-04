@@ -25,6 +25,7 @@ require_relative 'walkthrough_ffmpeg'
 require_relative 'walkthrough_housekeeping'
 require_relative 'walkthrough_live'
 require_relative 'walkthrough_manifest'
+require_relative 'walkthrough_render_split'
 require_relative 'walkthrough_roast'
 require_relative 'walkthrough_craft'
 require_relative 'walkthrough_loudness'
@@ -42,6 +43,9 @@ module WalkthroughRender
   class MissingCacheError < StandardError; end
   class FfmpegError < StandardError; end
   class SpendCeilingError < StandardError; end
+  Refused = WalkthroughRenderSplit::Refused
+  PaidMissOnTask = WalkthroughRenderSplit::PaidMissOnTask
+  BelowResourceFloor = WalkthroughRenderSplit::BelowResourceFloor
 
   DEFAULT_PROVIDERS = {
     tts: ->(**kw) { ElevenLabs.tts(**kw) },
@@ -67,14 +71,18 @@ module WalkthroughRender
   # Set to write pass 2's argv, filter graph and the pass 1 loudness measurement
   # into the render dir, for diagnosing a failed assembly.
   DEBUG_ENV = 'CF_WALKTHROUGH_DEBUG'
+  # The render box split; at most one per invocation.
+  SPLIT_FLAGS = %w[--generate-only --remote-task --roast-only --remote].freeze
 
   class Run
+    include WalkthroughRenderSplit
+
     attr_reader :root
 
     # rubocop:disable Metrics/ParameterLists
     def initialize(root, scene: nil, final: false, providers: {}, out: $stdout, board: nil, max_usd: nil,
                    burn_captions: false, gates: {}, recapture: false, final_only: false, silent: false, provisional: false,
-                   filmed: nil, key_cwd: Dir.pwd)
+                   filmed: nil, key_cwd: Dir.pwd, generate_only: false, remote_task: false, roast_only: false, resource_gate: nil)
       # rubocop:enable Metrics/ParameterLists
       @root = File.expand_path(root)
       # The directory every paid call looks its key up against (--project).
@@ -94,7 +102,16 @@ module WalkthroughRender
       @provisional = provisional
       @providers = providers
       @burn_captions = burn_captions
+      # The render split (WalkthroughRenderSplit): a task never pays, never
+      # roasts, never films live, and never writes the authored files back.
+      @generate_only = generate_only
+      @remote_task = remote_task
+      @roast_only = roast_only
+      @resource_gate = resource_gate
+      @gates = @gates.merge(roast: false) if remote_task
+      max_usd = 0.0 if remote_task
       @p = DEFAULT_PROVIDERS.merge(providers)
+      @p.merge!(WalkthroughRenderSplit.task_providers) if remote_task
       # An injected docker runner also runs pass 2 unless a watcher is given.
       @p[:ffmpeg_watch] = ->(argv, **) { @p[:docker].call(argv) } if providers.key?(:docker) && !providers.key?(:ffmpeg_watch)
       @out = out
@@ -898,7 +915,7 @@ module WalkthroughRender
       reports = PrototypeUxLint.with_device_findings(reports, zoom: camera_zooms)
       dir = render_dir(manifest)
       FileUtils.mkdir_p(dir)
-      File.write(File.join(dir, PrototypeUxLint::REPORT), "#{JSON.pretty_generate({ 'scenes' => reports })}\n")
+      File.write(File.join(dir, PrototypeUxLint::REPORT), "#{JSON.pretty_generate({ 'scenes' => reports })}\n") unless @remote_task
       say("ux lint: #{PrototypeUxLint.summary(reports)}, #{relative(File.join(dir, PrototypeUxLint::REPORT))}")
       PrototypeUxLint.summary_lines(reports).each { |line| say("  #{line}") }
       reports
@@ -1174,7 +1191,11 @@ module WalkthroughRender
     # -- driver -------------------------------------------------------------
 
     def call(estimate_only: false)
+      return roast_only_call if @roast_only
+
       WalkthroughStoryboard.validate!(@board, root: @root)
+      refuse_uncached_live! if @remote_task
+      resource_gate! unless estimate_only || @generate_only || @remote_task
       WalkthroughHousekeeping.ensure_location!(@root).each { |line| say(line) }
       WalkthroughCache.ensure_gitignore(@root)
       WalkthroughHousekeeping.disk_preflight!(@root, free: @p[:free_bytes], vm_free: @p[:vm_free_bytes]) unless estimate_only
@@ -1187,7 +1208,7 @@ module WalkthroughRender
 
       WalkthroughStory.preflight!(@board)
       refuse_placeholders! if @final
-      refuse_unroasted! if @final
+      refuse_unroasted! if @final && !@remote_task
       spend_gate!
       silent_cut if silent_cut?
       generate_audio
@@ -1195,6 +1216,8 @@ module WalkthroughRender
       navigate_fit!
       generate_images
       generate_broll
+      return finish_generate_only if @generate_only
+
       capture_frames
       keys = WalkthroughStoryboard.recompute_keys(@board, @root, final: @final)
       # Authored deps stay at the authored (draft) quality: a final render's
@@ -1205,8 +1228,10 @@ module WalkthroughRender
       rescope_roast!(draft_keys) unless @final
       manifest = WalkthroughManifest.build(@board, @root, keys: keys)
       generate_music(manifest.dig('timeline', 'total_ms'))
-      File.write(@board_path, "#{JSON.pretty_generate(authored_board)}\n")
-      WalkthroughManifest.write(manifest, @root)
+      unless @remote_task
+        File.write(@board_path, "#{JSON.pretty_generate(authored_board)}\n")
+        WalkthroughManifest.write(manifest, @root)
+      end
       ux = ux_lint(manifest)
       gate_final!(ux)
       mp4 = assemble(manifest)
@@ -1323,9 +1348,10 @@ module WalkthroughRender
     # paid call. Over it, a draft still gets the free silent cut, and the run
     # stops with no narration, music, image, b-roll, or roast spend.
     def spend_gate!
+      return task_spend_gate! if @remote_task
       return unless over_ceiling?
 
-      silent_cut unless @final
+      silent_cut unless @final || @generate_only
       raise SpendCeilingError, "the paid estimate #{money(@estimated_usd)} passes the --max-usd #{money(@max_usd)} ceiling; " \
                                'no paid call was made (narration, music, images, b-roll, roast); ' \
                                'raise --max-usd to at least the estimate to approve it'
@@ -1347,7 +1373,7 @@ module WalkthroughRender
 
     # The free first cut runs before paid narration or music, so it is due
     # only on a draft run with paid audio still to generate.
-    def silent_cut? = !@final && @paid_audio_pending
+    def silent_cut? = !@final && @paid_audio_pending && !@generate_only && !@remote_task
 
     # Renders and delivers the silent cut. It is free, so a failure here means
     # something is broken (a missing runtime file, a dead browser) and the run
@@ -1458,6 +1484,7 @@ end
 if __FILE__ == $PROGRAM_NAME
   usage = 'usage: walkthrough_render.rb walkthrough/<slug> [--scene <id>] [--draft|--final|--final-only] [--estimate-only] [--max-usd <n>] [--burn-captions] ' \
           '[--allow-ux-findings] [--allow-roast-findings] [--allow-fidelity-findings] [--no-roast] [--allow-sensitive] [--roast-max-usd <run cap>] [--backend auto|codex|api] [--recapture] [--project DIR]' \
+          "\n       walkthrough_render.rb walkthrough/<slug> --generate-only | --remote-task | --roast-only | --remote  (the AWS render box split)" \
           "\n       walkthrough_render.rb walkthrough/<slug> --prune [--dry-run] | --cache-report" \
           "\n  --recapture films every live scene again, changed or not (film after a deploy); without it only changed live scenes refilm"
   dir = ARGV.first
@@ -1476,6 +1503,11 @@ if __FILE__ == $PROGRAM_NAME
   rescue KeyProject::Invalid => e
     abort(e.message)
   end
+  split = WalkthroughRender::SPLIT_FLAGS.select { |f| ARGV.include?(f) }
+  if split.size > 1
+    warn("#{split.join(' and ')} are exclusive")
+    exit WalkthroughRenderSplit::REFUSED_EXIT
+  end
   scene = ARGV.include?('--scene') ? (ARGV[ARGV.index('--scene') + 1] || abort(usage)) : nil
   abort('--draft and --final are exclusive') if ARGV.include?('--draft') && ARGV.include?('--final')
   abort('--final-only is a final with no intermediate cut; it cannot take --draft') if ARGV.include?('--draft') && ARGV.include?('--final-only')
@@ -1490,17 +1522,33 @@ if __FILE__ == $PROGRAM_NAME
   rescue DesignConfig::Error => e
     abort("CHANGE.md design block: #{e.message}")
   end
+  if ARGV.include?('--remote-task')
+    roast = roast.merge(roast: false)
+    max_usd = 0.0
+  end
   gates = { allow_ux: ARGV.include?('--allow-ux-findings'), allow_roast: ARGV.include?('--allow-roast-findings'), allow_sensitive: ARGV.include?('--allow-sensitive'),
             roast: roast[:roast], roast_max_usd: roast[:max_usd], roast_target: roast[:target],
             roast_rounds: roast[:rounds], roast_model: roast[:model], roast_backend: roast[:backend], roast_model_pinned: roast[:model_pinned], roast_review: roast[:review],
             allow_fidelity: ARGV.include?('--allow-fidelity-findings'), fidelity_targets: fidelity_targets }
   key_cwd = Dir.pwd
+  remote = ARGV.include?('--remote')
   begin
     key_cwd = KeyProject.resolve_lazily(argv_project: project)
-    WalkthroughRender::Run.new(dir, scene: scene, key_cwd: key_cwd, final: ARGV.include?('--final'), max_usd: max_usd,
-                               burn_captions: ARGV.include?('--burn-captions'), gates: gates, recapture: ARGV.include?('--recapture'),
-                               final_only: ARGV.include?('--final-only'))
-                          .call(estimate_only: ARGV.include?('--estimate-only'))
+    # --remote is --generate-only here, then the render box launcher.
+    launcher = File.join(__dir__, 'render_box.rb')
+    raise WalkthroughRenderSplit::Refused, 'render box launcher not installed' if remote && !File.file?(launcher)
+
+    local = !remote && split.empty?
+    run = WalkthroughRender::Run.new(dir, scene: scene, key_cwd: key_cwd, final: ARGV.include?('--final'), max_usd: max_usd,
+                                          burn_captions: ARGV.include?('--burn-captions'), gates: gates, recapture: ARGV.include?('--recapture'),
+                                          final_only: ARGV.include?('--final-only'), generate_only: remote || ARGV.include?('--generate-only'),
+                                          remote_task: ARGV.include?('--remote-task'), roast_only: ARGV.include?('--roast-only'),
+                                          resource_gate: local ? WalkthroughRenderSplit.default_gate(dir) : nil)
+    run.call(estimate_only: ARGV.include?('--estimate-only'))
+    exec(RbConfig.ruby, launcher, 'launch', '--root', File.expand_path(dir)) if remote
+  rescue WalkthroughRenderSplit::Refused, WalkthroughRenderSplit::BelowResourceFloor, WalkthroughRenderSplit::PaidMissOnTask => e
+    warn("#{e.is_a?(WalkthroughRenderSplit::PaidMissOnTask) ? 'paid miss on the render task' : 'refused'}: #{e.message}")
+    exit WalkthroughRenderSplit.exit_code_for(e)
   rescue PrototypeUxLint::FindingsError, WalkthroughRoast::OpenFindingsError, WalkthroughClipcheck::ClipError,
          WalkthroughLoudness::LoudnessError, WalkthroughHousekeeping::NoSpaceError,
          WalkthroughRender::SpendCeilingError => e
