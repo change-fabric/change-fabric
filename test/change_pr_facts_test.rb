@@ -405,6 +405,15 @@ class ChangePrFactsPatchSha256Test < Minitest::Test
     assert_nil fingerprint(fx, head: fx[:base_sha])
   end
 
+  def test_the_uniqueness_scan_checks_the_deadline_while_it_runs
+    file = Array.new(5000) { |n| "line #{n}\n".b }
+    checks = 0
+    assert_raises(ChangePrFacts::TimedOut) do
+      ChangePrFacts.occurrences(file, [ "nothing\n".b ], -> { (checks += 1) > 2 ? raise(ChangePrFacts::TimedOut, "spent") : 1 })
+    end
+    assert_operator checks, :>, 2
+  end
+
   def test_the_value_is_not_computed_unless_asked_for
     fx = fixture
     change = ChangePrFacts.local_change(url: PrGitFixture::PR_URL, head_sha: fx[:head_sha], base_branch: "main", remote_url: fx[:origin],

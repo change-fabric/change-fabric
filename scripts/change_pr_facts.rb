@@ -166,7 +166,7 @@ module ChangePrFacts
       commit && checked(git, dir, 'show', "#{commit}:#{path}", strip: false, timeout: left.call).b.each_line.to_a
     end
     blocks.all? do |block|
-      block.all? { |side, lines| files[side].nil? || lines.empty? || occurrences(files[side], lines) == 1 }
+      block.all? { |side, lines| files[side].nil? || lines.empty? || occurrences(files[side], lines, left) == 1 }
     end
   end
 
@@ -192,9 +192,12 @@ module ChangePrFacts
   end
 
   # How many places `block` occurs in `file` as consecutive lines (stops at two).
-  def occurrences(file, block)
+  # The shared deadline is checked as the scan goes: this is Ruby work no
+  # subprocess timeout bounds.
+  def occurrences(file, block, left)
     count = 0
     (0..(file.size - block.size)).each do |start|
+      left.call if (start % 1024).zero?
       next unless file[start] == block.first && file[start, block.size] == block
 
       count += 1
