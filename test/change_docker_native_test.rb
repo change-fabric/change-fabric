@@ -59,7 +59,7 @@ class ChangeDockerNativeTest < Minitest::Test
     native!
     error = assert_raises(ChangeDocker::NativeMountError) { cmd(mounts: { @root => "/other" }) }
     assert_includes error.message, "/work"
-    assert_raises(ChangeDocker::NativeMountError) { cmd(mounts: {}) }
+    assert_equal [ "df", "-Pk", "/" ], cmd(mounts: {}, workdir: nil, entrypoint: "df", args: [ "-Pk", "/" ])[0...-1]
     elsewhere = File.join(@tmp, "elsewhere")
     Dir.mkdir(elsewhere)
     error = assert_raises(ChangeDocker::NativeMountError) { cmd(mounts: { elsewhere => "/work" }) }
@@ -144,6 +144,14 @@ class ChangeDockerNativeTest < Minitest::Test
     assert_equal [ [ "docker", "kill", "cf-name" ] ], calls
   end
 
+  # Orphaned children of a killed leader are reaped by init asynchronously on
+  # Linux, so the group can answer a liveness probe briefly after the kill.
+  def group_gone?(pgid, within: 5)
+    deadline = Time.now + within
+    sleep 0.05 while ChangeDocker.group_alive?(pgid) && Time.now < deadline
+    !ChangeDocker.group_alive?(pgid)
+  end
+
   def test_kill_job_kills_a_real_process_group
     native!
     pid = Process.spawn("sh", "-c", "sleep 60 & sleep 60 & wait", pgroup: true)
@@ -151,7 +159,7 @@ class ChangeDockerNativeTest < Minitest::Test
     assert ChangeDocker.group_alive?(pid)
     ChangeDocker.kill_job(pid, grace: 2)
     Process.wait(pid)
-    refute ChangeDocker.group_alive?(pid), "the leader and its children are gone"
+    assert group_gone?(pid), "the leader and its children are gone"
   end
 
   def test_kill_job_escalates_to_kill_when_term_is_ignored
@@ -162,7 +170,7 @@ class ChangeDockerNativeTest < Minitest::Test
     ChangeDocker.kill_job(pid, grace: 0.5)
     Process.wait(pid)
     assert_operator Time.now - started, :<, 10
-    refute ChangeDocker.group_alive?(pid)
+    assert group_gone?(pid), "the group is gone after KILL"
   end
 
   def test_watchdog_hands_the_pid_to_a_kill_hook_that_takes_one
@@ -173,5 +181,13 @@ class ChangeDockerNativeTest < Minitest::Test
       FfmpegWatchdog.run(argv, limit_s: 1, kill: ->(pid) { got = pid; ChangeDocker.kill_job(pid, grace: 1) })
     end
     assert_kind_of Integer, got
+  end
+
+  def test_loudness_argv_uses_the_work_root_in_native_mode
+    native!
+    require_relative "../scripts/walkthrough_loudness"
+    argv = WalkthroughLoudness.argv(File.join(@root, "out.mp4"))
+    assert_includes argv, "/work/out.mp4"
+    assert_includes argv, "/work"
   end
 end

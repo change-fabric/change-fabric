@@ -183,8 +183,11 @@ module ChangeDocker
   end
 
   # Exactly one mount, mapped to `/work`, and `/work` a symlink resolving to
-  # that host path: one task renders exactly one root.
+  # that host path: one task renders exactly one root. A mountless probe
+  # (the `df` disk preflight) touches no files and passes.
   def verify_native_mounts!(mounts)
+    return if mounts.empty?
+
     pairs = mounts.map { |host, spec| [ host.to_s, spec.is_a?(Hash) ? spec.fetch(:target) : spec ] }
     unless pairs.size == 1 && pairs.first.last == '/work'
       raise NativeMountError, "native runner needs exactly one mount mapped to /work, got #{pairs.inspect}"

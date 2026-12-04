@@ -52,10 +52,11 @@ module WalkthroughLoudness
 
   # The container argv measuring `mp4` (mounted read-only at /src).
   def argv(mp4)
+    work = ChangeDocker.native? ? '/work' : WORK
     ChangeDocker.run_command(network: 'none', image: ChangeDocker::FFMPEG_IMAGE,
-                             args: [ '-hide_banner', '-nostdin', '-nostats', '-i', "#{WORK}/#{File.basename(mp4)}",
+                             args: [ '-hide_banner', '-nostdin', '-nostats', '-i', "#{work}/#{File.basename(mp4)}",
                                      '-map', '0:a:0', '-af', 'ebur128=peak=true', '-f', 'null', '-' ],
-                             mounts: { File.dirname(File.expand_path(mp4)) => WORK }, workdir: WORK, user: :host)
+                             mounts: { File.dirname(File.expand_path(mp4)) => work }, workdir: work, user: :host)
   end
 
   # { integrated:, true_peak: } from the ebur128 summary, or nil when the
