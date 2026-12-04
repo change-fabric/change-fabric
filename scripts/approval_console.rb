@@ -129,7 +129,7 @@ module ApprovalConsoleCli
     refusal = resolve_renewal(opts, ctx) || request_refusal(opts, ctx)
     return refuse(ctx.stderr, 'request', refusal) if refusal
 
-    attrs = request_attrs(opts, ctx.io[:gh])
+    attrs = request_attrs(opts, ctx.io[:gh], ctx.io[:fetch_url])
     client = ctx.client
     body, url = ApprovalConsole::Remote.submit(attrs, store: ctx.store, client: client, now: opts[:now], ttl: opts[:ttl])
     ctx.stderr.puts "[approval_console] approve on your phone: #{url}"
@@ -380,10 +380,10 @@ module ApprovalConsoleCli
     end
   end
 
-  def request_attrs(opts, gh = nil)
+  def request_attrs(opts, gh = nil, fetch_url = nil)
     root = File.expand_path(opts[:repo] || Dir.pwd)
     return run_script_attrs(opts, root) if opts[:type] == 'run-script'
-    return carve_out_attrs(opts, gh || ChangePrFacts.method(:gh)) if opts[:type] == 'carve-out'
+    return carve_out_attrs(opts, gh || ChangePrFacts.method(:gh), fetch_url) if opts[:type] == 'carve-out'
     return grant_attrs(opts, root) if opts[:type] == 'grant'
     return autopilot_attrs(opts, root) if opts[:type] == 'autopilot'
 
@@ -433,19 +433,27 @@ module ApprovalConsoleCli
   end
 
   # The sha is the PR's head as GitHub reports it, never the working tree's
-  # HEAD; a --sha that differs is refused. The repo comes from the PR URL, and
-  # the changed files and base are signed so the phone shows what GitHub has.
-  def carve_out_attrs(opts, gh)
+  # HEAD; a --sha that differs is refused. The repo comes from the PR URL. The
+  # signed files are computed for that exact head in a scratch repository, the
+  # same way the merge guard does, so request and guard agree. `fetch_url` is a
+  # test seam.
+  def carve_out_attrs(opts, gh, fetch_url = nil)
     head = ChangePrFacts.head(opts[:pr_url], runner: gh)
     raise RequestRefused, "--sha #{opts[:sha]} is not the PR head #{head[:sha]}" if opts[:sha] && opts[:sha] != head[:sha]
 
-    files = ChangePrFacts.files(opts[:pr_url], runner: gh)
-    # A push or rebase between the two reads would pair this sha with another
-    # head's files, so the head read again must be the same.
+    files = carve_out_files(opts[:pr_url], head, gh, fetch_url)
+    # A push, rebase or retarget between the two reads would pair this sha with
+    # another head's files, so the head read again must be the same.
     raise RequestRefused, 'the PR head moved while its files were read; run the request again' unless ChangePrFacts.head(opts[:pr_url], runner: gh) == head
 
     { 'type' => 'carve-out', 'repo' => ChangePrFacts.repo_id(opts[:pr_url]), 'sha' => head[:sha], 'profile' => opts[:profile],
       'summary' => opts[:summary], 'pr_url' => opts[:pr_url], 'pr_title' => head[:title], 'base' => head[:base], 'files' => files }
+  end
+
+  def carve_out_files(pr_url, head, gh, fetch_url)
+    ChangePrFacts.local_change(url: pr_url, head_sha: head[:sha], base_branch: head[:base], gh: gh, remote_url: fetch_url).files
+  rescue ChangePrFacts::Unreadable => e
+    raise RequestRefused, "the PR's files could not be computed from its repository (#{e.message}); run the request again"
   end
 
   def git_head(root)

@@ -15,7 +15,7 @@ states what the mode means going forward.
 ## Applying the mode
 
 After completing work, push, open a PR, then run
-`gh pr merge --squash --admin` once CI is green. No additional Bash
+`gh pr merge --squash --admin --match-head-commit <head sha>` as its own command (nothing chained but a leading `cd <dir> &&`) once CI is green. No additional Bash
 restriction applies under this mode: admin bypass is the mode that permits
 both the push and the merge.
 

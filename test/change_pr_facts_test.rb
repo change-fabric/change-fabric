@@ -7,48 +7,9 @@ require_relative "../scripts/change_pr_facts"
 class ChangePrFactsTest < Minitest::Test
   URL = "https://github.com/acme/widgets/pull/7"
 
-  # A stand-in for `gh`: the changed_files count, then the --slurp pages.
-  def runner(count:, pages:, calls: [])
-    lambda do |*args|
-      calls << args
-      args.include?("--jq") ? "#{count}\n" : JSON.generate(pages)
-    end
-  end
-
-  def test_files_returns_every_name_sorted_and_unique_across_pages
-    pages = [ [ { "filename" => "b.rb" }, { "filename" => "a.rb" } ], [ { "filename" => "c.rb" } ] ]
-    assert_equal %w[a.rb b.rb c.rb], ChangePrFacts.files(URL, runner: runner(count: 3, pages: pages))
-  end
-
-  def test_a_rename_returns_both_the_new_and_the_previous_name
-    pages = [ [ { "filename" => "docs/new.md", "previous_filename" => "scripts/guard.rb", "status" => "renamed" } ] ]
-    assert_equal %w[docs/new.md scripts/guard.rb], ChangePrFacts.files(URL, runner: runner(count: 1, pages: pages))
-  end
-
-  def test_the_api_limit_of_3000_files_fails_closed
-    error = assert_raises(ChangePrFacts::Unreadable) { ChangePrFacts.files(URL, runner: runner(count: 3000, pages: [ [] ])) }
-    assert_match(/3000/, error.message)
-    assert_raises(ChangePrFacts::Unreadable) { ChangePrFacts.files(URL, runner: runner(count: 4500, pages: [ [] ])) }
-  end
-
-  def test_a_truncated_page_fails_closed
-    pages = [ [ { "filename" => "a.rb" } ] ]
-    error = assert_raises(ChangePrFacts::Unreadable) { ChangePrFacts.files(URL, runner: runner(count: 150, pages: pages)) }
-    assert_match(/truncated/, error.message)
-  end
-
-  def test_unreadable_output_and_gh_errors_fail_closed
-    assert_raises(ChangePrFacts::Unreadable) { ChangePrFacts.files(URL, runner: ->(*) { "not json" }) }
-    assert_raises(ChangePrFacts::Unreadable) { ChangePrFacts.files(URL, runner: ->(*) { raise ChangePrFacts::Unreadable, "gh failed" }) }
-    assert_raises(ChangePrFacts::Unreadable) { ChangePrFacts.files("https://example.com/not-a-pr", runner: ->(*) { "[]" }) }
-  end
-
-  def test_repo_and_pages_come_from_the_pr_url
-    calls = []
-    ChangePrFacts.files(URL, runner: runner(count: 1, pages: [ [ { "filename" => "a" } ] ], calls: calls))
-    assert(calls.all? { |args| args.any? { |arg| arg.start_with?("repos/acme/widgets/pulls/7") } })
-    assert_includes calls.last, "--paginate"
+  def test_repo_id_comes_from_the_pr_url
     assert_equal "repo:github.com/acme/widgets", ChangePrFacts.repo_id(URL)
+    assert_raises(ChangePrFacts::Unreadable) { ChangePrFacts.repo_id("https://example.com/not-a-pr") }
   end
 
   def test_head_reads_sha_base_and_title_and_refuses_an_incomplete_answer
@@ -56,5 +17,250 @@ class ChangePrFactsTest < Minitest::Test
     assert_equal({ sha: "a" * 40, base: "main", title: "T" }, ChangePrFacts.head(URL, runner: ok))
     assert_raises(ChangePrFacts::Unreadable) { ChangePrFacts.head(URL, runner: ->(*) { JSON.generate("headRefOid" => "", "baseRefName" => "main", "title" => "T") }) }
     assert_raises(ChangePrFacts::Unreadable) { ChangePrFacts.head(URL, runner: ->(*) { "oops" }) }
+  end
+end
+
+require "tmpdir"
+require_relative "support/pr_git_fixture"
+
+# The head-bound file list: computed in a scratch repository the guard owns,
+# for the exact head, never taken from the API and never through the caller's
+# checkout or git configuration (git fixture repos, no network).
+class ChangePrFactsLocalChangeTest < Minitest::Test
+  include PrGitFixture
+
+  def setup
+    @dir = File.realpath(Dir.mktmpdir)
+    @state = File.join(@dir, "state")
+    @fx = build_pr_fixture(@dir)
+    @env = ENV.to_h
+    @home = ENV["HOME"]
+    ENV["HOME"] = File.join(@dir, "home").tap { |h| FileUtils.mkdir_p(h) }
+  end
+
+  def teardown
+    ENV["HOME"] = @home
+    ENV.keys.grep(/\AGIT_/).each { |key| ENV.delete(key) }
+    @env.each { |key, value| ENV[key] = value if key.start_with?("GIT_") }
+    FileUtils.remove_entry(@dir)
+  end
+
+  def change(head: @fx[:head_sha], base: "main", **opts)
+    ChangePrFacts.local_change(url: PrGitFixture::PR_URL, head_sha: head, base_branch: base, remote_url: @fx[:origin],
+                               gh: fake_api(@fx), state_dir: @state, **opts)
+  end
+
+  def files(**opts) = change(**opts).files
+
+  def commit_on_pr(files)
+    git!(@fx[:origin], "checkout", "-q", "pr")
+    write_files!(@fx[:origin], files)
+    git!(@fx[:origin], "add", "-A")
+    git!(@fx[:origin], "commit", "-q", "-m", "more")
+    git!(@fx[:origin], "rev-parse", "HEAD").tap { git!(@fx[:origin], "checkout", "-q", "main") }
+  end
+
+  def test_lists_what_the_exact_head_changes_against_the_merge_base
+    assert_equal [ "docs/a.md" ], files
+    assert_equal 1, change.entries
+  end
+
+  def test_a_base_that_moved_on_does_not_list_its_own_changes
+    write_files!(@fx[:origin], "other.md" => "o\n")
+    git!(@fx[:origin], "add", "-A")
+    git!(@fx[:origin], "commit", "-q", "-m", "later")
+    assert_equal [ "docs/a.md" ], files
+  end
+
+  def test_a_guardrail_file_present_only_in_the_real_head_is_listed
+    real = commit_on_pr("scripts/change_merge_guard.rb" => "# changed\n")
+    assert_equal [ "docs/a.md", "scripts/change_merge_guard.rb" ], files(head: real)
+    assert_equal [ "docs/a.md" ], files(head: @fx[:head_sha]), "an earlier head lists only its own changes"
+  end
+
+  def test_a_rename_lists_both_names_and_counts_once
+    git!(@fx[:origin], "checkout", "-q", "pr")
+    git!(@fx[:origin], "mv", "README.md", "docs/readme.md")
+    git!(@fx[:origin], "commit", "-q", "-m", "mv")
+    change = change(head: git!(@fx[:origin], "rev-parse", "HEAD"))
+    assert_equal [ "README.md", "docs/a.md", "docs/readme.md" ], change.files
+    assert_equal 2, change.entries
+  end
+
+  def test_an_unreachable_remote_fails_closed
+    error = assert_raises(ChangePrFacts::Unreadable) { change(remote_url: File.join(@dir, "missing")) }
+    assert_match(/fetch of main/, error.message)
+  end
+
+  def test_an_unfetchable_head_sha_and_a_missing_base_branch_fail_closed
+    assert_raises(ChangePrFacts::Unreadable) { change(head: "e" * 40) }
+    assert_raises(ChangePrFacts::Unreadable) { change(base: "nope") }
+  end
+
+  def test_a_head_that_is_not_a_full_sha_or_a_base_that_is_not_a_branch_name_is_refused
+    assert_raises(ChangePrFacts::Unreadable) { change(head: "HEAD") }
+    assert_raises(ChangePrFacts::Unreadable) { change(head: @fx[:head_sha][0, 12]) }
+    [ "", "-x", "main:refs/heads/x", "a b", "a..b" ].each do |bad|
+      assert_raises(ChangePrFacts::Unreadable, bad.inspect) { change(base: bad) }
+    end
+  end
+
+  def test_a_fetched_base_tip_that_the_api_does_not_confirm_is_refused
+    lying = ->(*) { "#{'9' * 40}\n" }
+    error = assert_raises(ChangePrFacts::Unreadable) { change(gh: lying) }
+    assert_match(/is not the API's/, error.message)
+    assert_raises(ChangePrFacts::Unreadable) { change(gh: ->(*) { raise ChangePrFacts::Unreadable, "gh down" }) }
+  end
+
+  def test_a_merge_base_that_is_not_an_ancestor_of_the_base_tip_is_refused
+    lying = lambda do |dir, *args, **kw|
+      next [ "#{@fx[:head_sha]}\n", true ] if args.first == "merge-base" && args.size == 3
+
+      out, ok = ChangePrFacts.run_git(dir, *args, **kw)
+      [ out, args[1] == "--is-ancestor" ? false : ok ]
+    end
+    error = assert_raises(ChangePrFacts::Unreadable) { change(git: lying) }
+    assert_match(/not an ancestor/, error.message)
+  end
+
+  def test_the_deadline_denies_instead_of_running_on
+    assert_raises(ChangePrFacts::Unreadable) { change(budget: ChangePrFacts::Budget.new(0)) }
+    error = assert_raises(ChangePrFacts::Unreadable) { ChangePrFacts.capture({}, [ "/bin/sleep", "5" ], 0.2) }
+    assert_match(/did not finish/, error.message)
+  end
+
+  def test_a_grandchild_holding_the_pipes_is_killed_with_the_deadline
+    started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    assert_raises(ChangePrFacts::Unreadable) { ChangePrFacts.capture({}, [ "/bin/sh", "-c", "sleep 5 & wait" ], 0.2) }
+    assert_operator Process.clock_gettime(Process::CLOCK_MONOTONIC) - started, :<, 2
+  end
+
+  def test_nothing_is_left_behind_in_the_state_directory
+    change
+    assert_empty Dir.children(File.join(@state, "..", "state")).reject { |name| name.start_with?(".") }
+  end
+
+  # Where the change is computed: the canonical URL, over https only, with the
+  # token in the environment and never on a command line.
+  def test_it_fetches_from_the_canonical_url_with_the_token_off_argv
+    seen = []
+    spy = lambda do |dir, *args, **kw|
+      seen << [ args, kw ]
+      args.include?("fetch") ? [ "", false ] : ChangePrFacts.run_git(dir, *args, **kw)
+    end
+    gh = ->(*args) { args.first(2) == %w[auth token] ? "sekrit-token\n" : raise(ChangePrFacts::Unreadable, "no") }
+    assert_raises(ChangePrFacts::Unreadable) do
+      ChangePrFacts.local_change(url: PrGitFixture::PR_URL, head_sha: @fx[:head_sha], base_branch: "main", gh: gh, git: spy, state_dir: @state)
+    end
+    args, kw = seen.find { |a, _| a.include?("fetch") }
+    assert_includes args, "https://github.com/acme/widgets"
+    assert_includes args, "protocol.https.allow=always"
+    refute(seen.any? { |a, _| a.join(" ").include?("sekrit-token") }, "the token is never an argument")
+    assert_match(/\AAuthorization: Basic /, kw[:auth].values.first)
+    assert_equal [ "http.https://github.com/.extraheader" ], kw[:auth].keys
+  end
+
+  def test_a_hostile_global_url_rewrite_has_no_effect
+    evil = build_pr_fixture(File.join(@dir, "evil").tap { |d| FileUtils.mkdir_p(d) }, pr_files: { "scripts/change_merge_guard.rb" => "x\n" })
+    File.write(File.join(ENV["HOME"], ".gitconfig"), "[url \"#{evil[:origin]}\"]\n\tinsteadOf = #{@fx[:origin]}\n")
+    assert_equal [ "docs/a.md" ], files
+    ENV["GIT_CONFIG_COUNT"] = "1"
+    ENV["GIT_CONFIG_KEY_0"] = "url.#{evil[:origin]}.insteadOf"
+    ENV["GIT_CONFIG_VALUE_0"] = @fx[:origin]
+    assert_equal [ "docs/a.md" ], files
+  end
+
+  def test_a_replace_ref_in_the_callers_checkout_has_no_effect
+    git!(@fx[:checkout], "fetch", "-q", "origin", "pr")
+    other = git!(@fx[:checkout], "rev-parse", "FETCH_HEAD~1")
+    git!(@fx[:checkout], "replace", "-f", @fx[:head_sha], other)
+    ENV["GIT_DIR"] = File.join(@fx[:checkout], ".git")
+    ENV["GIT_OBJECT_DIRECTORY"] = File.join(@fx[:checkout], ".git", "objects")
+    ENV["GIT_ALTERNATE_OBJECT_DIRECTORIES"] = File.join(@fx[:checkout], ".git", "objects")
+    ENV["GIT_REPLACE_REF_BASE"] = "refs/replace/"
+    assert_equal [ "docs/a.md" ], files
+  end
+
+  def test_a_planted_hook_in_the_callers_checkout_does_not_run
+    marker = File.join(@dir, "ran")
+    %w[reference-transaction post-checkout post-merge pre-auto-gc].each do |hook|
+      path = File.join(@fx[:checkout], ".git", "hooks", hook)
+      File.write(path, "#!/bin/sh\ntouch #{marker}\n")
+      File.chmod(0o755, path)
+    end
+    ENV["GIT_DIR"] = File.join(@fx[:checkout], ".git")
+    assert_equal [ "docs/a.md" ], files
+    refute File.exist?(marker)
+  end
+
+  # ----- the scratch repository is private to this user ---------------------
+
+  def test_the_scratch_directory_is_0700_and_owned_by_this_user_while_it_is_used
+    modes = []
+    spy = lambda do |dir, *args, **kw|
+      modes << (File.stat(dir).mode & 0o777)
+      ChangePrFacts.run_git(dir, *args, **kw)
+    end
+    change(git: spy)
+    assert_equal [ 0o700 ], modes.uniq
+  end
+
+  def test_a_state_directory_others_can_write_is_refused
+    FileUtils.mkdir_p(@state)
+    File.chmod(0o777, @state)
+    error = assert_raises(ChangePrFacts::Unreadable) { change }
+    assert_match(/not a private directory/, error.message)
+  end
+
+  def test_a_symlinked_or_loose_directory_fails_verification
+    loose = File.join(@dir, "loose")
+    Dir.mkdir(loose, 0o755)
+    File.chmod(0o755, loose)
+    link = File.join(@dir, "link")
+    File.symlink(loose, link)
+    private_dir = File.join(@dir, "private")
+    Dir.mkdir(private_dir, 0o700)
+    assert_raises(ChangePrFacts::Unreadable) { ChangePrFacts.verify_private_dir(loose, 0o077) }
+    assert_raises(ChangePrFacts::Unreadable) { ChangePrFacts.verify_private_dir(link, 0o077) }
+    assert_nil ChangePrFacts.verify_private_dir(private_dir, 0o077)
+  end
+
+  def test_the_one_budget_covers_the_api_the_token_and_a_slow_gh
+    spent = ChangePrFacts::Budget.new(0)
+    assert_raises(ChangePrFacts::Unreadable) { ChangePrFacts.api_base_tip(->(*) { "x" }, "github.com", "o", "r", "main", spent) }
+    assert_raises(ChangePrFacts::Unreadable) { ChangePrFacts.fetch_auth("github.com", ->(*) { "tok" }, spent) }
+    error = assert_raises(ChangePrFacts::Unreadable) { ChangePrFacts.capture(ENV.to_h, [ "/bin/sleep", "5" ], 0.2, clean: false) }
+    assert_match(/did not finish/, error.message)
+  end
+
+  # ----- Enterprise: the host of the PR, not github.com ---------------------
+
+  def test_a_ghe_pr_reads_its_base_policy_from_the_ghe_host_with_hostname_on_every_gh_call
+    ghe_url = "https://ghe.example.com/up/proj/pull/7"
+    tip = "a" * 40
+    calls = []
+    fetches = []
+    runner = lambda do |dir, *args, **kw|
+      fetches << [ args, kw ] if args.include?("fetch")
+      case args.find { |arg| %w[init check-ref-format fetch rev-parse ls-tree show].include?(arg) }
+      when "rev-parse" then [ "#{tip}\n", true ]
+      when "ls-tree" then [ "CHANGE.md\n", true ]
+      when "show" then [ "---\nchange_policy: {}\n---\n", true ]
+      else ChangePrFacts.run_git(dir, *args, **kw).then { |out, ok| args.include?("fetch") ? [ "", true ] : [ out, ok ] }
+      end
+    end
+    gh = lambda do |*args|
+      calls << args
+      args.first == "api" ? "#{tip}\n" : "token\n"
+    end
+    text = ChangePrFacts.base_change_md(url: ghe_url, base_branch: "main", gh: gh, git: runner, state_dir: @state)
+    assert_match(/change_policy/, text)
+    assert_includes fetches.first.first, "https://ghe.example.com/up/proj"
+    assert_equal [ "http.https://ghe.example.com/.extraheader" ], fetches.first.last[:auth].keys
+    token_call = calls.find { |args| args.first(2) == %w[auth token] }
+    api_call = calls.find { |args| args.first == "api" }
+    assert_equal %w[--hostname ghe.example.com], token_call.last(2)
+    assert_equal %w[--hostname ghe.example.com], api_call.each_cons(2).find { |pair| pair.first == "--hostname" }
+    assert_includes api_call, "repos/up/proj/git/ref/heads/main"
   end
 end

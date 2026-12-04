@@ -92,4 +92,11 @@ class GuardedCommandGlobalOptsTest < Minitest::Test
     assert_equal "a direct push to the trunk", GuardedCommand.new("git -c a=b push", "merge-ready", branch: "main").violation
     assert_nil GuardedCommand.new("git -C /x push origin feat", "merge-ready").violation
   end
+
+  def test_a_comment_at_the_start_of_a_word_carries_no_tokens_but_a_hash_inside_a_word_does
+    assert_equal %w[gh pr merge 5], GuardedCommand.tokens("gh pr merge 5 # --admin --match-head-commit abc")
+    assert_equal %w[git status ; ls], GuardedCommand.tokens("git status # c1\nls")
+    assert_equal %w[echo a#b], GuardedCommand.tokens("echo a#b")
+    assert_equal [ "echo", "#x" ], GuardedCommand.tokens("echo '#x'")
+  end
 end

@@ -103,7 +103,7 @@ const PLAN = {
     forbiddenPaths: [],
     preMergeVerify: true,
     mergeAuthorizer: "FILL: who authorizes each merge, in chat",
-    mergeCommand: "FILL: e.g. gh pr merge <n> --squash --admin"
+    mergeCommand: "FILL: e.g. gh pr merge <n> --squash --admin --match-head-commit <head sha>"
   },
   gate: {
     // Run in this order, each as its own command.

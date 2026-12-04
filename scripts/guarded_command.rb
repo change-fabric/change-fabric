@@ -125,6 +125,10 @@ class GuardedCommand
       elsif char == "'" || char == '"'
         quote = char
         word ||= +''
+      elsif char == '#' && word.nil?
+        # a comment: bash drops it to the end of the line, so it carries no
+        # arguments (a flag inside it must not count)
+        i += 1 while i + 1 < text.length && text[i + 1] != "\n"
       elsif char.match?(/\s/) && char != "\n"
         out << word if word
         word = nil

@@ -8,6 +8,7 @@ require_relative 'change_policy'
 require_relative 'change_gate_check'
 require_relative 'change_override_store'
 require_relative 'guarded_command'
+require_relative 'merge_command'
 require_relative 'change_pr_facts'
 require_relative 'change_carve_out_store'
 require_relative 'change_autopilot'
@@ -32,19 +33,25 @@ require_relative 'approval_console/proof_check'
 class ChangeMergeGuard
   EVENT = 'PreToolUse'
 
-  def initialize(event)
+  # `fetch_url` replaces the canonical https URL the change is fetched from; only
+  # tests pass it, there is no environment or config way to set it.
+  def initialize(event, fetch_url: nil)
     @event = event
+    @fetch_url = fetch_url
   end
 
   def emit(io = $stdout)
     return if ENV['CF_ALLOW_UNGATED_MERGE'] == '1'
     return unless @event['tool_name'] == 'Bash'
-    return unless GuardedCommand.merge?(command)
+    return if parsed.kind == :none
 
+    budget # starts the one clock
     reason = violation
     io.puts(JSON.generate(deny(reason))) if reason
-  rescue StandardError
-    nil
+  rescue StandardError => e
+    # Once the command is a merge, any failure of the guard itself (a spent
+    # budget included) denies: whether the target is governed is unknown.
+    io.puts(JSON.generate(deny(crash_violation(e))))
   end
 
   private
@@ -54,16 +61,65 @@ class ChangeMergeGuard
     input.is_a?(Hash) ? input['command'].to_s : ''
   end
 
+  # The command read once: a plain merge (with its own argv and target repo),
+  # or a shape the guard refuses.
+  def parsed = @parsed ||= MergeCommand.parse(command)
+  def budget = @budget ||= ChangePrFacts::Budget.new
+
+  FORM = 'gh pr merge <n> --squash --admin --match-head-commit <the full 40-character sha of the PR head>'
+
+  # The deny for a merge the guard cannot vouch for: chained with other commands,
+  # unreadable, or made through the API or an alias. Nil for a plain merge.
+  def shape_violation
+    case parsed.kind
+    when :compound
+      return nil unless fail_closed?
+
+      "this merge is chained with other commands, or runs in a subshell, a substitution, a pipe or a redirection, so what runs between " \
+        "the check and the merge is not what was checked. Run the merge as its own command with no pipe or redirection: #{FORM}. " \
+        "A leading `cd <dir> &&` is the only chaining allowed. #{escape_note}"
+    when :unparseable
+      "this command merges a PR in a form the guard cannot read (behind bash -c or eval, in a subshell, or with flags it cannot follow), " \
+        "so it fails closed. Run it as its own command: #{FORM}. #{escape_note}"
+    when :api_opaque
+      return nil unless governed?
+
+      "this `gh api graphql` call reads its query from a file, so the guard cannot see whether it merges. Pass the query inline, or merge " \
+        "with its own command: #{FORM}. #{escape_note}"
+    when :api_merge, :alias_merge
+      return nil unless governed?
+
+      "merging through `gh api` or a `gh alias` skips the merge guard's checks. Run it as its own command: #{FORM}. #{escape_note}"
+    end
+  end
+
+  # The merge names its repository or PR explicitly (-R, --repo, GH_REPO or a URL),
+  # so the checkout's own CHANGE.md says nothing about what is being merged.
+  def explicit_target?
+    !parsed.repo.nil? || MergeCommand.positional(parsed.args).to_s.match?(%r{\Ahttps?://})
+  end
+
+  # A governed checkout (a CHANGE.md in it) or an explicit target: where a chained
+  # merge is refused.
+  def fail_closed? = governed? || explicit_target?
+
   # The deny reason, or nil to allow. No resolvable repo fails closed: a
   # merge run from outside a checkout would otherwise skip every check. Past
   # that, no CHANGE.md or an unreadable PR fails open.
   def violation
+    shape = shape_violation
+    return shape if shape
+    return nil if %i[api_merge alias_merge api_opaque].include?(parsed.kind)
+
     root = repo_root or return no_repo_violation
-    pr = pr_facts or return nil
+    pr = pr_facts or return pr_unreadable_violation
     base, sha, url = pr
     policy = base_policy(root, base, url)
-    return unreadable_violation(root, base) if policy == :unreadable
+    return unreadable_violation(base) if policy == :unreadable
     return nil if policy.nil?
+
+    unbound = match_head_violation(sha)
+    return unbound if unbound
 
     carve_out = carve_out_violation(policy, base, sha, url)
     return carve_out if carve_out
@@ -73,7 +129,7 @@ class ChangeMergeGuard
                                       proof_level: policy.require_approval_proof,
                                       proof_pins: policy.approval_pins, scope: 'merge').overridden?
 
-    admin?(command) ? admin_violation(policy, base, sha) : normal_violation(policy, base, sha)
+    admin? ? admin_violation(policy, base, sha) : normal_violation(policy, base, sha)
   end
 
   # The policy as CHANGE.md stands on the base branch, never the PR's own
@@ -83,15 +139,20 @@ class ChangeMergeGuard
   # so `violation` can decide fail-open-vs-fail-closed against the
   # working-tree CHANGE.md's mere presence.
   #
-  # The policy comes from the repository that owns the PR (host/owner/repo
-  # from the PR's URL, resolved by ChangePolicy::Source), not blindly from
-  # `origin`: in a fork checkout gh's default repository can be the upstream
-  # while origin is the fork, and a GitHub Enterprise PR must never be judged
-  # by a github.com remote sharing its owner/repo.
-  def base_policy(root, base, url = nil)
-    ChangePolicy::Source.for_pr_url(root, url).policy(base)
-  rescue ChangePolicy::Unreadable
+  # The policy comes from the repository that owns the PR, fetched from the
+  # canonical https URL built from the PR's URL into a guard-owned scratch
+  # repository with a clean git environment (ChangePrFacts.base_change_md): not
+  # from `origin`, and never through the agent's checkout or git configuration.
+  def base_policy(_root, base, url = nil)
+    text = ChangePrFacts.base_change_md(url: url, base_branch: base, gh: api_runner, remote_url: @fetch_url, budget: budget)
+    text && ChangePolicy.parse_ref_policy(text, "#{base}:CHANGE.md")
+  rescue ChangePrFacts::Unreadable, ChangePolicy::Unreadable
     :unreadable
+  end
+
+  def pr_unreadable_violation
+    "the PR could not be read (gh pr view failed), so the guard cannot tell what is being merged or whether its repository is governed, " \
+      "and the merge would fail anyway. Check the PR number or URL, then run: #{FORM}. #{escape_note}"
   end
 
   # A PR whose changed files (both names of a rename) touch a policy file (the
@@ -105,7 +166,7 @@ class ChangeMergeGuard
   # always classified, since every governed repo has policy files. A standing
   # override does not waive it.
   def carve_out_violation(policy, base, sha, url)
-    files = changed_files(url)
+    files = changed_files(url, base, sha)
     hits = files.select { |file| policy.carve_out?(file) }
     return nil if hits.empty?
 
@@ -121,8 +182,7 @@ class ChangeMergeGuard
   end
 
   def carve_out_problem(policy, base, sha, url, files)
-    return "a carve-out must merge now, not with --auto: auto-merge lands a later head than the one approved." if GuardedCommand.tokens(command).include?('--auto')
-    return "the merge must carry --match-head-commit #{sha} (the head the approval binds)." unless match_head_commit(command) == sha
+    return "a carve-out must merge now, not with --auto: auto-merge lands a later head than the one approved." if parsed.args.include?('--auto')
     return nil if autopilot_waives?(policy, files, sha, url)
 
     repo = ChangePrFacts.repo_id(url)
@@ -164,26 +224,75 @@ class ChangeMergeGuard
     ChangeAutopilot.waive!(gate, project: root, guard: 'change_merge_guard', detail: detail, command: command, session: @event['session_id'])
   end
 
-  def changed_files(url) = ChangePrFacts.files(url)
+  # The PR's changed files, computed locally (ChangePrFacts.local_change) for the
+  # head the guard read from the PR, never for a value the command supplies. The
+  # PR is then read again: its base branch and head must be what was classified,
+  # and the API's changed-file count must agree with the local one (an empty local
+  # list for a PR the API says changes files, or any count difference, denies).
+  # Unreadable (no fetch, a deadline, a moved head or base) denies the merge.
+  def changed_files(url, base, head)
+    change = ChangePrFacts.local_change(url: url, head_sha: head, base_branch: base, gh: api_runner, remote_url: @fetch_url, budget: budget)
+    again = pr_facts or raise ChangePrFacts::Unreadable, 'the PR could not be read again after its files were computed'
+    raise ChangePrFacts::Unreadable, 'the PR base changed while it was being checked' unless again[0] == base
+    raise ChangePrFacts::Unreadable, 'the PR head changed while it was being checked' unless again[1] == head
+
+    count = Integer(again[3].to_s, 10)
+    raise ChangePrFacts::Unreadable, "the PR has #{count} changed files by the API but none were found locally" if change.files.empty? && count.positive?
+    raise ChangePrFacts::Unreadable, "the API counts #{count} changed files, the local diff #{change.entries}" unless count == change.entries
+
+    change.files
+  rescue ArgumentError
+    raise ChangePrFacts::Unreadable, 'the PR changed-file count could not be read'
+  end
+
+  def api_runner = ->(*args) { ChangePrFacts.gh(*args, timeout: budget.left) }
+
+  # Every merge into a governed repo must carry exactly one `--match-head-commit`
+  # whose value is the full sha of the head the guard read, so GitHub merges the
+  # commit that was classified. A duplicate, a spaced and an `=` form together, a
+  # short sha, anything with shell syntax in it, or another sha denies.
+  def match_head_violation(sha)
+    values = match_head_values(parsed.args)
+    return nil if values.size == 1 && values.first.match?(/\A\h{40}\z/) && values.first == sha
+
+    "the merge must carry --match-head-commit #{sha} exactly once: the full sha of the head the guard read, spelled out " \
+      "(no variable or substitution), so GitHub merges the commit that was checked. #{escape_note}"
+  end
+
+  # Every value given to `--match-head-commit` (spaced or `=` form) in the merge's own argv, in order.
+  # Values of the real --match-head-commit options; a token that another value
+  # flag consumed (a --body that reads "--match-head-commit=x") is message text.
+  def match_head_values(tokens)
+    values = []
+    index = 0
+    while index < tokens.size
+      token = tokens[index]
+      if token == '--match-head-commit'
+        values << tokens[index + 1].to_s
+        index += 2
+      elsif token.start_with?('--match-head-commit=')
+        values << token.split('=', 2).last.to_s
+        index += 1
+      else
+        index += MergeCommand.value_flag_step(token)
+      end
+    end
+    values
+  end
+
+  def governed? = !repo_root.nil? && File.exist?(File.join(repo_root, 'CHANGE.md'))
+
+  def crash_violation(error)
+    "the merge guard failed (#{error.class}) and fails closed. Run it as its own command: #{FORM}. #{escape_note}"
+  end
+
   def carve_out_store = ChangeCarveOutStore.new
   def proof_store = ApprovalConsole::LocalStore.new
 
-  # The sha after `--match-head-commit` (or `=`) on the merge command, or nil.
-  def match_head_commit(cmd)
-    tokens = GuardedCommand.tokens(cmd)
-    idx = tokens.index('--match-head-commit')
-    return tokens[idx + 1] if idx
-
-    tokens.find { |token| token.start_with?('--match-head-commit=') }&.split('=', 2)&.last
-  end
-
-  # Fail-closed only when this repo is otherwise governed at all (a
-  # working-tree CHANGE.md exists); an unrelated repo that never opted into
-  # change-fabric must still merge freely even if, say, the base ref cannot be
-  # fetched for some unrelated network reason.
-  def unreadable_violation(root, base)
-    return nil unless File.exist?(File.join(root, 'CHANGE.md'))
-
+  # The PR was read but its base branch's CHANGE.md could not be fetched or
+  # parsed: whether the target is governed is unknown, so it denies wherever
+  # the merge runs.
+  def unreadable_violation(base)
     "merge into '#{base}' is gated: the base branch's CHANGE.md could not be read " \
       "(fetch or git show failed), so this guard fails closed rather than judge the merge " \
       "by the PR's own copy. #{escape_note}"
@@ -261,7 +370,7 @@ class ChangeMergeGuard
   # auditable, sha-scoped override the guard checks in #violation above.
   def escape_note = ChangeGateCheck.escape_note
 
-  def admin?(cmd) = GuardedCommand.tokens(cmd).include?('--admin')
+  def admin? = parsed.args.include?('--admin')
 
   def no_repo_violation
     "the merge guard could not resolve the repository this merge targets (no git checkout at #{command_dir}); " \
@@ -285,7 +394,7 @@ class ChangeMergeGuard
     dir = @event['cwd'].to_s.empty? ? Dir.pwd : @event['cwd'].to_s
     previous = dir
     GuardedCommand.segments(GuardedCommand.tokens(command)).each do |segment|
-      break if segment.each_cons(3).include?(%w[gh pr merge])
+      break if MergeCommand.invocation(segment)
       next unless segment.first == 'cd'
 
       operand = cd_operand(segment.drop(1))
@@ -308,23 +417,20 @@ class ChangeMergeGuard
   # gh CLI, the same tool the merge command itself uses, so if gh cannot resolve
   # the PR the merge would fail anyway and failing open here is harmless.
   def pr_facts
-    ref = merge_ref(command)
     args = [ 'gh', 'pr', 'view' ]
+    ref = MergeCommand.positional(parsed.args)
     args << ref if ref
-    args += [ '--json', 'baseRefName,headRefOid,url', '-q', '.baseRefName + "\t" + .headRefOid + "\t" + .url' ]
-    out, _err, status = Open3.capture3(*args, chdir: repo_root || command_dir)
-    return nil unless status.success?
+    args += [ '-R', parsed.repo ] if parsed.repo
+    args += [ '--json', 'baseRefName,headRefOid,url,changedFiles',
+              '-q', '.baseRefName + "\t" + .headRefOid + "\t" + .url + "\t" + (.changedFiles | tostring)' ]
+    out, _err, ok = ChangePrFacts.capture(ENV.to_h, args, budget.left, clean: false, chdir: repo_root || command_dir)
+    return nil unless ok
 
-    base, sha, url = out.strip.split("\t", 3)
-    base && sha ? [ base, sha, url ] : nil
-  rescue StandardError
+    base, sha, url, count = out.strip.split("\t", 4)
+    base && sha ? [ base, sha, url, count ] : nil
+  rescue SystemCallError
     nil
   end
-
-  # The first positional argument to `pr merge` (a number, URL, or branch), or
-  # nil for a bare `gh pr merge` that targets the current branch's PR. The
-  # value of a flag such as `--match-head-commit <sha>` is not that argument.
-  def merge_ref(cmd) = ChangePrFacts.merge_ref(cmd)
 
   def deny(reason)
     {

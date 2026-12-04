@@ -287,7 +287,7 @@ next PR; the full table is in `reference/stack.md`.
 ### Merge method
 
 Squash only, never a merge commit. Admin bypass: `gh pr merge <n> --squash
---admin`. Yolo opens no PR: it rebases and runs `git push origin HEAD:<trunk>`.
+--admin --match-head-commit <head sha>`. Yolo opens no PR: it rebases and runs `git push origin HEAD:<trunk>`.
 If the repo disallows squash merges, escalate; never fall back to a merge
 commit.
 
@@ -439,7 +439,7 @@ recurrence, hand off, advance the store.
 | Merge mode | Hand-off |
 |---|---|
 | merge ready | Post the PR's absolute URL; arm `stack_watch.rb` in the background; advance on merge or a "merged #N" message. |
-| admin bypass | Escalate if CHANGE.md forbids admin bypass; pass the cf:change gate when `ChangeGateCheck.required?` says so; `gh pr merge <n> --squash --admin`. |
+| admin bypass | Escalate if CHANGE.md forbids admin bypass; pass the cf:change gate when `ChangeGateCheck.required?` says so; `gh pr merge <n> --squash --admin --match-head-commit <head sha>`. |
 | yolo | No PRs. Rebase, test, `git push origin HEAD:<trunk>`, next branch. |
 | local only | Stack mode does not run; say so. |
 

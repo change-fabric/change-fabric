@@ -65,7 +65,7 @@ Acknowledge both choices in one line, then proceed.
   comments to a PR that already exists on GitHub is neither a push nor a
   merge and is not restricted by this mode.
 - **Merge ready:** After completing work, push and open a PR. Stop, do not merge.
-- **Admin bypass:** After completing work, push, open a PR, then run `gh pr merge --squash --admin`.
+- **Admin bypass:** After completing work, push, open a PR, then run `gh pr merge --squash --admin --match-head-commit <head sha>` as its own command (nothing chained but a leading `cd <dir> &&`).
 - **Yolo:** After completing work, commit and `git push` straight to the
   branch you're working against. Never run `gh pr create`; `gh pr merge` on
   an existing PR is unrestricted.
