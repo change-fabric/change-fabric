@@ -170,6 +170,22 @@ class TapLedgerTest < Minitest::Test
     assert_includes window_report.first["reasons"].join, "ledger starts after"
   end
 
+  def test_a_period_never_clips_a_window
+    row("denied", "seed", at: "2026-11-30T00:00:00Z")
+    own, = receipt("autopilot", "2026-12-01T10:00:00Z", expires: "2026-12-01T20:00:00Z")
+    row("approved", own, type: "autopilot", approved_at: "x")
+    late, = receipt("carve-out", "2026-12-01T18:00:00Z")
+    row("approved", late, approved_at: "x")
+    assert_equal 2, window_report(until_time: t("2026-12-01T12:00:00Z")).first["count"]
+  end
+
+  def test_an_autopilot_approval_with_no_receipt_is_flagged_and_the_report_still_runs
+    row("approved", "ghost", type: "autopilot", approved_at: "2026-12-01T10:00:00Z")
+    report = ledger.report
+    assert_equal [ "ghost" ], report["flags"]["unreconciled"]
+    assert_empty report["windows"]
+  end
+
   def test_baseline_leaves_out_overrides_other_repos_and_dates
     receipt("carve-out", "2026-11-20T10:00:00Z")
     receipt("release", "2026-12-01T23:00:00Z")

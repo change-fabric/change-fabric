@@ -86,11 +86,14 @@ class TapLedger
   # The report as a hash. Taps are deduplicated by request id and dated by the
   # signed approval time.
   def report(since: nil, until_time: nil)
-    taps, flags = reconcile(rows, receipts)
-    taps = taps.select { |tap| (since.nil? || tap.at >= since) && (until_time.nil? || tap.at <= until_time) }
-    ids = taps.to_set(&:request_id)
-    flags = flags.merge('unlogged' => flags['unlogged'] & ids.to_a, 'unreconciled' => flags['unreconciled'] & ids.to_a)
-    { 'taps' => taps, 'flags' => flags, 'windows' => windows(taps, flags, since, until_time) }
+    all, flags = reconcile(rows, receipts)
+    in_period = ->(time) { (since.nil? || time >= since) && (until_time.nil? || time <= until_time) }
+    taps = all.select { |tap| in_period.call(tap.at) }
+    ids = taps.map(&:request_id)
+    shown = flags.merge('unlogged' => flags['unlogged'] & ids, 'unreconciled' => flags['unreconciled'] & ids)
+    # Windows are counted from every tap, so a period never clips one; the
+    # period only picks which windows are listed.
+    { 'taps' => taps, 'flags' => shown, 'windows' => windows(all, flags).select { |w| in_period.call(Time.iso8601(w['start'])) } }
   end
 
   private
@@ -136,13 +139,11 @@ class TapLedger
           .uniq { |row| row['request_id'] }
   end
 
-  def windows(taps, flags, since, until_time)
+  # A window needs its signed receipt (for its end). An approved ledger row
+  # with no receipt is only flagged `unreconciled`.
+  def windows(taps, flags)
     first = rows.filter_map { |row| parse_time(row['at']) }.min
-    taps.select { |tap| tap.type == 'autopilot' }.sort_by(&:at).filter_map do |own|
-      next if (since && own.at < since) || (until_time && own.at > until_time)
-
-      window(own, taps, flags, first)
-    end
+    taps.select { |tap| tap.type == 'autopilot' && tap.source == :receipt }.sort_by(&:at).map { |own| window(own, taps, flags, first) }
   end
 
   def parse_time(text)
