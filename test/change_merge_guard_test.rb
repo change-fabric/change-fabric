@@ -512,6 +512,96 @@ class ChangeMergeGuardCarveOutTest < Minitest::Test
     assert_match(/could not be classified \(gh api failed\)/, verdict(files: failing))
   end
 
+  # An approved exact-head override still helps when git or gh cannot answer.
+  def override_attrs(sha: HEAD, reason: "git is down and the head was reviewed")
+    { "type" => "override", "repo" => CfProjectIdentity.for(@root).id, "sha" => sha, "profile" => nil, "reason" => reason, "scope" => "merge" }
+  end
+
+  # The local origin/main the fallback reads its pins from (never the working tree).
+  def seed_base_ref(pins: authoritative_pins)
+    front = YAML.dump("change_policy" => { "approval_pins" => pins })
+    File.write(File.join(@root, "CHANGE.md"), "#{front}---\n\nbody\n")
+    git = ->(*args) { system("git", "-C", @root, "-c", "user.name=t", "-c", "user.email=t@t", *args, out: File::NULL, err: File::NULL) or raise "git #{args.first} failed" }
+    git.call("init", "-q", "-b", "main")
+    git.call("add", "CHANGE.md")
+    git.call("commit", "-q", "-m", "base")
+    git.call("update-ref", "refs/remotes/origin/main", "HEAD")
+  end
+
+  def approve_override(sha: HEAD, proof_sha: sha)
+    proof = phone_proof(override_attrs(sha: proof_sha))
+    ChangeOverrideStore.new(sha, scope: "merge").record(reason: "git is down and the head was reviewed", recorded_by: "t", proof: proof, policy_sha: POLICY_SHA)
+  end
+
+  def merge_command(sha = HEAD) = "gh pr merge 612 --squash --match-head-commit #{sha}"
+
+  def unreadable_verdict(command = merge_command, head: HEAD)
+    event = { "tool_name" => "Bash", "tool_input" => { "command" => command } }
+    io = StringIO.new
+    Guard.new(event, root: @root, pr: [ "main", head, PR_URL ], base_policy: :unreadable, files: CARVE, proof_store: @store).emit(io)
+    io.string.empty? ? nil : JSON.parse(io.string).dig("hookSpecificOutput", "permissionDecisionReason")
+  end
+
+  def test_an_exact_head_override_is_honored_when_the_base_policy_cannot_be_read
+    assert_match(/base branch's CHANGE.md could not be read/, unreadable_verdict)
+    seed_base_ref
+    approve_override
+    assert_nil unreadable_verdict
+  end
+
+  def test_an_exact_head_override_is_honored_when_classification_fails
+    failing = ->(_url) { raise ChangePrFacts::Unreadable, "git did not finish" }
+    assert_match(/could not be classified/, verdict(files: failing))
+    seed_base_ref
+    approve_override
+    assert_nil verdict(files: failing)
+  end
+
+  def test_an_override_for_another_head_is_not_honored_when_git_fails
+    seed_base_ref
+    approve_override(sha: "d" * 40)
+    assert_match(/could not be read/, unreadable_verdict)
+    failing = ->(_url) { raise ChangePrFacts::Unreadable, "git did not finish" }
+    assert_match(/could not be classified/, verdict(files: failing))
+  end
+
+  def test_an_override_signed_for_another_head_is_not_honored
+    seed_base_ref
+    approve_override(sha: HEAD, proof_sha: "d" * 40)
+    assert_match(/could not be read/, unreadable_verdict)
+  end
+
+  def test_an_expired_override_is_not_honored_when_git_fails
+    seed_base_ref
+    @now -= 200_000
+    approve_override
+    @now += 200_000
+    assert_match(/could not be read/, unreadable_verdict)
+  end
+
+  def test_an_override_without_match_head_commit_is_not_honored_early
+    seed_base_ref
+    approve_override
+    assert_match(/must carry --match-head-commit/, unreadable_verdict("gh pr merge 612 --squash"))
+  end
+
+  def test_an_override_is_not_honored_without_a_readable_local_base_policy
+    approve_override
+    assert_match(/could not be read/, unreadable_verdict)
+  end
+
+  def test_an_override_is_not_honored_against_a_different_base_pin
+    seed_base_ref(pins: authoritative_pins.merge("rp_id" => "other.example"))
+    approve_override
+    assert_match(/could not be read/, unreadable_verdict)
+  end
+
+  def test_a_readable_carve_out_is_not_waived_by_an_override
+    seed_base_ref
+    approve_override
+    assert_match(/no phone-approved carve-out is recorded/, verdict)
+  end
+
   def test_a_pr_outside_the_carve_out_paths_is_unchanged
     assert_nil verdict("gh pr merge 612 --squash --match-head-commit #{HEAD}", files: [ "docs/a.md" ])
   end
