@@ -121,21 +121,19 @@ the rubrics already surfaced.
 
 ### Suite lock
 
-Full `rake test` runs (about 25 minutes) queue on one machine-wide lock,
-`~/.claude/cf/state/suite.lock`, taken by `scripts/suite_lock.rb` with
-`File#flock` (macOS has no flock(1)); the kernel frees it if the holder dies.
-The pre-commit hook, the stage 1 `tests:rake` step, and `rake test:locked` use
-it; targeted single-file runs never do. A waiter prints the holder's PID and
-worktree (sidecar `suite.lock.holder`) every 60s. The suite-pass cache is
-checked first, so a cached pass never waits. Waiters are first come, first
-served: each takes a sequenced ticket in a queue directory and only the head ticket
-may take the flock; tickets of dead PIDs are pruned. The wait is capped at
-7200s (`CF_SUITE_LOCK_MAX_WAIT`; a holder plus three queued 25 minute suites)
-and then fails clearly (exit 75). Stage 1's 1800s suite timeout starts only
-after the lock is held, so the worst case is 7200s wait + 1800s suite + lint,
-inside the review gate hook's 9600s budget. Any green full `rake test` records
-a pass for the index tree (a Rakefile hook), so a direct or `test:locked` run
-lets the pre-commit hook and stage 1 skip the rerun.
+When a workflow runs `rake test`, the full suite is CI's: the pre-commit hook
+and stage 1 `tests:rake` run only the changed test files
+(`scripts/changed_tests.rb`), with no lock. Otherwise full `rake test` runs
+(about 25 minutes) queue on one machine-wide lock, `~/.claude/cf/state/suite.lock`,
+taken by `scripts/suite_lock.rb` with `File#flock`; the kernel frees it if the
+holder dies. Stage 1 `tests:rake` and `rake test:locked` use it. A waiter prints
+the holder's PID and worktree every 60s. The suite-pass cache is checked first,
+so a cached pass never waits. Waiters are first come, first served by sequenced
+ticket; tickets of dead PIDs are pruned. The wait is capped at 7200s
+(`CF_SUITE_LOCK_MAX_WAIT`) and then fails clearly (exit 75). Stage 1's 1800s
+suite timeout starts only after the lock is held, inside the review gate hook's
+9600s budget. Any green full `rake test` records a pass for the index tree (a
+Rakefile hook), so stage 1 skips the rerun.
 
 ### Host portability
 

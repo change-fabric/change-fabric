@@ -40,7 +40,9 @@ Read first:
    pushes `image/vX.Y.Z`, and a follow-up PR pins the published digest.
 4. Docs are the living set only. A new markdown file fails `rake test` unless
    `scripts/docs_check.rb` allows it; put lasting lessons in `PRINCIPLES.md`.
-5. Run `bundle exec rubocop` and `bundle exec rake test` before pushing.
+5. Run `bundle exec rubocop` and the tests for what you changed before
+   pushing. CI runs the full suite; the commit and push gates run only the
+   changed test files.
 
 ## Gates and escape hatches
 

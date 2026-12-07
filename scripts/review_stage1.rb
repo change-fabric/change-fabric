@@ -8,6 +8,7 @@ require 'pathname'
 require 'yaml'
 require 'json'
 require_relative 'change_process'
+require_relative 'changed_tests'
 require_relative 'change_config'
 require_relative 'change_env'
 require_relative 'change_trust'
@@ -361,6 +362,7 @@ module ReviewStage1
       end
 
       skipped = []
+      notes = []
       commands.each do |entry|
         if entry[:missing]
           return result("tests:#{entry[:name]}", 'unavailable', "declared env not set: #{entry[:missing].join(', ')}", command: entry[:run])
@@ -370,10 +372,12 @@ module ReviewStage1
         # A skipped entry (tool not installed) lets the remaining entries run.
         next skipped << entry[:run] if outcome.status == 'not_applicable'
         return outcome unless outcome.status == 'passed'
+
+        notes << outcome.detail
       end
       return result('tests', 'not_applicable', 'tool not installed here', command: skipped.join(' && ')) if skipped.size == commands.size
 
-      result('tests', 'passed', "#{commands.size - skipped.size} command(s) from #{source}")
+      result('tests', 'passed', "#{commands.size - skipped.size} command(s) from #{source}: #{notes.join('; ')}")
     end
 
     # Only the manifest's own rake suite consults the pass cache, keyed on the
@@ -382,6 +386,7 @@ module ReviewStage1
     def run_suite(entry)
       tree = @cache && manifest_rake?(entry) ? @repo.git_tree : nil
       return cached_pass(entry, tree) if tree && @cache.hit?(@repo.root, tree)
+      return changed_tests(entry) if manifest_rake?(entry) && ChangedTests.ci_runs_suite?(@repo.root)
 
       waited = 0
       outcome = locked(entry) do |wait|
@@ -396,6 +401,18 @@ module ReviewStage1
     end
 
     def cached_pass(entry, tree) = result("tests:#{entry[:name]}", 'passed', "suite already passed for tree #{tree[0, 12]}")
+
+    # CI runs the full suite on the pull request, so the push gate runs only
+    # the test files the push touches: no suite lock, no 25 minute wait.
+    def changed_tests(entry)
+      id = "tests:#{entry[:name]}"
+      files = ChangedTests.for_paths(@repo.root, changed.paths)
+      return result(id, 'passed', 'no test file maps to the changed files; the full suite runs in CI') if files.empty?
+
+      outcome = run_commands(id, [ ChangedTests.command(files) ], entry[:timeout])
+      outcome.detail = "#{files.size} changed test file(s) passed; the full suite runs in CI" if outcome.status == 'passed'
+      outcome
+    end
 
     # The cache check above runs first, so a cached pass never waits. Only a
     # full rake suite queues. The block gets the seconds spent waiting for the
