@@ -183,8 +183,13 @@ class ChangeGateCheck
   # auditable, sha-scoped override this class's `satisfied?` checks. Shared by
   # both guards, deliberately: one escape hatch and one override script, not a
   # second name to get wrong for tags.
+  # Leads with the phone path an agent can start itself; the terminal override
+  # and the session variable are the fallbacks a human arranges.
   def self.escape_note
-    'Set CF_ALLOW_UNGATED_MERGE=1 before this session started, or, from your own terminal, ' \
-      "record an override: ruby ~/.claude/cf/bin/change_override.rb <sha> --reason '<why>'."
+    "To override, request Patrick's phone approval: start ruby ~/.claude/cf/bin/change_override.rb <sha> --remote " \
+      "--reason '<why, at least 20 characters>' as a background task (run_in_background), post the console link it prints, " \
+      'and let it record the override when the phone decides (never ask the human to type approved). ' \
+      'Fallbacks: a human runs the same command without --remote from their own terminal, ' \
+      'or CF_ALLOW_UNGATED_MERGE=1 was exported before this session started.'
   end
 end

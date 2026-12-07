@@ -138,7 +138,10 @@ Patrick's phone approved, with `--match-head-commit <sha>`, failing closed on
 a gh error. Whether a PR is a carve-out is decided from a local
 `git diff --name-only` of the head the guard read against a merge base computed
 in a guard-owned scratch repository (canonical URL, clean git environment, base
-tip confirmed by the API), never from the API file list. Every governed merge
+tip confirmed by the API), never from the API file list. The guard's whole read of a PR
+is one blobless (`--filter=blob:none`) fetch shared by the CHANGE.md read and the diff,
+under the one deadline: a second full-history fetch on a large repo spent the budget and
+denied every merge. A timeout still denies; nothing waives it. Every governed merge
 must carry exactly one full-sha `--match-head-commit` equal to that head and run as its own command (no pipe or redirection; only a leading `cd <dir> &&` may chain; `-R`, `--repo` and `GH_REPO` are read, a merge the guard cannot read is denied); a head
 or base that changes between reads, a count mismatch, a failed fetch or the
 deadline denies.
