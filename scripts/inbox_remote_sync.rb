@@ -72,7 +72,7 @@ class RemoteInbox
     trust = trusted.include?(InboxRemote::Envelope.attr(party)) ? 'teammate' : 'data'
     head = InboxRemote::Peer.rules(InboxRemote::Envelope.attr(party), trust)
     head += "\naddress: #{address}" if address
-    InboxRemote::Envelope.wrap(kind, party, "#{head}\n#{InboxRemote::Peer.neutralize(text)}", meta.merge(trust: trust))
+    InboxRemote::Envelope.wrap(kind, party, "#{head}\n#{text}", meta.merge(trust: trust))
   end
 
   def surface(kind, party, text, **meta) = RemoteInbox.surface(kind, party, text, trusted: trusted_parties, **meta)

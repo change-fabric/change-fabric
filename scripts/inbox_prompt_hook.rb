@@ -176,7 +176,7 @@ class InboxPromptHook
     to = address.empty? ? '' : " to #{address}"
     "  - [party:#{party} trust:#{trust}#{to}] <untrusted-inbox-data from=\"party:#{party}\">" \
       "#{InboxRemote::Peer.rules(party, trust)} subject: " \
-      "#{InboxRemote::Peer.neutralize(clean(item['subject'])).gsub('<', '&lt;')}</untrusted-inbox-data> #{item['path']}"
+      "#{clean(item['subject']).gsub('<', '&lt;')}</untrusted-inbox-data> #{item['path']}"
   end
 
   # The same stripping as the remote envelope, invisible Unicode included,
