@@ -63,6 +63,23 @@ class InboxRosterTest < Minitest::Test
     assert_equal %w[BUILD], InboxRoster.roles(@root)
   end
 
+  def test_trusted_parties_keep_only_valid_names
+    data = { "roles" => %w[QA], "trusted_parties" => [ "beta", "proj.ci", "../x", "" ] }
+    File.write(InboxRoster.path(@root), JSON.generate(data))
+    assert_equal %w[beta proj.ci], InboxRoster.trusted_parties(@root)
+  end
+
+  def test_no_trusted_parties_and_no_remote_project_by_default
+    InboxRoster.write(@root, roles: %w[QA])
+    assert_equal [], InboxRoster.trusted_parties(@root)
+    assert_nil InboxRoster.remote_project(@root)
+  end
+
+  def test_remote_project_is_read_when_set
+    File.write(InboxRoster.path(@root), JSON.generate("roles" => %w[QA], "remote_project" => "proj"))
+    assert_equal "proj", InboxRoster.remote_project(@root)
+  end
+
   def test_malformed_roster_json_is_fail_soft
     File.write(InboxRoster.path(@root), "{not json")
     assert_equal({}, InboxRoster.load(@root))

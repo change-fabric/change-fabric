@@ -53,6 +53,29 @@ class InboxStoreTest < Minitest::Test
     assert_equal "roster_exists", result["error"]
   end
 
+  def test_pick_refuses_a_readonly_item_naming_the_bound_machine
+    run_cli([ "init", "--roles", "QA" ])
+    path = File.join(@root, "inbox", "QA", "20261208-1200-party-beta-x.md")
+    File.write(path, "---\nfrom: party:beta\nto: QA\nsubject: x\nrefs: \nstatus: readonly\nbound_machine: mac-1\n---\n\nb\n")
+    result = run_cli([ "pick", path ])
+    assert_equal [ "readonly", "mac-1" ], result.values_at("error", "bound_machine")
+    assert_equal "readonly", InboxStore.frontmatter(File.read(path))["status"]
+  end
+
+  def test_pending_carries_trust_and_bound_machine_for_remote_items
+    run_cli([ "init", "--roles", "QA" ])
+    path = File.join(@root, "inbox", "QA", "20261208-1200-party-beta-x.md")
+    File.write(path, "---\nfrom: party:beta\nto: QA\nsubject: x\nrefs: \nstatus: pending\ntrust: data\n---\n\nb\n")
+    item = InboxStore.pending("QA").first
+    assert_equal [ "data", nil ], item.values_at("trust", "bound_machine")
+  end
+
+  def test_remote_with_no_verb_prints_its_usage
+    result = run_cli([ "remote" ])
+    assert_equal "usage", result["error"]
+    assert_includes result["usage"], "remote sync"
+  end
+
   def test_root_verb_reports_env_source
     result = run_cli([ "root" ])
     assert_equal @root, result["root"]

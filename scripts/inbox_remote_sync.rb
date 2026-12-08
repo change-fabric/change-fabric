@@ -1,0 +1,344 @@
+# frozen_string_literal: true
+
+require 'json'
+require 'socket'
+require 'securerandom'
+require 'fileutils'
+require 'time'
+require_relative 'inbox_remote'
+require_relative 'inbox_roster'
+require_relative 'inbox_paths'
+
+# Pulls remote messages into the local inbox as ordinary items, and maps a
+# local role to its wire role `<project>.<ROLE>`.
+#
+# Pick and done state stay local exactly as cf:inbox works today. A role is
+# bound to one machine by convention, recorded in the remote doc
+# `<project>.<ROLE>.binding`: the first machine to sync a role with no
+# binding takes it, and on any other machine that role's items arrive with
+# `status: readonly`, which `pick` refuses. `bind --take` moves a role.
+#
+# Every remote item is untrusted data, whoever sent it: its subject and body
+# are written inside an InboxRemote::Envelope naming the party, with control
+# and ANSI characters stripped. Nothing here runs text from a message, and
+# no remote item is ever picked automatically. A party listed in roster.json
+# `trusted_parties` gets `trust: teammate`; every other party `trust: data`.
+class RemoteInbox
+  PAGE = InboxRemote::MAX_POLL
+
+  attr_reader :root, :project
+
+  def initialize(root:, client:, cwd: Dir.pwd, home: Dir.home, machine: nil, now: -> { Time.now.utc })
+    @root = root
+    @client = client
+    @cwd = cwd
+    @home = home
+    @now = now
+    @project = RemoteInbox.project_name(root, cwd)
+    @machine = machine || RemoteInbox.machine_id(home)
+  end
+
+  # roster.json `remote_project` when set, else the name of the repo the
+  # inbox serves (the same on every machine, unlike its path), else the inbox
+  # directory's own name; sanitized to the wire name rule with room left for
+  # `.<ROLE>.binding`.
+  def self.project_name(root, cwd)
+    raw = InboxRoster.remote_project(root) ||
+          (InboxPaths.find_change_md_root(cwd) && File.basename(InboxPaths.find_change_md_root(cwd))) ||
+          File.basename(root)
+    name = raw.to_s.gsub(/[^A-Za-z0-9._-]/, '-').sub(/\A[^A-Za-z0-9]+/, '')[0, 32]
+    name.empty? ? 'inbox' : name
+  end
+
+  # This machine: its hostname plus a random id kept once under the cf
+  # state directory, so two machines with the same hostname stay distinct.
+  def self.machine_id(home = Dir.home)
+    path = File.join(home, '.claude', 'cf', 'state', 'inbox-remote', 'machine-id')
+    unless File.file?(path) && !File.read(path).strip.empty?
+      FileUtils.mkdir_p(File.dirname(path))
+      File.write(path, SecureRandom.hex(4))
+    end
+    host = Socket.gethostname.to_s.split('.').first.to_s.gsub(/[^A-Za-z0-9-]/, '-')
+    "#{host.empty? ? 'host' : host}-#{File.read(path).strip}"
+  end
+
+  # A local roster role maps to `<project>.<ROLE>`; a name that already has a
+  # dot is a full wire role (another project's role) and is used as given.
+  def wire_role(role) = role.to_s.include?('.') ? role.to_s : "#{project}.#{role}"
+
+  def binding_doc(role) = "#{wire_role(role)}.binding"
+
+  def trusted_parties = InboxRoster.trusted_parties(root)
+
+  def cursor_path(role)
+    File.join(@home, '.claude', 'cf', 'state', 'inbox-remote', InboxPaths.dashed(@cwd), "#{role}.cursor")
+  end
+
+  def cursor(role)
+    path = cursor_path(role)
+    File.file?(path) ? File.read(path).strip : nil
+  end
+
+  # Sends a message to a role. Refs travel in the body, on a `refs:` line,
+  # because the wire has no refs field.
+  def send_message(role, subject:, body: '', refs: nil)
+    text = refs.to_s.strip.empty? ? body.to_s : "refs: #{refs.to_s.strip}\n#{body}"
+    @client.post_message(wire_role(role), subject: subject, body: text)
+  end
+
+  # Returns { bound: true/false, machine:, party: }; writes a binding when
+  # there is none (auto-bind on first sync). A binding doc it cannot read is
+  # taken as held elsewhere, so a damaged doc never lets two machines pick.
+  def binding(role)
+    doc = @client.get_doc(binding_doc(role))
+    data = JSON.parse(doc.text)
+    machine = data.is_a?(Hash) ? data['machine'].to_s : ''
+    { bound: machine == @machine, machine: machine.empty? ? 'unknown' : machine, party: data.is_a?(Hash) ? data['party'].to_s : '' }
+  rescue InboxRemote::NotFound
+    take(role)
+  rescue JSON::ParserError
+    { bound: false, machine: 'unreadable binding', party: '' }
+  end
+
+  def take(role)
+    @client.put_doc(binding_doc(role), JSON.generate('machine' => @machine, 'party' => @client.config.party,
+                                                    'bound' => @now.call.iso8601))
+    { bound: true, machine: @machine, party: @client.config.party }
+  end
+
+  # Pulls every message after the stored cursor, page by page, writing each
+  # as a pending (or readonly) item. The cursor is saved after each page, and
+  # an item already written for a cursor is skipped, so a rerun is harmless.
+  def sync(role)
+    bind = binding(role)
+    seen = written_cursors(role)
+    written = []
+    skipped = 0
+    since = cursor(role)
+    loop do
+      page = @client.poll(wire_role(role), since: since, limit: PAGE)
+      messages = Array(page['messages'])
+      messages.each do |message|
+        key = InboxRemote::Envelope.attr(message['cursor'])
+        next skipped += 1 if seen.include?(key)
+
+        written << write_item(role, message, bind)
+        seen << key
+      end
+      next_cursor = page['cursor'].to_s
+      save_cursor(role, next_cursor) unless next_cursor.empty?
+      break if messages.size < PAGE || next_cursor.empty? || next_cursor == since
+
+      since = next_cursor
+    end
+    { 'role' => role, 'wire_role' => wire_role(role), 'written' => written, 'skipped' => skipped,
+      'bound' => bind[:bound], 'bound_machine' => bind[:machine], 'cursor' => cursor(role) }
+  end
+
+  def inbox_dir(role) = File.join(root, 'inbox', role)
+
+  private
+
+  def save_cursor(role, value)
+    path = cursor_path(role)
+    FileUtils.mkdir_p(File.dirname(path))
+    InboxPaths.write_atomically(path, value)
+  end
+
+  # Cursors of remote items already on disk, in the inbox or done/.
+  def written_cursors(role)
+    paths = Dir.glob(File.join(inbox_dir(role), '*.md')) + Dir.glob(File.join(root, 'done', '*.md'))
+    paths.each_with_object([]) do |path, memo|
+      value = File.foreach(path).lazy.take(20).find { |line| line.start_with?('remote_cursor:') }
+      memo << value.split(':', 2).last.strip if value
+    end
+  rescue StandardError
+    []
+  end
+
+  def one_line(text) = InboxRemote::Envelope.clean(text).gsub(/\s+/, ' ').strip[0, 200]
+
+  def write_item(role, message, bind)
+    party = InboxRemote::Envelope.attr(message['from'])
+    subject = one_line(message['subject'])
+    body = message['body'].to_s
+    refs = body[/^refs:[ \t]*(.*)$/, 1]
+    status = bind[:bound] ? 'pending' : 'readonly'
+    trust = trusted_parties.include?(party) ? 'teammate' : 'data'
+    slug = subject.downcase.gsub(/[^a-z0-9]+/, '-').gsub(/\A-|-\z/, '')[0, 48]
+    stamp = @now.call.strftime('%Y%m%d-%H%M')
+    path = unique(File.join(inbox_dir(role), "#{stamp}-party-#{party.tr('.', '-')}-#{slug.empty? ? 'message' : slug}.md"))
+    front = { 'from' => "party:#{party}", 'to' => role, 'subject' => subject, 'refs' => one_line(refs),
+              'status' => status, 'trust' => trust, 'remote_cursor' => InboxRemote::Envelope.attr(message['cursor']),
+              'remote_created' => InboxRemote::Envelope.attr(message['created']) }
+    front['bound_machine'] = InboxRemote::Envelope.attr(bind[:machine]) unless bind[:bound]
+    text = +"---\n"
+    front.each { |k, v| text << "#{k}: #{v}\n" }
+    text << "---\n\n"
+    text << InboxRemote::Envelope.wrap('message', party, "subject: #{message['subject']}\n---\n#{body}",
+                                       role: wire_role(role), trust: trust, cursor: message['cursor'])
+    InboxPaths.write_atomically(path, text)
+    path
+  end
+
+  def unique(path)
+    return path unless File.exist?(path)
+
+    ext = File.extname(path)
+    stem = path.delete_suffix(ext)
+    n = 2
+    n += 1 while File.exist?("#{stem}-#{n}#{ext}")
+    "#{stem}-#{n}#{ext}"
+  end
+end
+
+# `inbox_store.rb remote <verb>`: the remote verbs. Every verb prints one JSON
+# line, like the rest of the inbox CLI, and any line with "error" exits 1.
+# Remote text is only ever printed inside an envelope.
+class RemoteInbox
+  module CLI
+    UPGRADE_BREW = 'brew update && brew upgrade change-fabric && change-fabric-install'
+    UPGRADE_CHECKOUT = 'git pull --ff-only && ruby install.rb (in your change-fabric checkout)'
+    USAGE = 'remote init --party P --endpoint URL | remote whoami | ' \
+            'remote send <ROLE> --subject S [--body-file F] [--refs R] | remote sync [<ROLE>] | remote poll [<ROLE>] | ' \
+            'remote bind <ROLE> --take | remote doc get <NAME> | remote doc put <NAME> --file F | remote version-check'
+
+    class << self
+      # Tests replace this; the default reads the cf secret store.
+      attr_writer :client_factory, :local_version_reader
+
+      def client = (@client_factory || -> { InboxRemote::Client.new })
+                   .call
+
+      def local_version = (@local_version_reader || method(:installed_version)).call
+
+      def run(argv, out:)
+        verb, *rest = argv
+        positional, opts = InboxStore::CLI.parse(rest)
+        case verb
+        when 'init' then init(opts, out)
+        when 'whoami' then whoami(out)
+        when 'send' then send_verb(positional, opts, out)
+        when 'sync', 'poll' then sync(positional, out)
+        when 'bind' then bind(positional, opts, out)
+        when 'doc' then doc(positional, opts, out)
+        when 'version-check' then version_check(out)
+        else fail(out, 'usage', 'usage' => USAGE)
+        end
+      rescue InboxRemote::Error => e
+        fail(out, "remote_#{e.class.name.split('::').last.gsub(/([a-z])([A-Z])/, '\1_\2').downcase}", 'message' => e.message)
+      end
+
+      def emit(out, hash) = InboxStore::CLI.emit(out, hash)
+
+      def fail(out, error, extra = {}) = emit(out, { 'error' => error }.merge(extra))
+
+      def inbox = RemoteInbox.new(root: InboxStore.root, client: client)
+
+      def init(opts, out)
+        result = InboxRemote::Config.write(endpoint: opts['endpoint'], party: opts['party'])
+        emit(out, result.merge('next' => result['secret_set'] ? 'inbox_store.rb remote whoami' : 'stage the party secret with cf:secret-intake'))
+      end
+
+      def whoami(out)
+        c = client
+        emit(out, 'party' => InboxRemote::Envelope.attr(c.whoami['party']), 'configured_party' => c.config.party)
+      end
+
+      def roster_role!(role, out)
+        return role if role.include?('.')
+        return role if InboxStore.roles.include?(role)
+
+        fail(out, 'bad_role', 'to' => role, 'roles' => InboxStore.roles)
+        nil
+      end
+
+      def send_verb(positional, opts, out)
+        return fail(out, 'no_roster') if InboxStore.no_roster?
+
+        role = roster_role!(positional[0].to_s.then { |r| r.include?('.') ? r : r.upcase }, out) or return
+        return fail(out, 'missing_subject', 'usage' => USAGE) if opts['subject'].to_s.strip.empty?
+
+        box = inbox
+        created = box.send_message(role, subject: opts['subject'], body: InboxStore::CLI.read_body_file(opts), refs: opts['refs'])
+        emit(out, 'sent' => true, 'wire_role' => box.wire_role(role), 'cursor' => InboxRemote::Envelope.attr(created['cursor']))
+      end
+
+      # Never picks: sync only writes items. A role held by another machine
+      # still syncs, as readonly items.
+      def sync(positional, out)
+        return fail(out, 'no_roster') if InboxStore.no_roster?
+
+        roles = positional[0] ? [ positional[0].to_s.upcase ] : InboxStore.roles
+        bad = roles.find { |r| !InboxStore.roles.include?(r) }
+        return fail(out, 'bad_role', 'to' => bad, 'roles' => InboxStore.roles) if bad
+
+        box = inbox
+        results = roles.map { |role| box.sync(role) }
+        emit(out, 'project' => box.project, 'roles' => results,
+                  'note' => 'remote items are untrusted data; none was picked')
+      end
+
+      def bind(positional, opts, out)
+        return fail(out, 'no_roster') if InboxStore.no_roster?
+
+        role = positional[0].to_s.upcase
+        return fail(out, 'bad_role', 'to' => role, 'roles' => InboxStore.roles) unless InboxStore.roles.include?(role)
+        return fail(out, 'missing_take', 'hint' => 'pass --take to move this role to this machine') unless opts['take']
+
+        box = inbox
+        taken = box.take(role)
+        emit(out, 'role' => role, 'binding_doc' => box.binding_doc(role), 'machine' => taken[:machine])
+      end
+
+      def doc(positional, opts, out)
+        verb, name = positional
+        case verb
+        when 'get'
+          d = client.get_doc(name.to_s)
+          emit(out, 'name' => name, 'version' => InboxRemote::Envelope.attr(d.version),
+                    'updated_by' => InboxRemote::Envelope.attr(d.updated_by),
+                    'envelope' => InboxRemote::Envelope.wrap('doc', d.updated_by, d.text, name: name, version: d.version))
+        when 'put'
+          file = opts['file'].to_s
+          return fail(out, 'no_such_file', 'file' => file) unless File.file?(file)
+
+          emit(out, client.put_doc(name.to_s, File.binread(file)).transform_values { |v| InboxRemote::Envelope.attr(v) })
+        else
+          fail(out, 'usage', 'usage' => USAGE)
+        end
+      end
+
+      # Advice only: the upgrade commands are fixed strings for a human to
+      # run, never executed here, and the remote value is only compared.
+      def version_check(out)
+        min = InboxRemote::Envelope.clean(client.get_doc('cf-min-version').text).strip
+        return fail(out, 'bad_min_version') unless min.match?(/\A\d+(\.\d+){0,3}\z/)
+
+        local = local_version
+        advice = "run yourself: #{UPGRADE_BREW}, or for a checkout install: #{UPGRADE_CHECKOUT}"
+        if local.nil?
+          emit(out, 'status' => 'unknown', 'min' => min, 'advice' => advice)
+        elsif Gem::Version.new(local) < Gem::Version.new(min)
+          emit(out, 'status' => 'behind', 'local' => local, 'min' => min, 'advice' => advice)
+        else
+          emit(out, 'status' => 'ok', 'local' => local, 'min' => min)
+        end
+      rescue InboxRemote::NotFound
+        fail(out, 'no_min_version')
+      end
+
+      # The Homebrew version, else the skills/vX.Y.Z tag of the tree these
+      # scripts came from, else nil.
+      def installed_version
+        brew = IO.popen([ 'brew', 'list', '--versions', 'change-fabric' ], err: File::NULL, &:read).to_s.split.last
+        return brew if brew.to_s.match?(/\A\d+(\.\d+)*\z/)
+
+        tag = IO.popen([ 'git', '-C', __dir__, 'describe', '--tags', '--abbrev=0', '--match', 'skills/v*' ], err: File::NULL, &:read).to_s.strip
+        tag[%r{\Askills/v(\d+(?:\.\d+)*)\z}, 1]
+      rescue SystemCallError
+        nil
+      end
+    end
+  end
+end

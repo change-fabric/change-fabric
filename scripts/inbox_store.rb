@@ -126,9 +126,13 @@ module InboxStore
       meta = frontmatter(File.read(path))
       next if meta['status'] == 'done' || meta['status'] == 'fyi'
 
-      { 'path' => path, 'from' => meta['from'], 'to' => meta['to'],
-        'subject' => meta['subject'], 'refs' => meta['refs'],
-        'status' => meta['status'] || 'pending' }
+      item = { 'path' => path, 'from' => meta['from'], 'to' => meta['to'],
+               'subject' => meta['subject'], 'refs' => meta['refs'],
+               'status' => meta['status'] || 'pending' }
+      # Remote items carry their trust level and, when another machine holds
+      # the role, the machine that does.
+      %w[trust bound_machine].each { |key| item[key] = meta[key] if meta[key] }
+      item
     end
   rescue StandardError
     []
@@ -208,7 +212,14 @@ module InboxStore
             'list [--role R] [--json] | pick <path> | done <path> [--clause C] [--note N] [--blocked] | ' \
             'unblock <path> | ' \
             'ledger <FROM> <TO> <status> <slug> <clause> | status [--role R] | stamp <ROLE> | ' \
-            'commit [--role R]'
+            'commit [--role R] | remote <verb> (run remote alone for its usage)'
+
+    # Loaded only here, so the local verbs and the prompt hook never load the
+    # network client.
+    def self.remote(argv, out)
+      require_relative 'inbox_remote_sync'
+      RemoteInbox::CLI.run(argv, out: out)
+    end
 
     def self.run(argv, out: $stdout)
       command, *rest = argv
@@ -227,6 +238,7 @@ module InboxStore
       when 'status' then status(opts, out)
       when 'stamp' then stamp(positional, out)
       when 'commit' then commit(opts, out)
+      when 'remote' then remote(rest, out)
       else emit(out, 'error' => 'usage', 'usage' => USAGE)
       end
     end
@@ -266,7 +278,7 @@ module InboxStore
       emit(out, 'root' => InboxStore.root, 'source' => InboxStore.root_source)
     end
 
-    BOOLEAN_FLAGS = %w[blocked json].freeze
+    BOOLEAN_FLAGS = %w[blocked json remote take].freeze
 
     def self.parse(argv)
       positional = []
@@ -343,8 +355,23 @@ module InboxStore
         path
       end
       line = InboxStore.append_ledger(InboxStore.ledger_line(from, 'all', 'note', slug, subject))
-      emit(out, 'paths' => paths, 'roles' => roles, 'slug' => slug, 'ledger' => line,
-                'doorbell' => "Inbox announce: #{subject} - notify #{roles.join(', ')}")
+      result = { 'paths' => paths, 'roles' => roles, 'slug' => slug, 'ledger' => line,
+                 'doorbell' => "Inbox announce: #{subject} - notify #{roles.join(', ')}" }
+      result['remote'] = announce_remote(roles, subject, body, refs) if opts['remote']
+      emit(out, result)
+    end
+
+    # One remote post per roster role. Each is sent once and never retried;
+    # a failure is reported for that role and the rest still go.
+    def self.announce_remote(roles, subject, body, refs)
+      require_relative 'inbox_remote_sync'
+      box = RemoteInbox.new(root: InboxStore.root, client: RemoteInbox::CLI.client)
+      roles.map do |role|
+        box.send_message(role, subject: subject, body: body, refs: refs)
+        { 'wire_role' => box.wire_role(role), 'sent' => true }
+      rescue InboxRemote::Error => e
+        { 'wire_role' => box.wire_role(role), 'sent' => false, 'error' => e.class.name.split('::').last }
+      end
     end
 
     # Resolves the calling session's id the same way status_store.rb does:
@@ -401,6 +428,11 @@ module InboxStore
 
       meta = InboxStore.frontmatter(File.read(path))
       status = meta['status'] || 'pending'
+      if status == 'readonly'
+        return fail(out, 'readonly', 'bound_machine' => meta['bound_machine'],
+                                     'hint' => "this role is bound to #{meta['bound_machine']}; pick it there, " \
+                                               'or move the role here with: inbox_store.rb remote bind <ROLE> --take')
+      end
       return fail(out, 'not_pending', 'status' => status) unless status == 'pending'
 
       InboxStore.set_status(path, 'in-progress')
