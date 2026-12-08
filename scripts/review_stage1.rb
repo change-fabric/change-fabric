@@ -409,7 +409,7 @@ module ReviewStage1
       files = ChangedTests.for_paths(@repo.root, changed.paths)
       return result(id, 'passed', 'no test file maps to the changed files; the full suite runs in CI') if files.empty?
 
-      outcome = run_commands(id, [ ChangedTests.command(files) ], entry[:timeout])
+      outcome = run_commands(id, [ ChangedTests.command(@repo.root, files) ], entry[:timeout])
       outcome.detail = "#{files.size} changed test file(s) passed; the full suite runs in CI" if outcome.status == 'passed'
       outcome
     end

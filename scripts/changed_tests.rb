@@ -20,21 +20,24 @@ module ChangedTests
     Dir.glob(File.join(root, WORKFLOWS)).any? { |path| File.read(path).match?(CI_SUITE) }
   end
 
-  # A changed test file stands for itself; any other changed Ruby file maps to
-  # test/<basename>_test.rb when that file exists.
+  # A changed test file anywhere under test/ stands for itself; any other
+  # changed Ruby file maps to every test/**/<basename>_test.rb that exists.
   def for_paths(root, paths)
-    paths.filter_map do |rel|
-      next unless rel.end_with?('.rb')
+    paths.flat_map do |rel|
+      next [] unless rel.end_with?('.rb')
+      next File.file?(File.join(root, rel)) ? [ rel ] : [] if rel.match?(%r{\Atest/.+_test\.rb\z})
 
-      test = rel.match?(%r{\Atest/[^/]+_test\.rb\z}) ? rel : "test/#{File.basename(rel, '.rb')}_test.rb"
-      test if File.file?(File.join(root, test))
+      Dir.glob("test/**/#{File.basename(rel, '.rb')}_test.rb", base: root)
     end.uniq.sort
   end
 
   # Loads the files in one process. Never `rake test`, whose green run records
   # a full-suite pass (see the Rakefile).
-  def command(files)
-    "bundle exec ruby -w -Itest -rgit_fixture -e #{LOADER.shellescape} #{files.shelljoin}"
+  # test/git_fixture.rb is preloaded only where it exists: it is this repo's
+  # helper, and the gate also runs in repos that have none.
+  def command(root, files)
+    preload = File.file?(File.join(root, 'test/git_fixture.rb')) ? ' -rgit_fixture' : ''
+    "bundle exec ruby -w -Itest#{preload} -e #{LOADER.shellescape} #{files.shelljoin}"
   end
 
   def staged(root)
@@ -54,7 +57,7 @@ if $PROGRAM_NAME == __FILE__
       exit 0
     end
     puts "[changed-tests] #{files.size} test file(s): #{files.join(' ')}"
-    exec(ChangedTests.command(files))
+    exec(ChangedTests.command(root, files))
   else
     warn 'usage: changed_tests.rb ci-runs-suite | staged'
     exit 2

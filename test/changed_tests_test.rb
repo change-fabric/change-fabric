@@ -19,6 +19,15 @@ class ChangedTestsTest < Minitest::Test
                  ChangedTests.for_paths(@dir, %w[scripts/widget.rb test/gear_test.rb test/widget_test.rb])
   end
 
+  def test_a_nested_test_file_stands_for_itself_and_a_source_file_finds_a_nested_test
+    %w[test/models/cog_test.rb app/models/cog.rb].each do |rel|
+      FileUtils.mkdir_p(File.dirname(File.join(@dir, rel)))
+      File.write(File.join(@dir, rel), "")
+    end
+    assert_equal %w[test/models/cog_test.rb], ChangedTests.for_paths(@dir, %w[test/models/cog_test.rb])
+    assert_equal %w[test/models/cog_test.rb], ChangedTests.for_paths(@dir, %w[app/models/cog.rb])
+  end
+
   def test_files_with_no_test_and_non_ruby_files_map_to_nothing
     assert_empty ChangedTests.for_paths(@dir, %w[scripts/orphan.rb test/helper.rb README.md test/missing_test.rb])
   end
@@ -33,11 +42,12 @@ class ChangedTestsTest < Minitest::Test
   end
 
   def test_the_command_never_invokes_rake_and_runs_real_files
-    File.write(File.join(@dir, "test/git_fixture.rb"), "")
     File.write(File.join(@dir, "test/widget_test.rb"), "File.write('ran', 'yes')\n")
-    command = ChangedTests.command(%w[test/widget_test.rb]).delete_prefix("bundle exec ")
-    refute_match(/rake/, command)
+    command = ChangedTests.command(@dir, %w[test/widget_test.rb]).delete_prefix("bundle exec ")
+    refute_match(/rake|git_fixture/, command)
     assert system(command, chdir: @dir, out: File::NULL, err: File::NULL)
     assert_equal "yes", File.read(File.join(@dir, "ran"))
+    File.write(File.join(@dir, "test/git_fixture.rb"), "")
+    assert_includes ChangedTests.command(@dir, %w[test/widget_test.rb]), " -rgit_fixture "
   end
 end

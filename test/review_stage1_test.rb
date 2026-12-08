@@ -311,7 +311,7 @@ class ReviewStage1Test < Minitest::Test
     assert_equal "passed", row.status, row.detail
     assert_includes row.detail, "the full suite runs in CI"
     assert_empty calls.grep(/rake test/)
-    targeted = calls.grep(/git_fixture/)
+    targeted = calls.grep(/ruby -w -Itest/)
     assert_equal 1, targeted.size
     assert_includes targeted.first, "test/widget_test.rb"
     refute_includes targeted.first, "test/other_test.rb"
@@ -319,7 +319,7 @@ class ReviewStage1Test < Minitest::Test
 
   def test_a_failing_changed_test_blocks_and_no_mapped_test_passes
     dir = ci_suite_repo
-    failing = ->(command, _root, _timeout, _env = nil) { Outcome.new(command.include?("git_fixture") ? :fail : :pass, 1, "test/widget_test.rb:3: boom", false) }
+    failing = ->(command, _root, _timeout, _env = nil) { Outcome.new(command.include?("ruby -w -Itest") ? :fail : :pass, 1, "test/widget_test.rb:3: boom", false) }
     assert_equal "failed", tests_row(run_stage1(dir, tools: failing, files: [ "test/widget_test.rb" ])).status
     row = tests_row(run_stage1(dir, tools: failing, files: [ "Gemfile" ]))
     assert_equal "passed", row.status
