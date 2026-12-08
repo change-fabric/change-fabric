@@ -186,8 +186,18 @@ class RemoteInbox
     written = []
     skipped = 0
     since = cursor(role, reader)
+    failed = nil
     loop do
-      page = @client.poll(wire_role(role), since: since, limit: PAGE)
+      # A later page that fails must not hide the pages already written and
+      # moved past: the result carries them, with the failure named.
+      page = begin
+        @client.poll(wire_role(role), since: since, limit: PAGE)
+      rescue InboxRemote::Error => e
+        raise if written.empty?
+
+        failed = e.class.name.split('::').last
+        break
+      end
       messages = Array(page['messages'])
       messages.each do |message|
         key = InboxRemote::Envelope.attr(message['cursor'])
@@ -205,6 +215,7 @@ class RemoteInbox
     { 'role' => role, 'wire_role' => wire_role(role), 'written' => written, 'skipped' => skipped,
       'bound' => bind[:bound], 'bound_machine' => bind[:machine], 'cursor' => cursor(role, reader) }
       .tap { |r| r['warning'] = (@warnings || {})[role] if (@warnings || {})[role] }
+      .tap { |r| r['failed_error'] = failed if failed }
   end
 
   # What sync would write, without writing it: no item, no cursor move and

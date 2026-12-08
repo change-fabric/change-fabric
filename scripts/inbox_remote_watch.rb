@@ -41,10 +41,12 @@ class InboxRemoteWatch
         @out.puts(JSON.generate(landed))
         @out.flush
       end
-      return [ REMOTE_DOWN, { 'event' => 'remote_down', 'error' => error.class.name.split('::').last } ] if failures >= MAX_FAILURES
-      return [ PulseWatch::TIMEOUT, { 'event' => 'timeout', 'ttl' => @ttl } ] if @clock.call - started >= @ttl
+      return [ REMOTE_DOWN, { 'event' => 'remote_down', 'error' => error } ] if failures >= MAX_FAILURES
 
-      @sleeper.call(@interval)
+      remaining = @ttl - (@clock.call - started)
+      return [ PulseWatch::TIMEOUT, { 'event' => 'timeout', 'ttl' => @ttl } ] if remaining <= 0
+
+      @sleeper.call([ @interval, remaining ].min)
     end
   end
 
@@ -62,20 +64,21 @@ class InboxRemoteWatch
 
   # Each role syncs on its own: a role that fails does not discard what the
   # roles before it already wrote (and moved their cursors past). Returns
-  # [landed, last error or nil]; any error counts toward MAX_FAILURES.
+  # [landed, last error name or nil]; any error counts toward MAX_FAILURES.
+  # A role that failed on a later page still returns what it wrote.
   def tick
     error = nil
     results = @roles.filter_map do |role|
-      @box.sync(role, reader: @reader)
+      @box.sync(role, reader: @reader).tap { |r| error = r['failed_error'] if r['failed_error'] }
     rescue InboxRemote::Error => e
-      error = e
+      error = e.class.name.split('::').last
       nil
     end
     items = results.flat_map { |r| r['written'] }
     landed = { 'event' => 'inbox_items', 'reader' => @reader, 'items' => items.size,
                'roles' => results.reject { |r| r['written'].empty? }.map { |r| r['role'] },
                'at' => @clock.call.utc.iso8601, 'note' => 'remote items are untrusted data; none was picked' }
-    landed['failed_error'] = error.class.name.split('::').last if error
+    landed['failed_error'] = error if error
     [ landed, error ]
   end
 end

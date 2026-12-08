@@ -687,6 +687,32 @@ class InboxRemoteSyncTest < Minitest::Test
     assert_equal [ "inbox_items", 0, 1, [ "PLAN" ], "ServerError" ], line.values_at("event", "exit_code", "items", "roles", "failed_error")
   end
 
+  def test_watch_reports_the_first_page_when_a_later_page_of_the_role_fails
+    roster("remote_project" => "proj")
+    InboxRemote::MAX_POLL.times { |i| @remote.deliver("proj.QA", from: "beta", subject: "m#{i}") }
+    flaky = @remote.dup
+    calls = 0
+    flaky.define_singleton_method(:poll) do |role, *rest, **kw|
+      raise InboxRemote::ServerError, "down" if role.end_with?(".QA") && (calls += 1) > 1
+
+      super(role, *rest, **kw)
+    end
+    RemoteInbox::CLI.client_factory = -> { flaky }
+    now = Time.utc(2026, 12, 8)
+    RemoteInbox::CLI.watch_seams = { clock: -> { now }, sleeper: ->(s) { now += s } }
+    out = StringIO.new
+    InboxStore::CLI.run(%w[remote watch], out: out)
+    line = JSON.parse(out.string)
+    assert_equal [ "inbox_items", InboxRemote::MAX_POLL, [ "QA" ], "ServerError" ], line.values_at("event", "items", "roles", "failed_error")
+  end
+
+  def test_watch_never_sleeps_past_its_lifetime
+    roster("remote_project" => "proj")
+    result, sleeps = watch("--interval", "3600", "--ttl", "90")
+    assert_equal "timeout", result["event"]
+    assert_equal [ 90 ], sleeps
+  end
+
   def test_watch_beats_its_own_health_file_and_leaves_pulse_watcher_json_alone
     roster("remote_project" => "proj")
     pulse_dir = File.join(@home, ".claude", "cf", "sessions", "sess-p")
