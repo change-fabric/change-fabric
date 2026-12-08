@@ -37,7 +37,9 @@ module ChangedTests
   # helper, and the gate also runs in repos that have none.
   def command(root, files)
     preload = File.file?(File.join(root, 'test/git_fixture.rb')) ? ' -rgit_fixture' : ''
-    "bundle exec ruby -w -Itest#{preload} -e #{LOADER.shellescape} #{files.shelljoin}"
+    # Rake's test task puts lib on the load path; keep it when the repo has one.
+    lib = File.directory?(File.join(root, 'lib')) ? ' -Ilib' : ''
+    "bundle exec ruby -w#{lib} -Itest#{preload} -e #{LOADER.shellescape} #{files.shelljoin}"
   end
 
   def staged(root)
