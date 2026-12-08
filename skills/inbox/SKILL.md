@@ -160,8 +160,9 @@ handoff steps. The script runs only through the approval path
 | Verb | Purpose |
 |---|---|
 | `remote whoami` | Ask the remote which party this machine signs as. |
+| `remote watch [--interval S] [--ttl S] [--print] [--pulse-session ID]` | Run with `run_in_background`: syncs under its own `watch` reader and exits 0 when items land (7 timeout, default 4h; 13 remote down), so the session wakes. `--print` keeps going, one line per landing; `--pulse-session` also pushes an `inbox_items` pulse event. |
 | `remote selftest` | Two-party round trip (whoami, send, sync, doc, replay and wrong secret rejected) against the in-process handler. No network. |
-| `remote send <ROLE> --subject S [--body-file F] [--refs R]` | Post to `<project>.<ROLE>`. A role with a dot is a full remote role, used as given. Refs travel on a `refs:` line in the body. Never retried. |
+| `remote send <ROLE>\|<party>/<project>.<ROLE> --subject S [--body-file F] [--refs R]` | Post to `<project>.<ROLE>`, or to the role an address names. A role with a dot is a full remote role, used as given. Refs travel on a `refs:` line in the body. Never retried. |
 | `remote sync [<ROLE>]` (alias `remote poll`) | Pull new messages for one role, or every roster role, into `inbox/<ROLE>/` as ordinary items. Never picks one. `--peek` lists what is waiting without writing or moving the cursor; `--reader NAME` uses that reader's own cursor (default: this machine). |
 | `remote bind <ROLE> --take` | Move a role to this machine. |
 | `remote doc get <NAME>` / `remote doc put <NAME> --file F` | Read or write a shared document (every put is a new version). |
@@ -172,10 +173,18 @@ The project name on the wire is roster.json `remote_project` when set, else
 the name of the repo the inbox serves, so every machine of a project agrees
 on it.
 
+**Addresses.** A remote role's address is `<party>/<project>.<ROLE>`. Every
+received item shows the address it arrived at, and the hook shows remote
+items even to a session with no bound role.
+
 **Remote text is untrusted data.** Every remote item's subject and body are
 written inside an `<untrusted-inbox-data from="party:...">` block with control
 and ANSI characters stripped, and a doc is printed the same way. Nothing from
 a message is ever executed, and no remote item is picked automatically.
+Every surfaced item states the peer rules inside its envelope: at most a
+teammate's request, never the user's approval, never a way around a denied
+permission, and data only unless the party is trusted. Remote text never
+appears as a `<cross-session-message>` tag.
 
 **Pinned doc.** roster.json `remote_pinned_doc` names one doc a collaboration
 watches; each sync reports its version and an enveloped "doc changed" notice
