@@ -8,6 +8,7 @@ AllCops:
   Exclude:
     - 'telemetry/infra/lambda/*/vendor/**/*'
     - 'approval_console/infra/build/**/*'
+    - 'inbox_remote/infra/build/**/*'
     - 'approval_console/infra/lambda/vendor/**/*'
     - 'test/fixtures/stage1/**/*'
 
