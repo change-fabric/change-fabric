@@ -370,4 +370,17 @@ class InboxRemoteSyncTest < Minitest::Test
     InboxStore::CLI.run(%w[announce --from PLAN --subject news], out: StringIO.new)
     assert_empty @remote.posts
   end
+
+  # The client retries a GET answered 409 once with a later timestamp; a
+  # read that is still refused reaches sync as Replayed, which the CLI
+  # reports as an error line with nothing written and no cursor moved.
+  def test_a_read_still_refused_as_a_replay_is_an_error_not_a_partial_sync
+    roster("remote_project" => "proj")
+    @remote.deliver("proj.QA", from: "beta", subject: "x")
+    def @remote.poll(*, **) = raise(InboxRemote::Replayed, "replay")
+    result = cli(%w[remote sync QA])
+    assert_equal "remote_replayed", result["error"]
+    assert_empty items("QA")
+    assert_nil box.cursor("QA")
+  end
 end
