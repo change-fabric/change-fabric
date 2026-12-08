@@ -319,8 +319,10 @@ class InboxRemoteLambdaTest < Minitest::Test
   end
 
   # redeploy.sh's destroy guard, run with jq over a plan shaped like
-  # `terraform show -json`: a delete of the URL, the table or a party secret
-  # is caught; an in-place update or a function replacement is not.
+  # `terraform show -json`: a delete of the URL, the function, its role or a
+  # public permission, the table or a party secret is caught; an in-place
+  # update is not. Replacing the function drops its URL with it, and replacing
+  # a permission leaves the URL answering 403 until the create lands.
   def test_redeploy_refuses_a_plan_that_deletes_a_guarded_resource
     script = File.read(File.expand_path("../inbox_remote/infra/redeploy.sh", __dir__))
     filter = script[/^guarded='(.+)'$/, 1]
@@ -330,6 +332,10 @@ class InboxRemoteLambdaTest < Minitest::Test
       change.call("aws_dynamodb_table", "inbox", "delete", "create"),
       change.call("aws_lambda_function_url", "inbox", "update"),
       change.call("aws_lambda_function", "inbox", "delete", "create"),
+      change.call("aws_lambda_permission", "url", "delete", "create"),
+      change.call("aws_lambda_permission", "url_invoke", "update"),
+      change.call("aws_iam_role", "inbox", "delete"),
+      change.call("aws_iam_role_policy", "inbox", "delete", "create"),
       change.call("aws_secretsmanager_secret", "party[\"bob\"]", "no-op")
     ] }
     out = IO.popen([ "jq", "-r", filter ], "r+") do |io|
@@ -337,7 +343,23 @@ class InboxRemoteLambdaTest < Minitest::Test
       io.close_write
       io.read
     end
-    assert_equal [ "aws_secretsmanager_secret.party[\"alice\"]", "aws_dynamodb_table.inbox" ], out.split("\n")
+    expected = [
+      "aws_secretsmanager_secret.party[\"alice\"]", "aws_dynamodb_table.inbox", "aws_lambda_function.inbox",
+      "aws_lambda_permission.url", "aws_iam_role.inbox"
+    ]
+    assert_equal expected, out.split("\n")
+  end
+
+  # An existing stack that ran the reference implementation is adopted by
+  # import. Its permission statements keep their ids (a new id replaces the
+  # statement), and the party list has no default (an apply that forgot it
+  # would delete every secret).
+  def test_terraform_keeps_the_reference_statement_ids_and_requires_parties
+    infra = File.expand_path("../inbox_remote/infra", __dir__)
+    ids = File.read(File.join(infra, "lambda.tf")).scan(/statement_id\s+= "([^"]+)"/).flatten
+    assert_equal %w[FunctionURLAllowPublicAccess FunctionURLAllowInvokeViaUrl], ids
+    parties = File.read(File.join(infra, "variables.tf"))[/variable "parties" \{.*?\n\}\n/m]
+    refute_match(/^\s*default\s*=/, parties)
   end
 
   # build.sh installs from a pinned image and a committed lockfile, and

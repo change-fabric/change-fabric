@@ -45,9 +45,10 @@ vars=(-var "aws_profile=$CF_AWS_PROFILE" -var "prefix=$CF_INBOX_PREFIX" -var "pa
 terraform init -input=false
 terraform plan -input=false "${vars[@]}" -out=tfplan
 
-# Never destroy the endpoint, the messages, or a party's secret (deleting a
-# secret locks that party out until it is onboarded again).
-guarded='.resource_changes[] | select(.type=="aws_lambda_function_url" or .type=="aws_dynamodb_table" or .type=="aws_secretsmanager_secret") | select(.change.actions | index("delete")) | .address'
+# Never destroy the endpoint, its function, role or public permissions (the
+# URL answers 403 or 5xx until the apply finishes), the messages, or a party's
+# secret (deleting a secret locks that party out until it is onboarded again).
+guarded='.resource_changes[] | select(.type=="aws_lambda_function_url" or .type=="aws_lambda_function" or .type=="aws_lambda_permission" or .type=="aws_iam_role" or .type=="aws_dynamodb_table" or .type=="aws_secretsmanager_secret") | select(.change.actions | index("delete")) | .address'
 bad=$(terraform show -json tfplan | jq -r "$guarded")
 if [ -n "$bad" ]; then
   rm -f tfplan
