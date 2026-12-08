@@ -5,6 +5,7 @@ require 'net/http'
 require 'openssl'
 require 'uri'
 require_relative 'cf_secret_store'
+require_relative 'inbox_remote/signer'
 
 # Client for the remote agent inbox: role-keyed messages read by cursor and
 # named documents, shared by a few trusted parties over one HTTPS endpoint.
@@ -60,34 +61,6 @@ module InboxRemote
     def initialize(max_bytes)
       @max_bytes = max_bytes
       super("too_large: the limit is #{max_bytes} bytes")
-    end
-  end
-
-  # Canonical string and signature. TARGET is the path, plus `?` and the
-  # query re-encoded with keys sorted, the way Go's url.Values.Encode writes
-  # it (QueryEscape on keys and values, so `#` is `%23` and a space is `+`).
-  module Signer
-    module_function
-
-    def escape(text)
-      text.to_s.b.gsub(/[^A-Za-z0-9\-_.~ ]/) { |c| format('%%%02X', c.ord) }.tr(' ', '+')
-    end
-
-    def query_string(query)
-      (query || {}).map { |k, v| [ k.to_s, v.to_s ] }.sort.map { |k, v| "#{escape(k)}=#{escape(v)}" }.join('&')
-    end
-
-    def target(path, query = nil)
-      q = query_string(query)
-      q.empty? ? path : "#{path}?#{q}"
-    end
-
-    def canonical(method, path, query, timestamp, body)
-      [ method.to_s.upcase, target(path, query), timestamp.to_s, OpenSSL::Digest::SHA256.hexdigest(body.to_s.b) ].join('|')
-    end
-
-    def sign(secret, method, path, query, timestamp, body)
-      OpenSSL::HMAC.hexdigest('SHA256', secret.to_s, canonical(method, path, query, timestamp, body))
     end
   end
 

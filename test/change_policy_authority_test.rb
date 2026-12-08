@@ -109,4 +109,12 @@ class ChangePolicyAuthorityTest < Minitest::Test
     assert_equal 3, bad.size
     assert_empty authority.policy.gate_errors
   end
+
+  # The inbox handler core is deployed server code, so it stays a carve-out
+  # wherever it lives.
+  def test_this_repos_change_md_covers_the_deployed_inbox_handler
+    policy = ChangePolicy.parse_ref_policy(File.read(File.expand_path("../CHANGE.md", __dir__)), "HEAD")
+    %w[inbox_remote/lambda/handler.rb scripts/inbox_remote/server.rb scripts/inbox_remote/signer.rb
+       scripts/inbox_remote/dynamo_store.rb].each { |path| assert policy.carve_out?(path), path }
+  end
 end

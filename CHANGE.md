@@ -197,6 +197,8 @@ change_policy:
       - scripts/approval_console/**
       - scripts/change_prod_*.rb
       - approval_console/**
+      - inbox_remote/**
+      - scripts/inbox_remote/**
       - platform/infra/**
       - site/infra/**
       - .github/workflows/cf-prod.yml
