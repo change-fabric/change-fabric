@@ -654,4 +654,18 @@ class InboxRemoteSyncTest < Minitest::Test
       refute_match(%r{</?cross-session-message}i, JSON.generate(result))
     end
   end
+
+  def test_watch_rejects_an_out_of_range_or_missing_interval_and_ttl_as_a_setup_error
+    roster("remote_project" => "proj")
+    RemoteInbox::CLI.watch_seams = { sleeper: ->(_) { flunk "a bad setup must not start the loop" } }
+    { %w[--interval 5] => "bad_interval", %w[--interval abc] => "bad_interval", %w[--interval] => "bad_interval",
+      %w[--ttl 90000] => "bad_ttl", %w[--ttl Infinity] => "bad_ttl", %w[--ttl NaN] => "bad_ttl", %w[--ttl -1] => "bad_ttl",
+      %w[--ttl] => "bad_ttl" }.each do |args, error|
+      out = StringIO.new
+      response = InboxStore::CLI.run([ "remote", "watch", *args ], out: out)
+      line = JSON.parse(out.string)
+      assert_equal [ error, 2 ], line.values_at("error", "exit_code"), args.inspect
+      assert_equal 2, response["exit_code"], "the process exits nonzero"
+    end
+  end
 end

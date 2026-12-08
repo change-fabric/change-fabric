@@ -455,14 +455,31 @@ class RemoteInbox
         reader = (opts['reader'] || 'watch').to_s
         return fail(out, 'bad_reader', 'reader' => reader, 'exit_code' => 2) unless reader.match?(InboxRemote::NAME)
 
+        interval = seconds(opts, 'interval', 60, 10..)
+        ttl = seconds(opts, 'ttl', 14_400, ..WATCH_MAX_TTL)
+        bad = { 'interval' => interval, 'ttl' => ttl }.find { |_, v| v.is_a?(String) }
+        return fail(out, "bad_#{bad[0]}", 'message' => bad[1], 'exit_code' => 2) if bad
+
         require_relative 'inbox_remote_watch'
         code, payload = InboxRemoteWatch.new(box: inbox, roles: InboxStore.roles, reader: reader,
-                                             interval: Float(opts['interval'] || 60), ttl: Float(opts['ttl'] || 14_400),
+                                             interval: interval, ttl: ttl,
                                              print: opts['print'] == true, out: out, pulse_session: opts['pulse-session'],
                                              **watch_seams).run
         emit(out, payload.merge('exit_code' => code))
-      rescue ArgumentError => e
-        fail(out, 'setup', 'message' => e.message, 'exit_code' => 2)
+      end
+
+      WATCH_MAX_TTL = 86_400
+
+      # A number of seconds within range, or a String saying what is wrong.
+      def seconds(opts, key, default, range)
+        return default unless opts.key?(key)
+
+        value = Float(opts[key].to_s, exception: false)
+        return "--#{key} needs a number of seconds" unless value&.finite? && value.positive?
+        return "--#{key} must be at least #{range.begin.to_i}s" if range.begin && value < range.begin
+        return "--#{key} must be at most #{range.end.to_i}s (24h)" if range.end && value > range.end
+
+        value
       end
 
       # Tests set clock and sleeper.
