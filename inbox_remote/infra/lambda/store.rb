@@ -19,9 +19,10 @@ class DynamoStore
     @table, @client, @now = table, client, now
   end
 
-  # Records key until ttl seconds pass; raises Replay if it is already there.
-  def claim_nonce(key, ttl)
-    client.put_item(table_name: @table, item: { 'pk' => "nonce##{key}", 'sk' => '-', 'ttl' => @now.call.to_i + ttl },
+  # Records key until the unix time expires_at; raises Replay if it is
+  # already there.
+  def claim_nonce(key, expires_at)
+    client.put_item(table_name: @table, item: { 'pk' => "nonce##{key}", 'sk' => '-', 'ttl' => expires_at.to_i },
                     condition_expression: 'attribute_not_exists(pk)')
   rescue StandardError => e
     raise Replay if e.class.name.to_s.end_with?('ConditionalCheckFailedException')

@@ -92,7 +92,10 @@ class InboxApp
     return [ nil, json(401, error: 'unauthorized') ] unless party
 
     begin
-      @store.claim_nonce(OpenSSL::Digest::SHA256.hexdigest(request.header('x-inbox-signature')), MAX_SKEW)
+      # Held until the signature itself can no longer pass the skew check,
+      # which for a timestamp ahead of the clock is later than now + skew.
+      expires_at = [ @now.call.to_i, request.header('x-inbox-timestamp').to_i ].max + MAX_SKEW
+      @store.claim_nonce(OpenSSL::Digest::SHA256.hexdigest(request.header('x-inbox-signature')), expires_at)
     rescue DynamoStore::Replay
       return [ party, json(409, error: 'replay') ]
     end

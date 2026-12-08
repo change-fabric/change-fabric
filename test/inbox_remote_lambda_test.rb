@@ -19,12 +19,25 @@ class InboxRemoteLambdaTest < Minitest::Test
 
     attr_reader :items
 
-    def initialize = @items = Hash.new { |h, k| h[k] = [] }
+    # clock gives the time TTL deletion runs at: an item whose ttl has passed
+    # is gone, as DynamoDB's sweep would eventually make it.
+    def initialize(clock: nil)
+      @items = Hash.new { |h, k| h[k] = [] }
+      @clock = clock
+    end
 
     def put_item(item:, condition_expression: nil, **)
+      expire!
       raise ConditionalCheckFailedException if condition_expression == "attribute_not_exists(pk)" && @items[item["pk"]].any?
 
       @items[item["pk"]] << item.dup
+    end
+
+    def expire!
+      return unless @clock
+
+      now = @clock.call.to_i
+      @items.each_value { |list| list.reject! { |it| it["ttl"] && it["ttl"] <= now } }
     end
 
     def update_item(key:, expression_attribute_values:, **)
@@ -156,6 +169,24 @@ class InboxRemoteLambdaTest < Minitest::Test
     code, body, = call(ev)
     assert_equal [ 409, "replay" ], [ code, JSON.parse(body)["error"] ]
     assert_equal 1, @db.items["inbox#SHARED"].size
+  end
+
+  # A timestamp ahead of the server clock stays valid until ts + skew, so
+  # the nonce must outlive now + skew; the fake sweeps expired items.
+  def test_the_replay_nonce_outlives_a_future_timestamp
+    now = Time.now
+    db = MemoryDynamo.new(clock: -> { now })
+    app = InboxApp.new(store: DynamoStore.new(table: "t", client: db), secrets: { "patrick" => PATRICK },
+                       now: -> { now }, log: ->(_) { })
+    ts = (now.to_i + 290).to_s
+    sig = InboxRemote::Signer.sign(PATRICK, "GET", "/whoami", nil, ts, "")
+    ev = event("GET", "/whoami", "", "X-Inbox-Party" => "patrick", "X-Inbox-Timestamp" => ts, "X-Inbox-Signature" => sig)
+    assert_equal 200, app.call(ev)[:statusCode]
+    assert_equal now.to_i + 290 + 300, db.items.values.flatten.first["ttl"]
+    now += 400
+    assert_equal 409, app.call(ev)[:statusCode], "still within skew of ts, so still a replay"
+    now += 200
+    assert_equal 401, app.call(ev)[:statusCode], "past ts + skew the signature is stale anyway"
   end
 
   def test_a_replayed_get_is_rejected_too
