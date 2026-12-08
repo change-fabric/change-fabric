@@ -20,6 +20,12 @@ class HangWatchdogTest < Minitest::Test
     assert_includes out, "stuck_here"
   end
 
+  def test_the_report_survives_a_test_that_is_capturing_stderr
+    out, status = run_ruby({ "CF_TEST_HANG_SECONDS" => "1" }, "require 'stringio'; $stderr = StringIO.new; def stuck_capturing = sleep(30); stuck_capturing")
+    assert_equal 1, status.exitstatus
+    assert_includes out, "stuck_capturing"
+  end
+
   def test_an_unset_zero_negative_or_non_numeric_limit_arms_nothing
     [ nil, "", "0", "-5", "abc" ].each do |value|
       out, status = run_ruby({ "CF_TEST_HANG_SECONDS" => value }, "puts Thread.list.size")
