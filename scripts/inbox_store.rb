@@ -365,7 +365,13 @@ module InboxStore
     # a failure is reported for that role and the rest still go.
     def self.announce_remote(roles, subject, body, refs)
       require_relative 'inbox_remote_sync'
-      box = RemoteInbox.new(root: InboxStore.root, client: RemoteInbox::CLI.client)
+      begin
+        client = RemoteInbox::CLI.client
+      rescue InboxRemote::ConfigMissing => e
+        # The local announcement is already written; only the remote half failed.
+        return { 'sent' => false, 'error' => 'remote_config_missing', 'message' => e.message }
+      end
+      box = RemoteInbox.new(root: InboxStore.root, client: client)
       roles.map do |role|
         box.send_message(role, subject: subject, body: body, refs: refs)
         { 'wire_role' => box.wire_role(role), 'sent' => true }

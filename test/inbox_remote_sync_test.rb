@@ -748,4 +748,45 @@ class InboxRemoteSyncTest < Minitest::Test
     @remote.deliver("proj.QA", from: "beta", subject: "now trusted")
     assert_equal "teammate", InboxStore.frontmatter(File.read(box.sync("QA")["written"].first))["trust"]
   end
+
+  def test_taking_a_role_promotes_its_readonly_items_so_pick_succeeds
+    roster("remote_project" => "proj")
+    box(machine: "mac-1").sync("QA")
+    @remote.deliver("proj.QA", from: "beta", subject: "held elsewhere")
+    path = box(machine: "mac-2").sync("QA")["written"].first
+    assert_equal "readonly", InboxStore.frontmatter(File.read(path))["status"]
+    taken = box(machine: "mac-2").take("QA")
+    assert_equal 1, taken[:promoted]
+    meta = InboxStore.frontmatter(File.read(path))
+    assert_equal [ "pending", nil ], meta.values_at("status", "bound_machine")
+    out = StringIO.new
+    InboxStore::CLI.run([ "pick", path ], out: out)
+    assert_equal "in-progress", JSON.parse(out.string)["status"]
+  end
+
+  def git_checkout(path, origin: nil)
+    FileUtils.mkdir_p(path)
+    system("git", "-C", path, "init", "-q", exception: true)
+    system("git", "-C", path, "remote", "add", "origin", origin, exception: true) if origin
+    path
+  end
+
+  def test_the_default_project_comes_from_the_repository_never_its_path
+    a = git_checkout(File.join(@home, "work", "a", "change-fabric-copy"), origin: "git@github.com:acme/widget.git")
+    b = git_checkout(File.join(@home, "elsewhere", "deep", "path", "w2"), origin: "https://github.com/acme/widget")
+    assert_equal "widget", RemoteInbox.project_name(@root, a)
+    assert_equal "widget", RemoteInbox.project_name(@root, b)
+    plain = git_checkout(File.join(@home, "some", "where", "toolkit"))
+    assert_equal "toolkit", RemoteInbox.project_name(@root, plain)
+    refute_includes RemoteInbox.project_name(@root, plain), "-Users-"
+  end
+
+  def test_version_check_reaches_the_git_tag_when_brew_is_not_installed
+    @remote.put_doc("cf-min-version", "0.60.0\n")
+    RemoteInbox::CLI.home = @home
+    RemoteInbox::CLI.brew_versions = -> { raise Errno::ENOENT, "brew" }
+    RemoteInbox::CLI.git_tag = -> { "skills/v0.70.0\n" }
+    result = cli(%w[remote version-check])
+    assert_equal "git_tag", result["source"], result.inspect
+  end
 end

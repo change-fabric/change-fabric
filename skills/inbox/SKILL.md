@@ -171,8 +171,9 @@ handoff steps. The script runs only through the approval path
 | `announce ... --remote` | Also post the announcement to every roster role remotely (one post per role). |
 
 The project name on the wire is roster.json `remote_project` when set, else
-the name of the repo the inbox serves, so every machine of a project agrees
-on it.
+the repository's name (its origin remote's repo name, else its toplevel
+directory's name, never a path), so every machine of a project agrees on it.
+`remote bind <ROLE> --take` also turns that role's readonly items pending.
 
 **Addresses.** A remote role's address is `<party>/<project>.<ROLE>`. Every
 received item shows the address it arrived at, and the hook shows remote

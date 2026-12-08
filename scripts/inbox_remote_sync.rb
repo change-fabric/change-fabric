@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require 'English'
 require 'json'
 require 'socket'
 require 'securerandom'
@@ -39,16 +40,30 @@ class RemoteInbox
     @machine = machine || RemoteInbox.machine_id(home)
   end
 
-  # roster.json `remote_project` when set, else the name of the repo the
-  # inbox serves (the same on every machine, unlike its path), else the inbox
-  # directory's own name; sanitized to the wire name rule with room left for
-  # `.<ROLE>.binding`.
+  # roster.json `remote_project` when set, else the repository's name: its
+  # origin remote's repo name, else its toplevel directory's name. Never a
+  # path, so two checkouts of one repo at different paths share a project.
+  # Sanitized to the wire name rule with room left for `.<ROLE>.binding`.
   def self.project_name(root, cwd)
-    raw = InboxRoster.remote_project(root) ||
-          (InboxPaths.find_change_md_root(cwd) && File.basename(InboxPaths.find_change_md_root(cwd))) ||
-          File.basename(root)
+    raw = InboxRoster.remote_project(root) || repo_name(cwd) || 'inbox'
     name = raw.to_s.gsub(/[^A-Za-z0-9._-]/, '-').sub(/\A[^A-Za-z0-9]+/, '')[0, 32]
     name.empty? ? 'inbox' : name
+  end
+
+  def self.repo_name(cwd)
+    url = git(cwd, 'remote', 'get-url', 'origin')
+    name = url && File.basename(url.sub(%r{/+\z}, '').split(%r{[/:]}).last.to_s, '.git')
+    return name unless name.to_s.empty?
+
+    top = git(cwd, 'rev-parse', '--show-toplevel')
+    top && File.basename(top)
+  end
+
+  def self.git(cwd, *args)
+    out = IO.popen([ 'git', '-C', cwd.to_s, *args ], err: File::NULL, &:read).to_s.strip
+    $CHILD_STATUS&.success? && !out.empty? ? out : nil
+  rescue SystemCallError
+    nil
   end
 
   # This machine: its hostname plus a random id kept once under the cf
@@ -174,7 +189,18 @@ class RemoteInbox
   def take(role)
     @client.put_doc(binding_doc(role), JSON.generate('machine' => @machine, 'party' => @client.config.party,
                                                     'bound' => @now.call.iso8601))
-    { bound: true, machine: @machine, party: @client.config.party }
+    { bound: true, machine: @machine, party: @client.config.party, promoted: promote_readonly(role) }
+  end
+
+  # Items synced while another machine held the role arrived readonly; once
+  # this machine holds it they are pickable here.
+  def promote_readonly(role)
+    Dir.glob(File.join(inbox_dir(role), '*.md')).count do |path|
+      next false unless InboxStore.frontmatter(File.read(path))['status'] == 'readonly'
+
+      InboxPaths.write_atomically(path, File.read(path).sub(/^status: readonly$/, 'status: pending').sub(/^bound_machine:.*\n/, ''))
+      true
+    end
   end
 
   # Pulls every message after the stored cursor, page by page, writing each
@@ -524,7 +550,7 @@ class RemoteInbox
 
         box = inbox
         taken = box.take(role)
-        emit(out, 'role' => role, 'binding_doc' => box.binding_doc(role), 'machine' => taken[:machine])
+        emit(out, 'role' => role, 'binding_doc' => box.binding_doc(role), 'machine' => taken[:machine], 'promoted' => taken[:promoted])
       end
 
       def doc(positional, opts, out)
