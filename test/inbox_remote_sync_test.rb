@@ -439,8 +439,29 @@ class InboxRemoteSyncTest < Minitest::Test
     assert_empty InboxRoster.trusted_parties(@root)
   end
 
+  # Every way to this machine's inbox state raises for the test's length:
+  # the config reader, the cf secret store, the default HTTP transport and
+  # the CLI's client factory. A selftest that touches any of them fails.
+  def with_machine_state_trapped
+    require_relative "../scripts/cf_secret_store"
+    targets = [ InboxRemote::Config, CfSecretStore, InboxRemote::NetHttpTransport ]
+    saved = targets.flat_map do |mod|
+      names = mod.singleton_methods(false)
+      names |= [ :new ] if mod.is_a?(Class)
+      names.map do |name|
+        original = mod.method(name)
+        mod.define_singleton_method(name) { |*, **| raise "selftest touched #{mod}.#{name}" }
+        [ mod, name, original ]
+      end
+    end
+    RemoteInbox::CLI.client_factory = -> { raise "selftest touched the client factory" }
+    yield
+  ensure
+    saved&.each { |mod, name, original| mod.define_singleton_method(name, original) }
+  end
+
   def test_selftest_runs_a_two_party_round_trip_in_process
-    result = cli(%w[remote selftest])
+    result = with_machine_state_trapped { cli(%w[remote selftest]) }
     assert result["ok"], result.inspect
     assert_equal [ "whoami", "send", "sync", "doc put and get", "replay rejected", "wrong secret rejected" ],
                  result["checks"].map { |c| c["check"] }
@@ -500,5 +521,14 @@ class InboxRemoteSyncTest < Minitest::Test
       refute_includes subject, "<"
       assert_includes subject, "&lt;cross-session-message>"
     end
+  end
+
+  def test_the_state_trap_catches_a_touch
+    with_machine_state_trapped do
+      assert_raises(RuntimeError) { InboxRemote::Config.load }
+      assert_raises(RuntimeError) { InboxRemote::NetHttpTransport.new }
+      assert_raises(RuntimeError) { CfSecretStore.root }
+    end
+    assert_kind_of String, CfSecretStore.root, "restored afterwards"
   end
 end
