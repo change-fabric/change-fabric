@@ -1035,7 +1035,31 @@ module Install
   end
 end
 
+# The installer takes no options. A help flag prints usage and exits 0; any
+# other argument is refused with usage and exit 2. Neither installs anything,
+# so `install.rb --help` is always safe to run.
+module Install
+  USAGE = <<~TEXT
+    usage: ruby install.rb
+
+    Makes the live cf install match this checkout: hooks, skills and runtime
+    for every supported host. It takes no options; re-run it after pulling.
+  TEXT
+
+  def self.argv_exit(argv, out: $stdout, err: $stderr)
+    return nil if argv.empty?
+    return out.puts(USAGE) || 0 if argv.all? { |arg| %w[-h --help help].include?(arg) }
+
+    err.puts "cf install: unknown argument #{argv.first.inspect}; nothing was installed."
+    err.puts USAGE
+    2
+  end
+end
+
 if __FILE__ == $PROGRAM_NAME
+  code = Install.argv_exit(ARGV)
+  exit code if code
+
   paths = Install::Paths.new(repo: __dir__, home: Dir.home, xdg_config: ENV.fetch('XDG_CONFIG_HOME', nil))
   begin
     ruby = Install::RubyInterpreter.path
