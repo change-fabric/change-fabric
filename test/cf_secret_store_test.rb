@@ -22,6 +22,19 @@ class CfSecretStoreTest < Minitest::Test
 
   def mode(path) = File.stat(path).mode & 0o777
 
+  # The remote inbox keeps its files under its own slug with no meta.json,
+  # so the paid-key walkers never mistake it for a project level.
+  def test_the_inbox_slug_is_private_and_invisible_to_each_meta
+    require_relative "../scripts/inbox_remote"
+    InboxRemote::Config.write(endpoint: "https://inbox.example.test/", party: "beta")
+    InboxRemote::Config.write_secret("beta", "s" * 40)
+    dir = CfSecretStore.dir(InboxRemote::Config::SLUG)
+    assert_equal 0o700, mode(dir)
+    Dir.children(dir).each { |name| assert_equal 0o600, mode(File.join(dir, name)), name }
+    assert_includes CfSecretStore.slugs, "inbox_remote"
+    assert_empty CfSecretStore.each_meta.to_a
+  end
+
   def test_root_lives_under_the_injected_home
     assert_equal File.join(@home, ".claude", "cf", "secrets"), CfSecretStore.root
   end

@@ -72,6 +72,17 @@ class SecretsReadGuardTest < Minitest::Test
     assert_nil decide("Bash", "command" => "git status")
   end
 
+  # The remote inbox flow needs no guard exemption: none of its commands
+  # names the secrets directory, and its secret files stay denied to the
+  # file tools like every other file there.
+  def test_the_remote_inbox_flow_passes_without_an_exemption
+    assert_nil decide("Bash", "command" => "ruby ~/.claude/cf/bin/secret_intake.rb push CF_INBOX_SECRET --to inbox-remote:beta")
+    assert_nil decide("Bash", "command" => "ruby ~/.claude/cf/bin/inbox_remote_onboard.rb onboard --party beta --prefix team --function f")
+    assert_nil decide("Bash", "command" => "ruby ~/.claude/cf/bin/inbox_store.rb remote whoami")
+    assert_equal "deny", decide("Read", "file_path" => File.join(@secrets, "inbox_remote", ".inbox-secret-beta"))
+    assert_equal "deny", decide("Read", "file_path" => File.join(@secrets, "inbox_remote", ".inbox-onboard-beta"))
+  end
+
   def test_approval_console_human_verbs_are_denied_to_agents
     cli = "~/.claude/cf/bin/approval_console.rb"
     [ "ruby #{cli} totp-enroll", "ruby #{cli} enroll --url https://x.invalid", "ruby #{cli} unlock", "ruby #{cli} revoke",

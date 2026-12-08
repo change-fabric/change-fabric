@@ -12,5 +12,9 @@ module SecretIntake
 
     # A value the provider rejected when enrolling it as a cf key.
     class Invalid < StandardError; end
+
+    # A value that was saved but did not check out afterwards, such as a
+    # remote inbox secret the inbox does not accept. The value stays saved.
+    class VerifyFailed < StandardError; end
   end
 end

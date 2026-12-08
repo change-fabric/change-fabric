@@ -9,6 +9,7 @@ require_relative 'change_artifacts_config'
 require_relative 'secret_intake/aws_runner'
 require_relative 'secret_intake/destinations/cf_key'
 require_relative 'secret_intake/destinations/env_file'
+require_relative 'secret_intake/destinations/inbox_party'
 require_relative 'secret_intake/destinations/ssm'
 require_relative 'secret_intake/intake_bucket'
 require_relative 'secret_intake/page_renderer'
@@ -26,7 +27,7 @@ module SecretIntake
   #
   #   intake --name NAME [--profile P] [--region R] [--validate PROVIDER|none] [--ttl 1h] [--print-url]
   #   status
-  #   push NAME --to env:<path>|ssm:<param>|cf-key:<provider> [--profile P] [--region R]
+  #   push NAME --to env:<path>|ssm:<param>|cf-key:<provider>|inbox-remote:<party> [--profile P] [--region R]
   #        [--confirm-account ID] [--overwrite] [--dir PATH]
   #   remove NAME
   #
@@ -43,14 +44,14 @@ module SecretIntake
   class CLI
     USAGE = 'usage: secret_intake.rb intake --name NAME [--profile P] [--region R] ' \
             '[--validate PROVIDER|none] [--ttl 1h] [--print-url] | status | ' \
-            'push NAME --to env:PATH|ssm:PARAM|cf-key:PROVIDER [--profile P] [--region R] ' \
+            'push NAME --to env:PATH|ssm:PARAM|cf-key:PROVIDER|inbox-remote:PARTY [--profile P] [--region R] ' \
             '[--confirm-account ID] [--overwrite] [--dir PATH] | remove NAME'
     EXIT_USAGE = 1
     EXIT_INVALID = 3
     EXIT_TIMEOUT = 4
     EXIT_AWS = 5
     EXIT_REFUSED = 6
-    DESTINATION_SHAPE = /\A(env|ssm|cf-key):(.+)\z/
+    DESTINATION_SHAPE = /\A(env|ssm|cf-key|inbox-remote):(.+)\z/
     EXIT_INTERRUPTED = 130
     DEFAULT_TTL = 3600
     MAX_TTL = 43_200
@@ -60,13 +61,15 @@ module SecretIntake
     # Every collaborator is injectable; the defaults are the real ones.
     def initialize(stdout: $stdout, stderr: $stderr, cwd: Dir.pwd, aws_factory: nil, bucket_factory: nil,
                    presigner_factory: nil, renderer: PageRenderer.new, poller: Poller.new, validator: Validator.new,
-                   clock: -> { Time.now.utc }, traps: true, key_validator: CfKeyValidator.new, env: ENV)
+                   clock: -> { Time.now.utc }, traps: true, key_validator: CfKeyValidator.new, env: ENV,
+                   inbox_client_factory: nil)
       @out, @err, @cwd = stdout, stderr, cwd
       @aws_factory = aws_factory || ->(profile, region) { AwsRunner.new(profile: profile, region: region) }
       @bucket_factory = bucket_factory || ->(aws, project) { IntakeBucket.new(aws: aws, project: project) }
       @presigner_factory = presigner_factory || method(:default_presigner)
       @renderer, @poller, @validator, @clock, @traps = renderer, poller, validator, clock, traps
       @key_validator = key_validator
+      @inbox_client_factory = inbox_client_factory
       @redactor = Redactor.new
       @env = env
     end
@@ -245,7 +248,7 @@ module SecretIntake
       0
     rescue Destinations::Refused => e
       refuse(e, EXIT_REFUSED)
-    rescue Destinations::Invalid => e
+    rescue Destinations::Invalid, Destinations::VerifyFailed => e
       refuse(e, EXIT_INVALID)
     rescue Destinations::WriteFailed, AwsError => e
       refuse(e, EXIT_AWS)
@@ -261,6 +264,9 @@ module SecretIntake
         ssm = Destinations::Ssm.new(aws: @aws_factory.call(opts[:profile], opts[:region]), say: method(:say))
         [ ssm.push(name, value, param: target, confirm_account: opts[:confirm_account], overwrite: opts[:overwrite]),
           "ssm:#{target}" ]
+      when 'inbox-remote'
+        inbox = Destinations::InboxParty.new(**{ client_factory: @inbox_client_factory }.compact)
+        [ inbox.push(name, value, party: target), "inbox-remote:#{target}" ]
       else
         cf_key = Destinations::CfKey.new(project: key_level(opts[:dir]), validator: @key_validator)
         [ cf_key.push(name, value, provider: target, validated_by: store.list.to_h.dig(name, 'validated_by')),

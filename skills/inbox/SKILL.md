@@ -142,9 +142,19 @@ inbox_store.rb remote init --party <party> --endpoint <https url>
 ```
 
 `init` writes the endpoint and party into the cf secret store and never
-touches the secret. Stage the party secret there with cf:secret-intake; it is
+touches the secret. Stage the party secret there with cf:secret-intake
+(`secret_intake.rb push CF_INBOX_SECRET --to inbox-remote:<party>`); it is
 never read from `.env`, argv or the environment. `remote whoami` confirms the
 setup.
+
+The inbox operator adds a party with
+`inbox_remote_onboard.rb onboard --party <p> --prefix <prefix> --function <name>`.
+It mints the secret into the operator's cf secret store, never printing it,
+queues a script under `~/.claude/cf/manual/queue/` that puts it into the
+party's Secrets Manager secret and touches the function, and prints the
+handoff steps. The script runs only through the approval path
+(`approval_console.rb request --type run-script`, then
+`scripts/cf_run_approved.rb`).
 
 | Verb | Purpose |
 |---|---|
