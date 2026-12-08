@@ -122,8 +122,9 @@ class RemoteInbox
   # taken as held elsewhere, so a damaged doc never lets two machines pick.
   # A binding counts only when this party or a roster trusted party wrote
   # it. The inbox is open by default, so any party can write the doc; one
-  # written by anyone else is ignored (the role reads as unbound and this
-  # machine takes it), with one warning per role.
+  # written by anyone else is ignored and never overwritten: for this sync
+  # the role reads as held elsewhere (items arrive readonly), with one
+  # warning per role naming the writer.
   def binding(role)
     doc = @client.get_doc(binding_doc(role))
     writer = InboxRemote::Envelope.attr(doc.updated_by)
@@ -142,7 +143,7 @@ class RemoteInbox
 
   def untrusted_binding(role, writer)
     (@warnings ||= {})[role] ||= "ignored the #{binding_doc(role)} binding written by untrusted party:#{writer}"
-    take(role)
+    { bound: false, machine: "untrusted binding by party:#{writer}", party: writer }
   end
 
   def take(role)

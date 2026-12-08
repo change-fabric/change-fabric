@@ -177,4 +177,4 @@ doc `<project>.<ROLE>.binding`. On any other machine that role's items arrive
 as `status: readonly`; they are listed apart and `pick` refuses them, naming
 the machine that holds the role. Move a role with `remote bind <ROLE> --take`.
 A binding counts only if this party or a `trusted_parties` party wrote it.
-The inbox is open by default, so any party can write one; others are ignored with a warning.
+The inbox is open by default, so any party can write one; others are ignored (items arrive readonly, never overwritten) with a warning.

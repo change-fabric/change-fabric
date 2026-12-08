@@ -220,15 +220,19 @@ class InboxRemoteSyncTest < Minitest::Test
     @remote.docs["proj.QA.binding"][:by] = party
   end
 
-  def test_a_binding_from_an_untrusted_party_is_ignored_with_one_warning
+  def test_a_binding_from_an_untrusted_party_is_ignored_without_a_write
     roster("remote_project" => "proj")
     binding_by("mallory", "mac-evil")
+    before = @remote.docs["proj.QA.binding"].dup
+    @remote.deliver("proj.QA", from: "beta", subject: "hi")
     b = box(machine: "mac-1")
-    assert b.binding("QA")[:bound], "an untrusted binding reads as unbound and is taken"
-    binding_by("mallory", "mac-evil")
-    b.binding("QA")
+    result = b.sync("QA")
+    b.sync("QA")
+    assert_equal before, @remote.docs["proj.QA.binding"], "the doc is neither written nor overwritten"
+    refute result["bound"]
+    assert_equal "readonly", InboxStore.frontmatter(File.read(items("QA").first))["status"]
     assert_equal [ "ignored the proj.QA.binding binding written by untrusted party:mallory" ], b.warnings
-    assert_equal "mac-1", JSON.parse(@remote.docs["proj.QA.binding"][:text])["machine"]
+    assert_equal b.warnings.first, result["warning"]
   end
 
   def test_a_binding_from_this_party_or_a_trusted_party_counts
