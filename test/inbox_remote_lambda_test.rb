@@ -240,6 +240,15 @@ class InboxRemoteLambdaTest < Minitest::Test
     assert_equal 404, run_signed("GET", "/nowhere", PATRICK).first
   end
 
+  def test_bad_percent_encoding_is_a_400_before_auth
+    [ [ "/%zz", "" ], [ "/docs/a%", "" ] ].each do |path, query|
+      ev = event("GET", "/whoami").merge("rawPath" => path, "rawQueryString" => query)
+      code, body, = call(ev)
+      assert_equal [ 400, { "error" => "bad_request" } ], [ code, JSON.parse(body) ], "#{path}?#{query}"
+      assert_equal [ "GET", "unmatched", 400, "" ], JSON.parse(@logs.last).values_at("method", "route", "status", "party")
+    end
+  end
+
   def test_a_known_route_with_the_wrong_method_is_405
     code, body, headers = run_signed("DELETE", "/messages/QA", PATRICK)
     assert_equal [ 405, "Method Not Allowed\n", "GET, POST" ], [ code, body, headers["allow"] ]

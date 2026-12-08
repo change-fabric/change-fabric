@@ -57,21 +57,32 @@ class InboxApp
   end
 
   def call(event)
-    request = Request.new(event)
+    request = Request.decode(event)
     party, response = serve(request)
     @log.call(JSON.generate(msg: 'request', method: request.method, route: route_of(request) || 'unmatched',
                             status: response[:statusCode], party: party.to_s))
+    response
+  rescue ArgumentError
+    # A path or query that does not percent-decode: refused before auth.
+    response = json(400, error: 'bad_request')
+    @log.call(JSON.generate(msg: 'request', method: Request.new(event).method, route: 'unmatched',
+                            status: 400, party: ''))
     response
   end
 
   private
 
-  Request = Struct.new(:event) do
+  # The path and query are percent-decoded once, here; ArgumentError if
+  # either does not decode.
+  Request = Struct.new(:event, :path, :query) do
+    def self.decode(event)
+      new(event, URI.decode_www_form_component(event['rawPath'].to_s.gsub('+', '%2B')),
+          URI.decode_www_form(event['rawQueryString'].to_s))
+    end
+
     def method = event.dig('requestContext', 'http', 'method').to_s.upcase
     def headers = (event['headers'] || {}).transform_keys(&:downcase)
     def header(name) = headers[name].to_s
-    def path = URI.decode_www_form_component(event['rawPath'].to_s.gsub('+', '%2B'))
-    def query = URI.decode_www_form(event['rawQueryString'].to_s)
 
     def body
       raw = event['body'].to_s
