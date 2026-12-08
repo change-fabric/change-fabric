@@ -109,8 +109,9 @@ secret, onboard the party again. To stop the service, set
 ## Redeploy
 
 `redeploy.sh <sha>` builds, plans and applies one exact merged commit, and
-refuses a plan that would destroy the function URL (a new endpoint every
-party must re-init) or the table. It is prompt-free, so it runs only through
+refuses a plan that would destroy or replace the function URL (a new endpoint
+every party must re-init), the function, its role or a public permission, the
+table, or a party secret. It is prompt-free, so it runs only through
 the approval path, like any queued manual script.
 
 ## Cost

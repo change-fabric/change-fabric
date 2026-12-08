@@ -20,9 +20,8 @@ variable "prefix" {
 }
 
 variable "parties" {
-  description = "Parties that may sign requests. Each gets an empty Secrets Manager secret; inbox_remote_onboard.rb fills it."
+  description = "Parties that may sign requests. Each gets an empty Secrets Manager secret; inbox_remote_onboard.rb fills it. No default: an apply that forgot the list would delete every party's secret."
   type        = list(string)
-  default     = []
 
   validation {
     condition     = alltrue([for p in var.parties : can(regex("^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$", p))])

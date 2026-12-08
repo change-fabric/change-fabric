@@ -45,8 +45,10 @@ resource "aws_lambda_function_url" "inbox" {
 
 # A public function URL needs both permissions. The second is scoped to URL
 # calls, so a direct lambda:Invoke from an arbitrary principal stays denied.
+# The statement ids are the reference implementation's: a new id replaces the
+# statement, and the URL answers 403 between the delete and the create.
 resource "aws_lambda_permission" "url" {
-  statement_id           = "AllowPublicFunctionUrl"
+  statement_id           = "FunctionURLAllowPublicAccess"
   action                 = "lambda:InvokeFunctionUrl"
   function_name          = aws_lambda_function.inbox.function_name
   principal              = "*"
@@ -54,7 +56,7 @@ resource "aws_lambda_permission" "url" {
 }
 
 resource "aws_lambda_permission" "url_invoke" {
-  statement_id             = "AllowInvokeViaFunctionUrl"
+  statement_id             = "FunctionURLAllowInvokeViaUrl"
   action                   = "lambda:InvokeFunction"
   function_name            = aws_lambda_function.inbox.function_name
   principal                = "*"
