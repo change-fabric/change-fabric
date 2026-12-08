@@ -11,6 +11,7 @@ require_relative "support/phone_console"
 require_relative "support/pr_git_fixture"
 require_relative "../scripts/approval_console"
 require_relative "../scripts/change_autopilot"
+require_relative "../scripts/change_policy"
 
 # Autopilot receipts are real console receipts from the in-process console,
 # recorded by the one Recorder and re-verified by ChangeAutopilot on every read.
@@ -991,5 +992,22 @@ class ChangeAutopilotTest < Minitest::Test
     code, out = renew_check
     assert_equal 0, code
     assert_includes out, "no autopilot is active"
+  end
+end
+
+# The files that decide what the guards see are guardrails themselves: a PR that
+# changes one is a carve-out, and no autopilot window below carve_out_locked
+# waives it.
+class GuardClassifierLockTest < Minitest::Test
+  CLASSIFIERS = %w[scripts/merge_command.rb scripts/guarded_command.rb scripts/shell_heredoc.rb].freeze
+
+  def test_the_command_classifiers_are_carve_out_and_locked_paths
+    root = File.expand_path("..", __dir__)
+    policy = ChangePolicy.parse_ref_policy(File.read(File.join(root, "CHANGE.md")), "CHANGE.md")
+    CLASSIFIERS.each do |path|
+      assert File.file?(File.join(root, path)), "#{path} exists"
+      assert policy.carve_out?(path), "#{path} is in CHANGE.md carve_out_paths"
+      assert ChangeAutopilot.locked_path?(path), "#{path} is in ChangeAutopilot::LOCKED_PATHS"
+    end
   end
 end

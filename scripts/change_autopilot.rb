@@ -38,7 +38,8 @@ class ChangeAutopilot
   # The guards, the autopilot code and CHANGE.md. An active carve_out grant
   # waives their merge tap too (owner decision D1a, logged per waiver); the
   # merge guard uses the list to tell CHANGE.md from other policy files.
-  LOCKED_PATHS = %w[CHANGE.md install.rb scripts/*guard*.rb scripts/change_autopilot*.rb scripts/change_*_store.rb
+  LOCKED_PATHS = %w[CHANGE.md install.rb scripts/*guard*.rb scripts/merge_command.rb scripts/guarded_command.rb
+                    scripts/shell_heredoc.rb scripts/change_autopilot*.rb scripts/change_*_store.rb
                     scripts/review_gate.rb scripts/change_gate_check.rb scripts/change_policy.rb scripts/cf_host_hook.rb
                     scripts/approval_console*.rb scripts/approval_console/** approval_console/**
                     .github/workflows/release-*.yml .github/workflows/bump-tap-formula.yml .github/workflows/cf-prod.yml].freeze

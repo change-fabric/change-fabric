@@ -158,7 +158,11 @@ class MergeCommandTest < Minitest::Test
     "printf '#{MERGE} 1' | sh" => :unparseable,
     "echo '#{MERGE} 1' | tee >(bash)" => :unparseable,
     "echo '#{MERGE} 1' | xargs -I{} sh -c {}" => :unparseable,
-    "gh pr \"$(echo merge)\" 1" => :unparseable
+    "gh pr \"$(echo merge)\" 1" => :unparseable,
+    "gh pr me$(echo rge) 1" => :unparseable,
+    "gh pr $(printf mer)ge 1" => :unparseable,
+    "(gh pr m*ge 1)" => :unparseable,
+    "gh pr ${m}erge 1" => :unparseable
   }.freeze
 
   MENTIONS = [
@@ -176,7 +180,12 @@ class MergeCommandTest < Minitest::Test
     "git merge-base a b > out",
     "git log --merges --oneline | head",
     "git branch --merged",
-    "git worktree add ../x -b pr7 origin/fix/merge-x 2>/dev/null && gh pr view 7"
+    "git worktree add ../x -b pr7 origin/fix/merge-x 2>/dev/null && gh pr view 7",
+    "gh pr create --title t --body \"$(cat <<'EOF'\nRun the merge only after review\nEOF\n)\"",
+    "gh pr view 7 --json files -q '.files[].path'",
+    "gh pr list --search \"head:$BRANCH\"",
+    "gh pr view \"$PR\" --json state",
+    "gh pr checks ${PR:-7}"
   ].freeze
 
   def test_a_merge_that_would_execute_is_refused_or_read_as_one_plain_merge

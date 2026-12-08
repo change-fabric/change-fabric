@@ -91,8 +91,31 @@ module MergeCommand
     return :unparseable if segments.any? { |segment| gh_with_pr_and_merge?(segment) }
     return :unparseable if dynamic_command?(text, toks) || segments.any? { |segment| dynamic_gh_word?(segment) } && merge_words?(text)
     return :unparseable if merge_words?(text) && segments.any? { |segment| interpreter?(segment) }
+    return :unparseable if segments.any? { |segment| spelled_subcommand?(segment) }
 
     :none
+  end
+
+  # The subcommand after `gh [flags] pr [flags]` holds `$`, a backtick or a glob
+  # character, so the shell builds it at run time (`me$(echo rge)`, `${m}erge`,
+  # `m*ge`) and it may be `merge`. Only that one word is read: a substitution in
+  # an argument (`gh pr view "$PR"`, a `--body "$(cat ...)"`) is not.
+  def spelled_subcommand?(segment)
+    words = segment.map { |token| token.delete('()') }
+    index = words.index { |word| File.basename(word) == 'gh' } or return false
+    index += 1
+    seen_pr = false
+    while index < words.size
+      _, step = repo_flag(words, index)
+      if step then index += step
+      elsif words[index].start_with?('-') then index += 1
+      elsif !seen_pr && words[index] == 'pr'
+        seen_pr = true
+        index += 1
+      else break
+      end
+    end
+    seen_pr && words[index].to_s.match?(/[$`*?\[]/)
   end
 
   # Behind a subshell, substitution or redirection, a segment whose own words

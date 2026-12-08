@@ -187,6 +187,9 @@ change_policy:
       - install.rb
       - hooks/**
       - scripts/*guard*.rb
+      - scripts/merge_command.rb
+      - scripts/guarded_command.rb
+      - scripts/shell_heredoc.rb
       - scripts/change_gate_check.rb
       - scripts/change_policy.rb
       - scripts/change_trust.rb
