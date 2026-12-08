@@ -278,7 +278,7 @@ module InboxStore
       emit(out, 'root' => InboxStore.root, 'source' => InboxStore.root_source)
     end
 
-    BOOLEAN_FLAGS = %w[blocked json remote take].freeze
+    BOOLEAN_FLAGS = %w[blocked json peek remote take].freeze
 
     def self.parse(argv)
       positional = []
