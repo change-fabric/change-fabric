@@ -393,7 +393,8 @@ class RemoteInbox
 
         result = InboxRemote::Config.write(endpoint: opts['endpoint'], party: opts['party'])
         written = InboxRoster.set_trusted_parties(InboxStore.root, trusted)
-        emit(out, result.merge('trusted_parties' => trusted, 'trust_written' => written, 'access_model' => access_model(trusted),
+        emit(out, result.merge('trusted_parties' => trusted, 'trust_written' => written,
+                               'trust_pending' => !written, 'access_model' => access_model(trusted),
                                'next' => result['secret_set'] ? 'inbox_store.rb remote whoami' : 'stage the party secret with cf:secret-intake'))
       end
 
