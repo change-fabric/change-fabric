@@ -30,7 +30,7 @@ module BrowserlessJs
   # then depends on which earlier frames it happened to present. Under host
   # load two captures of one scene differed in the anti-aliasing of static
   # strokes beside a moving dot. These flags make every frame a full raster.
-  DETERMINISTIC_RASTER = %w[--disable-partial-raster --disable-checker-imaging --run-all-compositor-stages-before-draw].freeze
+  DETERMINISTIC_RASTER = %w[--disable-partial-raster --disable-checker-imaging].freeze
 
   # Chromium launch flags for a frame capture. Text renders with grayscale
   # antialiasing: LCD subpixel text carries colored fringes that 4:2:0
