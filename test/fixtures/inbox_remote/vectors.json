@@ -1,0 +1,34 @@
+{
+  "source": "change-fabric/moose docs/agent-inbox.md, TestSignatureVectors in internal/agentinbox/handler_test.go",
+  "frozen_sha": "40f1b1d2b2112f7474ce6736532534d718a2073e",
+  "secret": "test-secret-not-real-0123456789abcdef",
+  "vectors": [
+    {
+      "method": "GET",
+      "path": "/whoami",
+      "query": {},
+      "target": "/whoami",
+      "timestamp": "1765200000",
+      "body": "",
+      "signature": "d8352ad9eaf767fd2a900d657756e877b3b4281cc7822e731ac34caf17f655c2"
+    },
+    {
+      "method": "GET",
+      "path": "/messages/SHARED",
+      "query": { "since": "01765200000000000000#00ff00ff", "limit": "5" },
+      "target": "/messages/SHARED?limit=5&since=01765200000000000000%2300ff00ff",
+      "timestamp": "1765200000",
+      "body": "",
+      "signature": "05184032bd8bb02ea5fe4c13609136cee897b182f810e648c925e7cb1661e247"
+    },
+    {
+      "method": "POST",
+      "path": "/messages/PATRICK",
+      "query": {},
+      "target": "/messages/PATRICK",
+      "timestamp": "1765200123",
+      "body": "{\"subject\":\"hello\",\"body\":\"from dryrun\"}",
+      "signature": "fb8a1294de07949a28ba6f3da034a7e6d744882415920ae1d955552ecb8c756a"
+    }
+  ]
+}
