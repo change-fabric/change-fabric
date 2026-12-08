@@ -26,7 +26,8 @@ class FakeRemote
 
   def deliver(role, from:, subject:, body: "")
     @seq += 1
-    cursor = format("%020d#%08x", @seq, @seq)
+    # Like the server's sort key: nanosecond time, then 8 hex characters.
+    cursor = format("%020d#%08x", (Time.now.to_i * 1_000_000_000) + @seq, @seq)
     @messages[role] << { "role" => role, "cursor" => cursor, "from" => from, "subject" => subject, "body" => body,
                          "created" => "2026-12-08T00:00:00Z" }
     cursor
@@ -225,6 +226,37 @@ class InboxRemoteSyncTest < Minitest::Test
     assert_equal({ role: "proj.QA", subject: "s", body: "refs: #7\nb" }, @remote.posts.last)
   end
 
+  # The fake remote stamps each post from its own party, "alpha", exactly as
+  # the server would. Our own post is skipped; a post from another machine
+  # signing as the same party is imported.
+  def test_sync_skips_our_own_posts_but_not_the_same_partys_other_machines
+    roster("remote_project" => "proj")
+    b = box
+    b.send_message("QA", subject: "mine")
+    @remote.deliver("proj.QA", from: "alpha", subject: "from my other machine")
+    result = b.sync("QA")
+    assert_equal [ 1, 1 ], [ result["written"].size, result["skipped"] ]
+    assert_equal [ "from my other machine" ], InboxStore.pending("QA").map { |i| i["subject"] }
+  end
+
+  def test_announce_remote_posts_are_not_reimported
+    roster("remote_project" => "proj")
+    RemoteInbox::CLI.client_factory = -> { @remote }
+    InboxStore::CLI.run(%w[announce --from PLAN --subject news --remote], out: StringIO.new)
+    synced = cli(%w[remote sync])
+    assert(synced["roles"].all? { |r| r["written"].empty? })
+  end
+
+  def test_sent_cursors_older_than_retention_are_dropped
+    roster("remote_project" => "proj")
+    old = format("%020d#%08x", (Time.utc(2026, 10, 1).to_i * 1_000_000_000), 1)
+    FileUtils.mkdir_p(File.dirname(box.sent_path))
+    File.write(box.sent_path, "proj.QA\t#{old}\n")
+    box.send_message("QA", subject: "new")
+    assert_equal 1, box.sent.size
+    refute_equal old, box.sent.first.last
+  end
+
   def test_the_machine_id_is_stable
     a = RemoteInbox.machine_id(@home)
     assert_equal a, RemoteInbox.machine_id(@home)
@@ -235,9 +267,11 @@ class InboxRemoteSyncTest < Minitest::Test
     roster("remote_project" => "proj")
     sent = cli(%w[remote send QA --subject hello])
     assert_equal [ true, "proj.QA" ], sent.values_at("sent", "wire_role")
+    @remote.deliver("proj.QA", from: "beta", subject: "reply")
     synced = cli(%w[remote sync])
     assert_equal %w[PLAN QA], synced["roles"].map { |r| r["role"] }
-    assert_equal 1, synced["roles"].last["written"].size
+    qa = synced["roles"].last
+    assert_equal [ 1, 1 ], [ qa["written"].size, qa["skipped"] ], "the reply imports, our own post is skipped"
     assert_includes synced["note"], "none was picked"
     assert_equal 1, cli(%w[remote poll QA])["roles"].size
   end

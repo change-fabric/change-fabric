@@ -83,8 +83,39 @@ class RemoteInbox
   # because the wire has no refs field.
   def send_message(role, subject:, body: '', refs: nil)
     text = refs.to_s.strip.empty? ? body.to_s : "refs: #{refs.to_s.strip}\n#{body}"
-    @client.post_message(wire_role(role), subject: subject, body: text)
+    created = @client.post_message(wire_role(role), subject: subject, body: text)
+    record_sent(wire_role(role), created['cursor'])
+    created
   end
+
+  # Cursors of this machine's own posts, per project, beside the sync
+  # cursors, so sync never imports a message this machine sent. Filtering by
+  # party would be wrong: another machine of the same party is a real sender.
+  def sent_path = File.join(@home, '.claude', 'cf', 'state', 'inbox-remote', "#{project}.sent")
+
+  # Pairs of [wire role, cursor]. Messages expire after 30 days, so entries
+  # whose cursor time is older than SENT_KEEP are dropped on the next write.
+  SENT_KEEP = 31 * 86_400
+
+  def sent
+    return [] unless File.file?(sent_path)
+
+    File.readlines(sent_path, chomp: true).filter_map { |line| line.split("\t", 2) if line.include?("\t") }
+  end
+
+  private
+
+  def record_sent(wire, cursor)
+    value = InboxRemote::Envelope.attr(cursor)
+    return if value.empty?
+
+    cutoff = (@now.call.to_i - SENT_KEEP) * 1_000_000_000
+    kept = sent.select { |_w, c| c[/\A\d{20}/].to_i >= cutoff }
+    lines = (kept << [ wire, value ]).map { |w, c| "#{w}\t#{c}" }
+    InboxPaths.write_atomically(sent_path, "#{lines.join("\n")}\n")
+  end
+
+  public
 
   # Returns { bound: true/false, machine:, party: }; writes a binding when
   # there is none (auto-bind on first sync). A binding doc it cannot read is
@@ -111,7 +142,7 @@ class RemoteInbox
   # an item already written for a cursor is skipped, so a rerun is harmless.
   def sync(role)
     bind = binding(role)
-    seen = written_cursors(role)
+    seen = written_cursors(role) + sent.select { |w, _c| w == wire_role(role) }.map(&:last)
     written = []
     skipped = 0
     since = cursor(role)
