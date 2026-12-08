@@ -881,12 +881,18 @@ module Roast
     b >= a && c >= b
   end
 
-  # The pending follow-up entries for the round's open P1s.
+  # The follow-up entries for the round's open P1s, each carrying the state the
+  # local pass already stored in the round's response file (pending if none).
   def p1_followups(entry)
     raw = Array(entry[:critic]['issues'])
     open_ids = standing(entry, %w[P1]).map { |issue, _| issue['id'] }
+    stored = entry[:response].is_a?(Hash) ? Array(entry[:response]['followups']) : []
     normalize_issues(raw, entry[:round]).each_with_index.filter_map do |issue, i|
-      RoastFollowups.entry_for(entry[:round], i, raw[i]) if open_ids.include?(issue['id'])
+      next unless open_ids.include?(issue['id'])
+
+      followup = RoastFollowups.entry_for(entry[:round], i, raw[i])
+      state = stored.find { |s| s['id'] == followup['id'] }
+      state ? followup.merge(state.slice(*RoastFollowups::STATE_KEYS)) : followup
     end
   end
 
@@ -910,8 +916,13 @@ module Roast
     return base.merge(stop_verdict(false, "open P0 #{p0}, P1 #{p1}")) unless ending
     return base.merge(stop_verdict(true, "#{ending}; open P0 blocks", blocking: true)) if p0.positive?
 
-    base.merge(stop_verdict(true, "#{ending}; open P1 needs the local follow-up pass", blocking: true,
-                                                                                         followups: p1_followups(last)), pending_p1: true)
+    followups = p1_followups(last)
+    if followups.none? { |f| RoastFollowups::UNSETTLED.include?(f['outcome']) }
+      return base.merge(stop_verdict(true, "#{ending}; open P1 follow-ups settled", followups: followups))
+    end
+
+    base.merge(stop_verdict(true, "#{ending}; open P1 needs the local follow-up pass", blocking: true, followups: followups),
+               pending_p1: true)
   end
 
   # Why the loop must stop though findings are open, or nil to continue.

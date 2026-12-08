@@ -416,8 +416,8 @@ class RoastTest < Minitest::Test
     { round: round, critic: { "score" => score, "issues" => issues }, response: nil }
   end
 
-  def test_decide_defaults_cap_is_eight_and_no_target_constant
-    assert_equal 8, Roast::DEFAULT_CAP
+  def test_decide_defaults_cap_is_twelve_and_no_target_constant
+    assert_equal 12, Roast::DEFAULT_CAP
     refute Roast.const_defined?(:DEFAULT_TARGET)
     assert_equal Roast::DEFAULT_CAP, DesignConfig::DEFAULT_ROAST["rounds"]
   end
@@ -465,6 +465,23 @@ class RoastTest < Minitest::Test
     assert_equal 1, d[:followups].size
     assert_equal "P1", d[:followups].first["priority"]
     assert_equal "pending", d[:followups].first["outcome"]
+  end
+
+  def test_settled_followups_stop_without_blocking_and_an_unresolved_one_still_blocks
+    entry = hist(Roast::DEFAULT_CAP, 7, [ "P1", "P1" ])
+    ids = Roast.decide([ entry ])[:followups].map { |f| f["id"] }
+    entry[:response] = { "responses" => [], "followups" => [ { "id" => ids[0], "outcome" => "mitigated" },
+                                                             { "id" => ids[1], "outcome" => "escalated" } ] }
+    d = Roast.decide([ entry ])
+    assert d[:stop]
+    refute d[:blocking]
+    refute d[:pending_p1]
+    assert_equal %w[mitigated escalated], d[:followups].map { |f| f["outcome"] }
+
+    entry[:response]["followups"][1]["outcome"] = "unresolved"
+    d = Roast.decide([ entry ])
+    assert d[:blocking]
+    assert d[:pending_p1]
   end
 
   def test_decide_with_no_rounds_continues
