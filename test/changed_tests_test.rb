@@ -50,4 +50,17 @@ class ChangedTestsTest < Minitest::Test
     File.write(File.join(@dir, "test/git_fixture.rb"), "")
     assert_includes ChangedTests.command(@dir, %w[test/widget_test.rb]), " -rgit_fixture "
   end
+
+  # Rake's test task loads lib; a targeted run must too, or a test that
+  # requires a lib file passes under rake and fails in the gate.
+  def test_lib_stays_on_the_load_path_when_the_repo_has_one
+    refute_includes ChangedTests.command(@dir, %w[test/widget_test.rb]), "-Ilib"
+    FileUtils.mkdir_p(File.join(@dir, "lib"))
+    File.write(File.join(@dir, "lib/widget.rb"), "WIDGET = 'ok'\n")
+    File.write(File.join(@dir, "test/widget_test.rb"), "require 'widget'\nFile.write('ran', WIDGET)\n")
+    command = ChangedTests.command(@dir, %w[test/widget_test.rb]).delete_prefix("bundle exec ")
+    assert_includes command, " -Ilib "
+    assert system(command, chdir: @dir, out: File::NULL, err: File::NULL)
+    assert_equal "ok", File.read(File.join(@dir, "ran"))
+  end
 end
