@@ -1125,8 +1125,10 @@ module PrototypeCapture
   BATCH_RETRIES = 2
   # ECONNREFUSED is a dropped response too: the container died mid-request.
   # TimedOut is browserless's 408, raised before any result (so any frame)
-  # comes back.
-  DROPPED = [ EOFError, Errno::ECONNRESET, Errno::EPIPE, Errno::ECONNREFUSED, ChangeDocker::Browserless::TimedOut ].freeze
+  # comes back. PageEvent is a 400 carrying only a bare DOM event: the page
+  # failed under the batch, not the batch's own script.
+  DROPPED = [ EOFError, Errno::ECONNRESET, Errno::EPIPE, Errno::ECONNREFUSED, ChangeDocker::Browserless::TimedOut,
+              ChangeDocker::Browserless::PageEvent ].freeze
 
   class BrowserlessGoneError < StandardError; end
 
