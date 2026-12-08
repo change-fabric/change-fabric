@@ -1299,4 +1299,16 @@ class ChangeMergeGuardShapeTest < Minitest::Test
     FileUtils.mkdir_p(path)
     assert_match(/admin-bypass merge into 'main' is not permitted/, verdict(%(cd "#{path}" && gh pr merge 714 --admin --match-head-commit #{SHA}), root: @governed, pr: pr))
   end
+
+  # A merge written into a file or named in a pattern is not run, so a governed
+  # checkout lets it through; the same text handed to a shell is refused.
+  def test_a_mentioned_merge_is_allowed_and_one_fed_to_a_shell_is_refused
+    body = "gh pr merge 714 --admin --match-head-commit #{SHA}"
+    [ "cat > workflow.js <<'EOF'\nrun('#{body}')\nEOF", "grep -rn 'gh pr merge' scripts 2>/dev/null" ].each do |command|
+      assert_nil verdict(command, root: @governed, pr: pr), command
+    end
+    [ "cat <<'EOF' | bash\n#{body}\nEOF", "echo '#{body}' | bash" ].each do |command|
+      assert_match(/a form the guard cannot read/, verdict(command, root: @governed, pr: pr), command)
+    end
+  end
 end

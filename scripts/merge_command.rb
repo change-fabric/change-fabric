@@ -2,6 +2,7 @@
 # frozen_string_literal: true
 
 require_relative 'guarded_command'
+require_relative 'shell_heredoc'
 
 # Reads a Bash command for the one thing the merge guard must know: is this a
 # `gh pr merge`, which repository and PR does it target, and what is its own
@@ -35,8 +36,26 @@ module MergeCommand
 
   module_function
 
+  # An opener line whose heredoc body may run: a shell, an interpreter, or a
+  # wrapper that runs one, any pipe, or a process substitution. Wider than the
+  # prod guard's list on purpose; a body on any other line is data unless it is
+  # unquoted and holds `$(` or a backtick.
+  HEREDOC_RUNNER = %r{(?:\A|[\s/;&|(`"'])(?:bash|sh|zsh|dash|ksh|fish|ruby|python[23]?|node|deno|bun|perl|php|pwsh|lua|tclsh|expect|
+                      osascript|g?awk|xargs|env|exec|sudo|source|eval)\b|(?:\A|[\s;&|(])\.\s|\||[<>]\(}x
+
+  # The first word of a segment that runs text it is fed as commands: a merge
+  # piped into one (`echo ... | bash`) cannot be read as a plain merge.
+  INTERPRETERS = %w[sh bash zsh dash ksh fish eval exec source . ruby python python2 python3 node deno bun perl php pwsh
+                    lua tclsh expect osascript awk gawk xargs env sudo].freeze
+
+  # A heredoc body is dropped when it is data (written to a file, printed,
+  # passed as a message), so a merge it only mentions is not a merge. A body a
+  # shell or interpreter would run is judged on its own: any merge words in it
+  # make the whole command unreadable, never a plain merge.
   def parse(command)
-    text = command.to_s
+    text, executed = ShellHeredoc.split(command.to_s, runner: HEREDOC_RUNNER, substitutions_only: true)
+    return Result.new(kind: :unparseable) if executed.any? { |body| merge_words?(body) || parse(body).kind != :none }
+
     toks = GuardedCommand.raw_tokens(text)
     return Result.new(kind: :none) unless toks.any? { |token| token.match?(/\bgh\b/) } || dynamic_command?(text, toks)
 
@@ -68,11 +87,35 @@ module MergeCommand
   # or an argv this reader cannot follow is :unparseable, anything else is not
   # a merge.
   def hidden_merge(text, toks, segments)
-    return :unparseable if wrapped_merge?(toks) || chaining_syntax?(text) && text.match?(/\bmerge\b/)
+    return :unparseable if wrapped_merge?(toks) || chaining_syntax?(text) && merge_segment?(segments)
     return :unparseable if segments.any? { |segment| gh_with_pr_and_merge?(segment) }
     return :unparseable if dynamic_command?(text, toks) || segments.any? { |segment| dynamic_gh_word?(segment) } && merge_words?(text)
+    return :unparseable if merge_words?(text) && segments.any? { |segment| interpreter?(segment) }
 
     :none
+  end
+
+  # Behind a subshell, substitution or redirection, a segment whose own words
+  # include `pr` and `merge`. A substitution's text is split into words, since
+  # the shell runs it; a plain argument stays whole, so a quoted mention (a grep
+  # pattern, a message) or a word inside a name (a branch like fix/merge-x) is
+  # not a merge.
+  def merge_segment?(segments)
+    segments.any? do |segment|
+      words = segment.flat_map do |token|
+        token.match?(/\$\(|`/) ? token.split(/[^\w.-]+/) : [ token.gsub(/\A[$(<>{]+|[)}]+\z/, '') ]
+      end
+      words.include?('pr') && words.include?('merge')
+    end
+  end
+
+  # The segment's command word (past VAR=value assignments), or the first word
+  # of a subshell, substitution or process substitution in it (`tee >(bash)`),
+  # runs what it is fed.
+  def interpreter?(segment)
+    word = segment.find { |token| !token.match?(/\A[A-Za-z_][A-Za-z0-9_]*=/) }
+    opened = segment.select { |token| token.match?(/\A(?:[<>$]?\(|`)/) }
+    [ word, *opened ].compact.any? { |token| INTERPRETERS.include?(File.basename(token.gsub(/[()<>$`]/, ''))) }
   end
 
   # The invocation of `gh [flags] pr [flags] merge [args]` in one shell segment,

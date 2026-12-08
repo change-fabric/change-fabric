@@ -126,4 +126,64 @@ class MergeCommandTest < Minitest::Test
     end
     assert_equal :merge, parse("gh pr merge 5 --body 'a > b'").kind, "inside quotes it is text"
   end
+
+  # A merge that would run is refused or read as one plain merge; a merge that
+  # is only mentioned (data in a heredoc, a pattern, a message, a name) is not a
+  # merge at all. Each row is [command, expected kind].
+  MERGE = "gh pr merge"
+  EXECUTES = {
+    "#{MERGE} 1 --squash" => :merge,
+    "cd /x && #{MERGE} 1" => :merge,
+    "echo x; #{MERGE} 1" => :compound,
+    "grep foo f && #{MERGE} 1" => :compound,
+    "cat > f <<'EOF'\nnotes\nEOF\n#{MERGE} 1" => :compound,
+    "cat > f <<'EOF'\n#{MERGE} 9\nEOF\n#{MERGE} 1" => :compound,
+    "echo 1 | xargs #{MERGE}" => :compound,
+    "cat <<'EOF' | bash\n#{MERGE} 1\nEOF" => :unparseable,
+    "cat <<'EOF' | xargs sh -c\n#{MERGE} 1\nEOF" => :unparseable,
+    "bash <<'EOF'\n#{MERGE} 1\nEOF" => :unparseable,
+    "sh <<EOF\n#{MERGE} 1\nEOF" => :unparseable,
+    "ruby <<'EOF'\nsystem('#{MERGE} 1')\nEOF" => :unparseable,
+    "python3 - <<'EOF'\nimport os; os.system('#{MERGE} 1')\nEOF" => :unparseable,
+    "node <<'EOF'\nrequire('child_process').execSync('#{MERGE} 1')\nEOF" => :unparseable,
+    "cat > f <<EOF\n$(#{MERGE} 1)\nEOF" => :unparseable,
+    "cat > f <<EOF\n`#{MERGE} 1`\nEOF" => :unparseable,
+    "bash -c '#{MERGE} 1'" => :unparseable,
+    "eval '#{MERGE} 1'" => :unparseable,
+    "$(echo gh) pr merge 1" => :unparseable,
+    "`echo gh` pr merge 1" => :unparseable,
+    "(#{MERGE} 1)" => :unparseable,
+    "(g''h pr merge 1)" => :unparseable,
+    "echo '#{MERGE} 1' | bash" => :unparseable,
+    "printf '#{MERGE} 1' | sh" => :unparseable,
+    "echo '#{MERGE} 1' | tee >(bash)" => :unparseable,
+    "echo '#{MERGE} 1' | xargs -I{} sh -c {}" => :unparseable,
+    "gh pr \"$(echo merge)\" 1" => :unparseable
+  }.freeze
+
+  MENTIONS = [
+    "cat > workflow.js <<'EOF'\nawait run('#{MERGE} 1 --squash')\nEOF",
+    "cat > notes.md <<EOF\nnever #{MERGE} by hand\nEOF",
+    "cat > notes.md <<'EOF'\ndon't #{MERGE} yet\nEOF",
+    "tee plan.md <<'EOF'\n#{MERGE} 1\nEOF",
+    "git commit -m \"$(cat <<'EOF'\nRun #{MERGE} only after review\nEOF\n)\"",
+    "grep -rn '#{MERGE}' scripts",
+    "grep -n 'pr merge' scripts/a.rb 2>/dev/null",
+    "rg \"#{MERGE}\" .",
+    "echo '#{MERGE} 1'",
+    "printf '%s\\n' '#{MERGE} 1' > notes.txt",
+    "git merge-base HEAD origin/main",
+    "git merge-base a b > out",
+    "git log --merges --oneline | head",
+    "git branch --merged",
+    "git worktree add ../x -b pr7 origin/fix/merge-x 2>/dev/null && gh pr view 7"
+  ].freeze
+
+  def test_a_merge_that_would_execute_is_refused_or_read_as_one_plain_merge
+    EXECUTES.each { |command, kind| assert_equal kind, parse(command).kind, command }
+  end
+
+  def test_a_merge_that_is_only_mentioned_is_not_a_merge
+    MENTIONS.each { |command| assert_equal :none, parse(command).kind, command }
+  end
 end
