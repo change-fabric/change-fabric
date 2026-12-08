@@ -211,11 +211,13 @@ class InboxRemoteLambdaTest < Minitest::Test
 
   def test_a_known_route_with_the_wrong_method_is_405
     code, body, headers = run_signed("DELETE", "/messages/QA", PATRICK)
-    assert_equal [ 405, "Method Not Allowed\n", "GET, HEAD, POST" ], [ code, body, headers["allow"] ]
-    assert_equal [ 405, "GET, HEAD" ], run_signed("POST", "/whoami", PATRICK, "{}").then { |c, _b, h| [ c, h["allow"] ] }
-    assert_equal "GET, HEAD, PUT", run_signed("POST", "/docs/x", PATRICK, "x")[2]["allow"]
+    assert_equal [ 405, "Method Not Allowed\n", "GET, POST" ], [ code, body, headers["allow"] ]
+    assert_equal [ 405, "GET" ], run_signed("POST", "/whoami", PATRICK, "{}").then { |c, _b, h| [ c, h["allow"] ] }
+    assert_equal "GET, PUT", run_signed("POST", "/docs/x", PATRICK, "x")[2]["allow"]
+    run_signed("PATCH", "/docs/x", PATRICK, "x")
+    line = JSON.parse(@logs.last)
+    assert_equal [ "PATCH", "unmatched", 405, "patrick" ], line.values_at("method", "route", "status", "party")
     assert_equal 401, call(event("DELETE", "/messages/QA")).first, "auth still comes first"
-    assert_equal "unmatched", JSON.parse(@logs.last)["route"]
   end
 
   def test_logs_carry_method_route_status_and_party_only

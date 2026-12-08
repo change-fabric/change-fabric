@@ -125,8 +125,9 @@ class InboxApp
     allowed = ROUTES.select { |_m, re, _l, _h| re.match?(request.path) }.map(&:first)
     return json(404, error: 'not_found') if allowed.empty?
 
-    # Like Go's ServeMux: a known path with the wrong method. GET implies HEAD.
-    allow = (allowed + (allowed.include?('GET') ? [ 'HEAD' ] : [])).uniq.sort.join(', ')
+    # Like Go's ServeMux: a known path with the wrong method. HEAD is not
+    # served, so it is not listed.
+    allow = allowed.uniq.sort.join(', ')
     respond(405, "Method Not Allowed\n", 'content-type' => 'text/plain; charset=utf-8',
                                          'x-content-type-options' => 'nosniff', 'allow' => allow)
   end
