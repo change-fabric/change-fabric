@@ -496,7 +496,7 @@ class WalkthroughFluidMotionTest < Minitest::Test
         assert_empty plan.flat_map(&:keys).uniq - LEGACY_PLAN_KEYS, "#{path} #{scene['id']}"
       end
     end
-    assert_equal 4, PrototypeCapture::CAPTURE_VERSION
-    assert_equal 4, WalkthroughLive::CAPTURE_VERSION
+    assert_equal 5, PrototypeCapture::CAPTURE_VERSION
+    assert_equal 5, WalkthroughLive::CAPTURE_VERSION
   end
 end

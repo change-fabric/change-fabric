@@ -739,7 +739,7 @@ class WalkthroughLiveTest < Minitest::Test
     scene = { "id" => "s", "screen" => { "url" => "http://app.example.test" }, "camera" => { "zoom" => 1.5 } }
     WalkthroughLive.capture(session: session, board: {}, scene: scene, out_dir: nil, secrets: WalkthroughLive::Secrets.new([]), shots: false)
     code, args = launches.first
-    assert_equal [ "--disable-lcd-text", "--force-device-scale-factor=2" ], args
+    assert_equal [ "--disable-lcd-text", *BrowserlessJs::DETERMINISTIC_RASTER, "--force-device-scale-factor=2" ], args
     assert_includes code, "maxWidth: Math.ceil(dev.w * dev.dpr)"
     assert_includes code, '"dpr":2'
     assert_includes code, "await page.evaluateOnNewDocument(hideCursor);"
@@ -747,7 +747,7 @@ class WalkthroughLiveTest < Minitest::Test
     assert_includes code, JSON.generate(BrowserlessJs::HIDE_CURSOR_SCRIPT)
     WalkthroughLive.capture(session: session, board: {}, scene: scene.except("camera"), out_dir: nil,
                             secrets: WalkthroughLive::Secrets.new([]), shots: false)
-    assert_equal [ "--disable-lcd-text" ], launches.last.last, "an unzoomed full-bleed scene stays at dpr 1"
+    assert_equal [ "--disable-lcd-text", *BrowserlessJs::DETERMINISTIC_RASTER ], launches.last.last, "an unzoomed full-bleed scene stays at dpr 1"
   end
 end
 

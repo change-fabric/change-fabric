@@ -60,7 +60,9 @@ module PrototypeCapture
   # 4: same-frame input runs in WalkthroughTimeline::SEQ order through one
   # dispatcher (a scroll now lands before a move on its frame, in both the
   # prototype and the live loop), so a version 3 frame may differ.
-  CAPTURE_VERSION = 4
+  # 5: full-raster launch flags (BrowserlessJs::DETERMINISTIC_RASTER), so a
+  # version 4 frame may differ in anti-aliasing.
+  CAPTURE_VERSION = 5
   START_MS = 1_767_225_600_000 # 2026-01-01T00:00:00Z
   LOCALE = 'en-US'
   DEFAULT_VIEWPORT = { 'w' => 1920, 'h' => 1080, 'dpr' => 1 }.freeze

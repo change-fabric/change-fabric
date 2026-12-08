@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "minitest/autorun"
+require_relative "support/capture_evidence"
 require "digest"
 require "fileutils"
 require "json"
@@ -15,6 +16,8 @@ require_relative "../scripts/walkthrough_storyboard"
 # frames, the page throws nothing, nothing leaves the page, the UX lint is
 # clean, and the scripted steps actually change the picture.
 class WalkthroughDiagramCaptureTest < Minitest::Test
+  include CaptureEvidence
+
   FIXTURE = File.expand_path("fixtures/walkthrough/diagram", __dir__)
   RUNTIME = File.expand_path("../scripts/vendor/xyflow/cf_diagram_runtime.js", __dir__)
   DURATION_MS = 2000
@@ -46,7 +49,7 @@ class WalkthroughDiagramCaptureTest < Minitest::Test
         runs = 2.times.map { |n| capture(Recorder.new(session), html, File.join(root, "run-#{n}")) }
         a, b = runs.map { |r| r[:hashes] }
         assert_equal PrototypeCapture.frame_count(DURATION_MS), a.size
-        assert_equal a, b, "diagram frames differ between captures"
+        assert_equal a, b, frames_evidence(root, "diagram frames differ between captures")
         refute_equal a.first, a.last, "the scripted steps change the picture"
         runs.each do |run|
           assert_empty run[:errors], "page errors: #{run[:errors].inspect}"
@@ -263,7 +266,7 @@ class WalkthroughDiagramCaptureTest < Minitest::Test
             paint: paint_probe(session, html, board["viewport"], [ 1000, 3000 ]) }
         end
       end
-      assert_equal runs[0][:frames], runs[1][:frames], "coloured frames differ between captures"
+      assert_equal runs[0][:frames], runs[1][:frames], frames_evidence(root, "coloured frames differ between captures")
       assert_equal runs[0][:paint], runs[1][:paint], "coloured paint differs between runs"
       rgb = ->(hex) { "rgb(#{hex.delete('#').scan(/../).map { |c| c.to_i(16) }.join(', ')})" }
       early, late = runs[0][:paint]
@@ -315,7 +318,7 @@ class WalkthroughDiagramCaptureTest < Minitest::Test
             icons: icon_probe(session, html, board["viewport"]) }
         end
       end
-      assert_equal runs[0][:frames], runs[1][:frames], "icon frames differ between captures"
+      assert_equal runs[0][:frames], runs[1][:frames], frames_evidence(root, "icon frames differ between captures")
       assert_equal runs[0][:icons], runs[1][:icons], "icon paint differs between runs"
       rgb = ->(hex) { "rgb(#{hex.delete('#').scan(/../).map { |c| c.to_i(16) }.join(', ')})" }
       icons = runs[0][:icons]

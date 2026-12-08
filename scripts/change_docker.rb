@@ -303,8 +303,9 @@ module ChangeDocker
 
     token = SecureRandom.hex(8)
     name = browser_name(run_id)
-    port = free_port
-    start_browserless(name, network, port, token, add_hosts, mounts, allow_file_protocol)
+    port = on_free_port(name) do |candidate|
+      start_browserless(name, network, candidate, token, add_hosts, mounts, allow_file_protocol)
+    end
     begin
       session = Browserless.new(port: port, token: token, local_tls_hosts: local_tls_hosts)
       session.wait_ready or raise 'browserless did not become ready'
@@ -344,11 +345,11 @@ module ChangeDocker
   # Returns the Browserless handle once the container answers.
   def start_persistent_browserless(name:, labels:)
     token = SecureRandom.hex(8)
-    port = free_port
-    argv = browserless_command(name, nil, port, token, [], {}, labels: labels, owner_pid: nil,
-                                                               limits: browserless_limits.merge('TIMEOUT' => EXPLORE_TIMEOUT_MS))
-    out, status = Open3.capture2e({ 'TOKEN' => token }, *argv)
-    raise "failed to start browserless container: #{out.strip}" unless status.success?
+    limits = browserless_limits.merge('TIMEOUT' => EXPLORE_TIMEOUT_MS)
+    port = on_free_port(name) do |candidate|
+      argv = browserless_command(name, nil, candidate, token, [], {}, labels: labels, owner_pid: nil, limits: limits)
+      run_browserless_start(argv, token)
+    end
 
     handle = Browserless.new(port: port, token: token)
     return handle if handle.wait_ready
@@ -359,8 +360,41 @@ module ChangeDocker
 
   def start_browserless(name, network, port, token, add_hosts = [], mounts = {}, allow_file_protocol = false)
     argv = browserless_command(name, network, port, token, add_hosts, mounts, allow_file_protocol: allow_file_protocol)
+    run_browserless_start(argv, token)
+  end
+
+  # docker's wording when the published host port was taken between free_port
+  # closing it and the daemon binding it.
+  PORT_BIND_FAILURE = /failed to bind host port|port is already allocated|address already in use/i
+  PORT_START_ATTEMPTS = 3
+
+  # Raised when `docker run` lost the host-port race; on_free_port retries it.
+  class PortBindFailed < RuntimeError; end
+
+  def run_browserless_start(argv, token)
     out, status = Open3.capture2e({ 'TOKEN' => token.to_s }, *argv)
-    raise "failed to start browserless container: #{out.strip}" unless status.success?
+    return if status.success?
+
+    message = "failed to start browserless container: #{out.strip}"
+    raise(out.match?(PORT_BIND_FAILURE) ? PortBindFailed : RuntimeError, message)
+  end
+
+  # Yields a fresh free port to the container start and returns the port it
+  # started on. A lost port race (PortBindFailed) removes any half-created
+  # container of that name and tries again with a new port, at most
+  # PORT_START_ATTEMPTS times; any other failure raises at once.
+  def on_free_port(name)
+    attempt = 0
+    begin
+      attempt += 1
+      port = free_port
+      yield port
+      port
+    rescue PortBindFailed
+      Open3.capture2e('docker', 'rm', '-f', name)
+      retry if attempt < PORT_START_ATTEMPTS
+      raise
+    end
   end
 
   # The browser container's argv, split out for the same reason as
@@ -557,8 +591,9 @@ module ChangeDocker
   end
 
   # An OS-assigned free loopback port. Bind to 0 to let the kernel pick, read it
-  # back, and close before docker publishes it. A benign race, acceptable for a
-  # local audit tool.
+  # back, and close before docker publishes it. Another process can take the
+  # port in that gap (seen under load in the full suite), so callers start the
+  # container through on_free_port, which retries a lost bind on a new port.
   def free_port
     server = TCPServer.new('127.0.0.1', 0)
     port = server.addr[1]

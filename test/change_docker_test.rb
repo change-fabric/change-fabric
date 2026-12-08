@@ -364,7 +364,75 @@ class ChangeDockerTest < Minitest::Test
     assert swept.all? { |cmd| cmd.include?("name=#{ChangeDocker::RESOURCE_PREFIX}") }
   end
 
+  BIND_FAILURE = "docker: Error response from daemon: failed to set up container networking: " \
+                 "driver failed programming external connectivity: failed to bind host port 127.0.0.1:53111/tcp"
+
+  # free_port closes its socket before docker publishes the port, so another
+  # process can take it in between. That lost race is retried on a new port;
+  # every docker call here is scripted, so no Docker is needed.
+  def scripted_start(*outputs)
+    runs = []
+    removed = []
+    ports = (50_001..50_010).to_a
+    ok = success
+    failed = failure
+    docker = lambda do |*argv|
+      next (removed << argv.last; [ "", ok ]) if argv[0..2] == %w[docker rm -f]
+
+      runs << argv.find { |a| a.to_s.start_with?("127.0.0.1:") }
+      out = outputs.shift
+      [ out.to_s, out ? failed : ok ]
+    end
+    result = with_singleton(ChangeDocker, :free_port, -> { ports.shift }) do
+      with_singleton(Open3, :capture2e, docker) do
+        ChangeDocker.on_free_port("cf-qa-t") { |port| ChangeDocker.start_browserless("cf-qa-t", nil, port, "tok") }
+      rescue RuntimeError => e
+        e
+      end
+    end
+    [ result, runs, removed ]
+  end
+
+  def test_a_lost_port_race_is_retried_on_a_fresh_port
+    port, runs, removed = scripted_start(BIND_FAILURE, nil)
+
+    assert_equal 50_002, port
+    assert_equal [ "127.0.0.1:50001:3000", "127.0.0.1:50002:3000" ], runs
+    assert_equal [ "cf-qa-t" ], removed
+  end
+
+  def test_a_start_failure_that_is_not_a_port_race_raises_at_once
+    error, runs, removed = scripted_start("docker: Error response from daemon: network cf-x not found", nil)
+
+    assert_instance_of RuntimeError, error
+    assert_match(/network cf-x not found/, error.message)
+    assert_equal 1, runs.size
+    assert_empty removed
+  end
+
+  def test_three_lost_port_races_raise
+    error, runs, removed = scripted_start(BIND_FAILURE, "Bind for 127.0.0.1:50002 failed: port is already allocated",
+                                          "listen tcp: address already in use", nil)
+
+    assert_kind_of ChangeDocker::PortBindFailed, error
+    assert_match(/address already in use/, error.message)
+    assert_equal 3, runs.size
+    assert_equal 3, removed.size
+  end
+
   private
+
+  def success = Struct.new(:success?).new(true)
+  def failure = Struct.new(:success?).new(false)
+
+  # minitest/mock is not bundled; swap a singleton method for one block.
+  def with_singleton(target, name, impl)
+    original = target.method(name)
+    target.define_singleton_method(name, &impl)
+    yield
+  ensure
+    target.define_singleton_method(name, original)
+  end
 
   def test_prefix = "cf-change-test-#{SecureRandom.hex(4)}-"
 
