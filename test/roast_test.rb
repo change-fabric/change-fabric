@@ -416,78 +416,194 @@ class RoastTest < Minitest::Test
     { round: round, critic: { "score" => score, "issues" => issues }, response: nil }
   end
 
-  def test_decide_defaults_are_eight_and_five
-    assert_equal 8, Roast::DEFAULT_TARGET
-    assert_equal 5, Roast::DEFAULT_CAP
+  def test_decide_defaults_cap_is_twelve_and_no_target_constant
+    assert_equal 12, Roast::DEFAULT_CAP
+    refute Roast.const_defined?(:DEFAULT_TARGET)
+    assert_equal Roast::DEFAULT_CAP, DesignConfig::DEFAULT_ROAST["rounds"]
   end
 
-  # One case per row of the stop-rule table in PRINCIPLES.md.
-  def test_decide_row1_p0_below_cap_continues_even_above_target
-    d = Roast.decide([ hist(1, 9, [ "P0" ]) ])
+  # The stop rule reads findings only; the score never enters a condition.
+  def test_p0_below_cap_continues_even_with_a_score_of_ten
+    d = Roast.decide([ hist(1, 10, [ "P0" ]) ])
     refute d[:stop]
     refute d[:blocking]
-    assert_equal "1 P0 issue(s) open, score 9", d[:reason]
+    assert_equal "open P0 1, P1 0", d[:reason]
+    assert_equal 10, d[:score_advisory]
   end
 
-  def test_decide_row2_p0_at_cap_stops_blocking
-    d = Roast.decide([ hist(Roast::DEFAULT_CAP, 9, [ "P0" ]) ])
+  def test_a_p1_alone_below_the_cap_continues
+    d = Roast.decide([ hist(1, 9, [ "P1", "P2" ]) ])
+    refute d[:stop]
+    assert_equal 1, d[:p1_open]
+    assert_equal 1, d[:p2_count]
+  end
+
+  def test_no_open_p0_or_p1_stops_and_passes_with_a_score_of_three
+    d = Roast.decide([ hist(1, 3, [ "P2", "P2" ]) ])
     assert d[:stop]
-    assert d[:blocking]
-    assert_equal "round cap #{Roast::DEFAULT_CAP} reached with 1 P0 open (blocking)", d[:reason]
+    refute d[:blocking]
+    assert_equal "no open P0/P1", d[:reason]
+    assert_equal 2, d[:p2_count]
     assert_empty d[:followups]
   end
 
-  def test_decide_row3_score_eight_with_a_p1_stops_with_a_followup
-    d = Roast.decide([ hist(1, 8, [ "P1", "P2" ]) ])
+  def test_p0_at_the_cap_stops_blocking_without_pending_p1
+    d = Roast.decide([ hist(Roast::DEFAULT_CAP, 9, [ "P0", "P1" ]) ])
     assert d[:stop]
-    refute d[:blocking]
-    assert_equal "score 8 at or above target 8", d[:reason]
+    assert d[:blocking]
+    refute d[:pending_p1]
+    assert_equal "round cap #{Roast::DEFAULT_CAP} reached; open P0 blocks", d[:reason]
+    assert_empty d[:followups]
+  end
+
+  def test_p1_only_at_the_cap_stops_pending_with_followups
+    d = Roast.decide([ hist(Roast::DEFAULT_CAP, 7, [ "P1", "P2" ]) ])
+    assert d[:stop]
+    assert d[:blocking]
+    assert d[:pending_p1]
+    assert_equal "round cap #{Roast::DEFAULT_CAP} reached; open P1 needs the local follow-up pass", d[:reason]
     assert_equal 1, d[:followups].size
     assert_equal "P1", d[:followups].first["priority"]
     assert_equal "pending", d[:followups].first["outcome"]
   end
 
-  def test_decide_row4_score_seven_without_p0_below_cap_continues
-    d = Roast.decide([ hist(2, 7, [ "P2" ]) ])
-    refute d[:stop]
-    assert_equal "score 7 below target 8", d[:reason]
-  end
-
-  def test_decide_row5_score_seven_at_cap_stops_with_followups
-    d = Roast.decide([ hist(Roast::DEFAULT_CAP, 7, [ "P1" ]) ])
+  def test_settled_followups_stop_without_blocking_and_an_unresolved_one_still_blocks
+    entry = hist(Roast::DEFAULT_CAP, 7, [ "P1", "P1" ])
+    ids = Roast.decide([ entry ])[:followups].map { |f| f["id"] }
+    entry[:response] = { "responses" => [], "followups" => [ { "id" => ids[0], "outcome" => "mitigated" },
+                                                             { "id" => ids[1], "outcome" => "escalated" } ] }
+    d = Roast.decide([ entry ])
     assert d[:stop]
     refute d[:blocking]
-    assert_equal "round cap #{Roast::DEFAULT_CAP} reached, score 7", d[:reason]
-    assert_equal 1, d[:followups].size
+    refute d[:pending_p1]
+    assert_equal %w[mitigated escalated], d[:followups].map { |f| f["outcome"] }
+
+    entry[:response]["followups"][1]["outcome"] = "unresolved"
+    d = Roast.decide([ entry ])
+    assert d[:blocking]
+    assert d[:pending_p1]
   end
 
-  def test_a_p1_alone_at_target_never_continues
-    (8..10).each { |score| assert Roast.decide([ hist(1, score, [ "P1", "P1" ]) ])[:stop] }
+  def test_decide_with_no_rounds_continues
     refute Roast.decide([])[:stop]
+  end
+
+  def test_rebutted_p0_and_p1_do_not_count_as_open
+    entry = hist(1, 4, [ "P0", "P1", "P1" ])
+    entry[:response] = { "responses" => [ { "id" => "R1-P0-1", "verdict" => "rebut" }, { "id" => "R1-P1-2", "verdict" => "rebut" } ] }
+    d = Roast.decide([ entry ])
+    assert_equal 0, d[:p0_open]
+    assert_equal 1, d[:p1_open]
+    assert_equal [ "R1-P1-1" ], Roast.open_blockers(entry).map { |i| i["id"] }
+  end
+
+  def test_a_missing_response_file_rebuts_nothing
+    assert_equal 2, Roast.open_blockers(hist(1, 9, [ "P0", "P1", "P2" ])).size
+  end
+
+  def test_issue_severity_falls_back_from_priority_to_severity
+    entry = { round: 1, critic: { "score" => 5, "issues" => [ { "severity" => "P1", "where" => "s", "problem" => "p", "fix" => "f" } ] }, response: nil }
+    assert_equal 1, Roast.open_blockers(entry).size
+  end
+
+  def test_an_issue_with_neither_field_is_a_p2_with_a_warning_and_never_a_blocker
+    entry = { round: 1, critic: { "score" => 5, "issues" => [ { "where" => "s", "problem" => "p", "fix" => "f" } ] }, response: nil }
+    _, err = capture_io { assert_empty Roast.open_blockers(entry) }
+    assert_empty err
+    _, err = capture_io { assert_equal 1, Roast.standing_p2s(entry).size }
+    assert_includes err, "has no priority or severity"
+  end
+
+  def test_no_progress_fires_at_round_three_on_a_flat_count
+    flat = [ hist(1, 5, %w[P1 P1]), hist(2, 5, %w[P1 P1]), hist(3, 5, %w[P1 P1]) ]
+    d = Roast.decide(flat)
+    assert d[:stop]
+    assert d[:pending_p1]
+    assert_equal "no progress: open P0/P1 2, 2, 2 over rounds 1-3; open P1 needs the local follow-up pass", d[:reason]
+  end
+
+  def test_a_dropping_count_is_progress
+    refute Roast.decide([ hist(1, 5, %w[P1 P1 P1]), hist(2, 5, %w[P1 P1]), hist(3, 5, %w[P1 P1]) ])[:stop]
+    refute Roast.no_progress?([ hist(1, 5, %w[P1 P1]), hist(2, 5, %w[P1 P1]) ])
+  end
+
+  def test_no_progress_with_an_open_p0_blocks
+    d = Roast.decide([ hist(1, 5, %w[P0]), hist(2, 5, %w[P0]), hist(3, 5, %w[P0]) ])
+    assert d[:stop]
+    assert d[:blocking]
+    refute d[:pending_p1]
   end
 
   def test_decide_cli_prints_and_upserts_followups_and_a_rerun_keeps_outcomes
     FileUtils.mkdir_p(@roast)
-    critic = CRITIC.merge("score" => 8)
-    Roast.write_round(@roast, 1, critic)
+    Roast.write_round(@roast, 1, CRITIC.merge("score" => 8))
     out = StringIO.new
-    assert_equal 0, Roast::Cli.run([ "decide", "--out-dir", @roast ], out: out)
-    assert_includes out.string, "roast decision: stop: score 8 at or above target 8"
-    assert_includes out.string, "followups:\n- r1-i0-"
+    cap_one = [ "decide", "--out-dir", @roast, "--cap", "1" ]
+    assert_equal 0, Roast::Cli.run(cap_one, out: out)
+    assert_includes out.string, "roast decision: stop: round cap 1 reached; open P1 needs the local follow-up pass"
+    assert_match(/^followups: r1-i0-/, out.string)
+    assert_includes out.string, "p2: 1 logged to #{File.join(@roast, "p2-ledger.jsonl")}"
     path = File.join(@roast, "round-1.response.json")
     entry = RoastFollowups.followups(path).first
     assert_equal "pending", entry["outcome"]
     RoastFollowups.upsert(path, [ entry.merge("outcome" => "mitigated", "judge_verdict" => "resolved", "attempts" => 1) ])
-    assert_equal 0, Roast::Cli.run([ "decide", "--out-dir", @roast ], out: StringIO.new)
-    stored = RoastFollowups.followups(path)
-    assert_equal [ "mitigated" ], stored.map { |f| f["outcome"] }
+    assert_equal 0, Roast::Cli.run(cap_one, out: StringIO.new)
+    assert_equal [ "mitigated" ], RoastFollowups.followups(path).map { |f| f["outcome"] }
+  end
+
+  def test_decide_continue_prints_none_and_writes_no_ledger
+    FileUtils.mkdir_p(@roast)
+    Roast.write_round(@roast, 1, CRITIC)
+    out = StringIO.new
+    assert_equal 0, Roast::Cli.run([ "decide", "--out-dir", @roast ], out: out)
+    assert_includes out.string, "roast decision: continue: open P0 0, P1 1"
+    assert_includes out.string, "followups: none"
+    refute File.exist?(File.join(@roast, "p2-ledger.jsonl"))
+  end
+
+  def test_decide_target_flag_warns_and_changes_nothing
+    FileUtils.mkdir_p(@roast)
+    Roast.write_round(@roast, 1, CRITIC)
+    plain = StringIO.new
+    Roast::Cli.run([ "decide", "--out-dir", @roast ], out: plain)
+    out = StringIO.new
+    _, err = capture_io { Roast::Cli.run([ "decide", "--out-dir", @roast, "--target", "1" ], out: out) }
+    assert_includes err, "warning: --target is ignored; roast gates on open P0/P1 findings, the score is advisory"
+    assert_equal plain.string, out.string
+  end
+
+  def test_the_p2_ledger_is_written_at_the_stop_upserted_by_id_and_skips_rebutted
+    FileUtils.mkdir_p(@roast)
+    critic = CRITIC.merge("issues" => [
+      { "priority" => "P2", "screen" => "home", "problem" => "Tight leading", "fix" => "Raise line height" },
+      { "priority" => "P2", "screen" => "home", "problem" => "Pale footer", "fix" => "Darken" }
+    ])
+    Roast.write_round(@roast, 1, critic)
+    File.write(File.join(@roast, "round-1.response.json"), JSON.generate("responses" => [ { "id" => "R1-P2-2", "verdict" => "rebut" } ]))
+    2.times { assert_equal 0, Roast::Cli.run([ "decide", "--out-dir", @roast ], out: StringIO.new) }
+    lines = File.readlines(File.join(@roast, "p2-ledger.jsonl")).map { |l| JSON.parse(l) }
+    assert_equal 1, lines.size
+    line = lines.first
+    assert_match(/\Ar1-i0-\h{8}\z/, line["id"])
+    %w[schema id round severity kind where problem fix verdict source out_dir score_advisory recorded_at].each { |k| assert line.key?(k), k }
+    assert_equal [ 1, "P2", "roast", 6 ], line.values_at("round", "severity", "source", "score_advisory")
+    assert_equal "Tight leading", line["problem"]
+    assert_equal @roast, line["out_dir"]
   end
 
   def test_decide_subcommand_reads_the_log
     run_cli
     out = StringIO.new
-    assert_equal 0, Roast::Cli.run([ "decide", "--out-dir", @roast, "--target", "5" ], out: out)
-    assert_includes out.string, "roast decision: stop: score 6 at or above target 5"
+    assert_equal 0, Roast::Cli.run([ "decide", "--out-dir", @roast ], out: out)
+    assert_includes out.string, "roast decision: continue: open P0 0, P1 1"
+  end
+
+  def test_round_markdown_labels_the_score_advisory_and_counts_p2s
+    run_cli
+    md = File.read(File.join(@roast, "round-1.md"))
+    assert_includes md, "Score (advisory): 6/10"
+    assert_includes md, "P2s: 1 (ledger)"
+    refute_match(/^Score: /, md)
   end
 
   def write_change(roast)
@@ -515,7 +631,7 @@ class RoastTest < Minitest::Test
     write_change({ "model" => "m-cfg" })
     out = StringIO.new
     assert_equal 0, Roast::Cli.run([ "settings", "--repo", @dir ], out: out)
-    assert_includes out.string, "auto true, target #{Roast::DEFAULT_TARGET}, rounds #{Roast::DEFAULT_CAP}, max_usd 0.50, model m-cfg"
+    assert_includes out.string, "auto true, rounds #{Roast::DEFAULT_CAP}, max_usd 0.50, model m-cfg"
   end
 
   def test_config_alias_resolves_in_settings_and_request
@@ -528,19 +644,18 @@ class RoastTest < Minitest::Test
     assert_includes text, "to gpt-6.1-terra at medium effort"
   end
 
-  def test_decide_reads_target_and_rounds_from_change_md
+  def test_decide_reads_rounds_from_change_md_and_ignores_a_configured_target
     run_cli
-    write_change({ "target" => 5, "auto" => false })
+    write_change({ "target" => 1, "rounds" => 1, "auto" => false })
     out = StringIO.new
     assert_equal 0, Roast::Cli.run([ "decide", "--repo", @dir, "--out-dir", @roast ], out: out)
-    assert_includes out.string, "at or above target 5"
-    out = StringIO.new
-    Roast::Cli.run([ "decide", "--repo", @dir, "--out-dir", @roast, "--target", "9.5" ], out: out)
-    assert_includes out.string, "continue"
+    assert_includes out.string, "roast decision: stop: round cap 1 reached"
     out = StringIO.new
     Roast::Cli.run([ "settings", "--repo", @dir ], out: out)
-    assert_includes out.string, "auto false"
+    assert_includes out.string, "auto false, rounds 1"
+    refute_includes out.string, "target"
   end
+
   # -- provider failures ------------------------------------------------------
 
   HeadResp = Struct.new(:code, :body, :headers) do

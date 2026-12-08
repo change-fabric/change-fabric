@@ -4,6 +4,7 @@
 require_relative 'change_frontmatter'
 require_relative 'change_schema'
 require_relative 'figma_url'
+require_relative 'roast_cap'
 
 # Reads change_config.design from a repo's root CHANGE.md and returns it with
 # every default filled. Precedence everywhere is CLI flag over this block over
@@ -57,7 +58,7 @@ module DesignConfig
 
   DEFAULT_TOKENS = 'design/tokens.css'
   DEFAULT_SNAPSHOT = 'design/figma-variables.json'
-  DEFAULT_ROAST = { 'auto' => true, 'target' => 8.5, 'rounds' => 4, 'max_usd' => 2.00, 'model' => nil,
+  DEFAULT_ROAST = { 'auto' => true, 'target' => 8.5, 'rounds' => ::Roast::DEFAULT_CAP, 'max_usd' => 2.00, 'model' => nil,
                      'kind' => nil, 'audience' => nil }.freeze
   DEFAULT_CRITIC_ROUNDS = 3
 

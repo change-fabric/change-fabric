@@ -186,7 +186,7 @@ module RoastAudio
   end
 
   def render_markdown(critic, round)
-    lines = [ "# Audio roast round #{round}", '', "Score: #{critic['score']}/10", '', critic['summary'].to_s, '' ]
+    lines = [ "# Audio roast round #{round}", '', "Score (advisory): #{critic['score']}/10", '', critic['summary'].to_s, '' ]
     Roast::PRIORITIES.each do |p|
       critic['issues'].select { |i| i['priority'] == p }.each do |i|
         lines << "- #{p} [#{i['where']}] #{i['area']}#{i['revoice'] ? ' (re-voice)' : ''}: #{i['problem']}" << "  Fix: #{i['fix']}"
@@ -196,7 +196,7 @@ module RoastAudio
   end
 
   private_class_method :first_object, :issue_problem
-  USAGE = 'usage: [--project DIR] on any audio form; roast.rb decide --audio-batch DIR [--target N] [--max-attempts N] | roast.rb --audio-regen DIR --approve CLIP_ID... [--allow-sensitive] | ' \
+  USAGE = 'usage: [--project DIR] on any audio form; roast.rb decide --audio-batch DIR [--max-attempts N] | roast.rb --audio-regen DIR --approve CLIP_ID... [--allow-sensitive] | ' \
           'roast.rb --audio CLIP.mp3 [--audio CLIP2.mp3]... --brief FILE [--vtt FILE]... [--alignment FILE]... ' \
           '[--manifest FILE|DIR [--text-path PATH] [--order-key KEY] [--pause-key KEY] [--voice-path PATH] [--model-path PATH] [--settings-path PATH]] [--word-response FILE] [--out-dir DIR] [--stop-after gate|words|judge] [--model NAME] [--max-usd N] ' \
           '[--run-max-usd N] [--max-attempts N] [--cache DIR] [--estimate-only] [--no-fix] [--allow-sensitive] [--new-batch] ' \
@@ -299,10 +299,10 @@ module RoastAudio
     end
 
     def parse_decide(args)
-      opts = { target: Roast::DEFAULT_TARGET }
+      opts = {}
       OptionParser.new do |o|
         o.on('--audio-batch DIR') { |v| opts[:dir] = v }
-        o.on('--target N', Float) { |v| opts[:target] = v }
+        o.on('--target N', Float) { warn Roast::Cli::TARGET_WARNING }
         o.on('--max-attempts N', Integer) { |v| opts[:max_attempts] = v }
       end.parse!(args)
       raise RoastAudioBatch::UsageError, 'decide needs --audio-batch DIR' unless opts[:dir]
@@ -311,7 +311,7 @@ module RoastAudio
     end
 
     def decide(opts, out)
-      lines, (stop, reason) = RoastAudioBatch.decide(opts[:dir], target: opts[:target], max_attempts: opts[:max_attempts],
+      lines, (stop, reason) = RoastAudioBatch.decide(opts[:dir], max_attempts: opts[:max_attempts],
                                                                  pending_bound: ->(batch, c) { pending_bound(opts[:dir], batch, c) })
       lines.each { |l| out.puts(l) }
       out.puts("roast decision: #{stop ? 'stop' : 'continue'}: #{reason}")
@@ -362,13 +362,13 @@ module RoastAudio
     # Everything a stage's freshness hangs off, plus what the run itself is held to.
     def settings(opts)
       { 'gate_config_hash' => RoastAudioGate.config_hash(opts[:gate]), 'fix' => !opts[:no_fix], 'model' => opts[:model], 'rubric_version' => RUBRIC_VERSION,
-        'target' => Roast::DEFAULT_TARGET, 'run_max_usd' => opts[:run_max_usd], 'max_usd' => opts[:max_usd], 'word_response' => opts[:word_response],
+        'run_max_usd' => opts[:run_max_usd], 'max_usd' => opts[:max_usd], 'word_response' => opts[:word_response],
         'manifest' => opts[:manifest], 'manifest_map' => opts[:map].transform_keys(&:to_s), 'manifest_sha256' => RoastAudioBatch.manifest_sha(opts[:entries]) }
     end
 
     def batch_config_hash(opts)
       Digest::SHA256.hexdigest(JSON.generate({ gate: RoastAudioGate.config_hash(opts[:gate]), model: opts[:model], stop_after: opts[:stop_after],
-                                               target: Roast::DEFAULT_TARGET, max_usd: opts[:max_usd], run_max_usd: opts[:run_max_usd] }))
+                                               max_usd: opts[:max_usd], run_max_usd: opts[:run_max_usd] }))
     end
 
     def process(opts, out, docker, http)
@@ -393,7 +393,7 @@ module RoastAudio
       RoastAudioBatch.open(dir, pairs, config_hash: batch_config_hash(opts), brief: opts[:brief], manifest: opts[:manifest],
                                        max_attempts: opts[:max_attempts], new_batch: opts[:new_batch], settings: settings(opts))
       ledger = RoastAudioLedger.new(dir, cap_usd: opts[:run_max_usd], max_usd: opts[:max_usd])
-      snap = RoastAudioBatch.snapshot(dir, target: Roast::DEFAULT_TARGET, stop_at: opts[:stop_after])
+      snap = RoastAudioBatch.snapshot(dir, stop_at: opts[:stop_after])
       guard = false
       snap[:clips].each do |c|
         if c[:state] != 'retryable'
@@ -403,7 +403,7 @@ module RoastAudio
         end
         guard |= process_clip(opts, snap[:batch], c, ledger, out, docker, http) == 'guard'
       end
-      rows = RoastAudioBatch.summary!(dir, RoastAudioBatch.snapshot(dir, target: Roast::DEFAULT_TARGET, stop_at: opts[:stop_after]))
+      rows = RoastAudioBatch.summary!(dir, RoastAudioBatch.snapshot(dir, stop_at: opts[:stop_after]))
       counts = rows.group_by { |r| r['state'] }.transform_values(&:size)
       out.puts("roast audio: #{RoastAudioBatch::STATES.map { |st| "#{counts.fetch(st, 0)} #{st}" }.join(', ')}; summary #{File.join(dir, 'summary.md')}")
       guard ? 1 : 0

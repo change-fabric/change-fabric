@@ -25,7 +25,7 @@ class DesignConfigTest < Minitest::Test
       assert_empty config.parity_areas
       assert_equal 2.00, config.roast.max_usd
       assert_equal 8.5, config.roast.target
-      assert_equal 4, config.roast.rounds
+      assert_equal Roast::DEFAULT_CAP, config.roast.rounds
       assert_equal true, config.roast.auto
       assert_nil config.roast.model
       assert_equal 3, config.critic_rounds
@@ -54,7 +54,7 @@ class DesignConfigTest < Minitest::Test
       assert_equal "1:2", config.figma.node_id
       assert_equal "intentional", config.parity_areas.first.status
       assert_equal 0.5, config.roast.max_usd
-      assert_equal 4, config.roast.rounds
+      assert_equal Roast::DEFAULT_CAP, config.roast.rounds
       assert_equal 5, config.critic_rounds
     end
   end

@@ -9,11 +9,13 @@ require 'openssl'
 require 'optparse'
 require 'tmpdir'
 require 'uri'
+require_relative 'roast_cap'
 require_relative 'design_config'
 require_relative 'roast_kind'
 require_relative 'roast_image_fit'
 require_relative 'roast_codex'
 require_relative 'roast_followups'
+require_relative 'roast_ledger'
 require_relative 'roast_lens'
 require_relative 'key_project'
 require_relative 'roast_response'
@@ -43,10 +45,11 @@ module Roast
   DEFAULT_EFFORT = 'medium'
   RESPONSES_URL = 'https://api.openai.com/v1/responses'
   DEFAULT_CEILING_USD = 0.5
-  DEFAULT_TARGET = 8
-  DEFAULT_CAP = 5
+  # DEFAULT_CAP, the one round cap, lives in roast_cap.rb (no requires, so
+  # design_config.rb can read it without a load cycle).
   PRIORITIES = %w[P0 P1 P2].freeze
   BLOCKING = %w[P0 P1].freeze
+  NO_PROGRESS_WINDOW = 2 # consecutive rounds without a drop in open P0+P1
   # Review scopes, by accepted name. film (alias as_shipped) grades the camera
   # work on an app as shipped, not the app's own product design; product (the
   # default when unset) grades everything.
@@ -76,7 +79,7 @@ module Roast
   MIME = { '.png' => 'image/png', '.jpg' => 'image/jpeg', '.jpeg' => 'image/jpeg', '.webp' => 'image/webp' }.freeze
   USAGE = 'usage: roast.rb --brief FILE (--shot IMG... | --text FILE...) [--allow-sensitive] [--history DIR] [--out-dir DIR] [--round N] ' \
           '[--max-usd N] [--backend auto|codex|api] [--model NAME|terra|sol] [--effort none|low|medium|high|xhigh|max] [--cache DIR] [--transcript FILE] [--estimate-only] ' \
-          '[--storyboard FILE] [--kind explainer|promo|demo|email|doc|pr|post|arch|code|infra|fidelity] [--pair PROTO.png=REF.png]... [--audience TEXT] [--purpose OUTCOME]... [--scope product|film|as_shipped] [--lens NAME]... [--project DIR] | roast.rb --video MP4 --brief FILE [...] | roast.rb --audio CLIP.mp3 [--audio CLIP2.mp3]... --brief FILE [...] | roast.rb infer [--storyboard FILE] [--text FILE]... | roast.rb decide --out-dir DIR [--target N] [--cap N] | roast.rb decide --audio-batch DIR [--target N] [--max-attempts N] | roast.rb --audio-regen DIR --approve CLIP_ID... | roast.rb respond --out-dir DIR [--round N] [--video] [--force] [--accept-all | --verdicts FILE] | roast.rb settings [--repo DIR]; ' \
+          '[--storyboard FILE] [--kind explainer|promo|demo|email|doc|pr|post|arch|code|infra|fidelity] [--pair PROTO.png=REF.png]... [--audience TEXT] [--purpose OUTCOME]... [--scope product|film|as_shipped] [--lens NAME]... [--project DIR] | roast.rb --video MP4 --brief FILE [...] | roast.rb --audio CLIP.mp3 [--audio CLIP2.mp3]... --brief FILE [...] | roast.rb infer [--storyboard FILE] [--text FILE]... | roast.rb decide --out-dir DIR [--cap N] | roast.rb decide --audio-batch DIR [--max-attempts N] | roast.rb --audio-regen DIR --approve CLIP_ID... | roast.rb respond --out-dir DIR [--round N] [--video] [--force] [--accept-all | --verdicts FILE] | roast.rb settings [--repo DIR]; ' \
           'flags win over the storyboard review object, which wins over change_config.design.roast in CHANGE.md (--repo DIR, default the working directory)'
 
   # arch, code and infra are CLI-only: CHANGE.md still validates against
@@ -782,7 +785,8 @@ module Roast
   private_class_method :cache_args
 
   def render_markdown(critic, round)
-    lines = [ "# Roast round #{round}", '', "Score: #{critic['score']}/10", '', critic['summary'], '' ]
+    lines = [ "# Roast round #{round}", '', "Score (advisory): #{critic['score']}/10",
+              "P2s: #{critic['issues'].count { |i| i['priority'] == 'P2' }} (ledger)", '', critic['summary'], '' ]
     PRIORITIES.each do |p|
       critic['issues'].select { |i| i['priority'] == p }.each do |i|
         lines << "- #{id_label(i)}#{p} (#{location(i)}): #{i['problem']}" << "  Fix: #{i['fix']}"
@@ -810,34 +814,152 @@ module Roast
     File.write(File.join(dir, "round-#{round}.md"), render_markdown(critic, round))
   end
 
-  # The single stop rule over the latest logged round; first matching row wins.
-  # A P0 continues until the cap, and a capped P0 stops as blocking. With no P0,
-  # a score at or above target stops; otherwise continue until the cap. A P1
-  # alone never continues: rows 3 and 5 hand the open P1s back as `followups`.
-  def decide(history, target: DEFAULT_TARGET, cap: DEFAULT_CAP)
+  # The issue's severity: `priority` first, then `severity`, so a round file
+  # that lacks one of the two still classifies. nil when both are missing.
+  def severity_of(issue) = issue['priority'] || issue['severity']
+
+  REBUT_VERDICTS = %w[rebut rebutted].freeze
+
+  # The response entries, from { "responses": [...] } or a bare list.
+  def response_entries(response)
+    list = response.is_a?(Hash) ? response['responses'] : response
+    Array(list).select { |r| r.is_a?(Hash) }
+  end
+
+  def verdict_of(response) = (response['verdict'] || response['decision']).to_s.strip.downcase
+
+  def rebut?(response) = REBUT_VERDICTS.include?(verdict_of(response))
+
+  # A response carrying an id answers only the issue with that id. One without
+  # (older files) names the issue by location plus its problem or summary text,
+  # or, with neither, the issue at its own position.
+  def rebutted?(issue, responses, index)
+    responses.each_with_index.any? do |r, i|
+      next r['id'] == issue['id'] && rebut?(r) if r['id']
+      next false unless rebut?(r) && location(r) == location(issue)
+
+      named = (r['problem'] || r['summary']).to_s.strip
+      problem = issue['problem'].to_s
+      named.empty? ? i == index : (problem.include?(named) || named.include?(problem.strip))
+    end
+  end
+
+  # [issue, index] pairs of one history entry ({ round:, critic:, response: })
+  # whose severity is in `priorities` and that its response file did not rebut.
+  # A missing response file rebuts nothing.
+  def standing(entry, priorities)
+    responses = response_entries(entry[:response])
+    normalize_issues(entry[:critic]['issues'], entry[:round]).each_with_index.select do |issue, i|
+      priorities.include?(severity_of(issue)) && !rebutted?(issue, responses, i)
+    end
+  end
+  private_class_method :standing
+
+  # The round's open (not rebutted) P0 and P1 issues.
+  def open_blockers(entry, priorities: BLOCKING) = standing(entry, priorities).map(&:first)
+
+  # The round's standing (not rebutted) P2s, each with its `index` in the round.
+  # An issue with neither priority nor severity counts as a P2, with a warning.
+  def standing_p2s(entry)
+    responses = response_entries(entry[:response])
+    normalize_issues(entry[:critic]['issues'], entry[:round]).each_with_index.filter_map do |issue, i|
+      sev = severity_of(issue)
+      warn "warning: round #{entry[:round]} issue #{issue['id']} has no priority or severity; treated as P2" if sev.nil?
+      next unless (sev.nil? || sev == 'P2') && !rebutted?(issue, responses, i)
+
+      issue.merge('index' => i)
+    end
+  end
+
+  # chronological history entries: true once the open P0+P1 count has not
+  # dropped across NO_PROGRESS_WINDOW consecutive rounds. Earliest: round 3.
+  def no_progress?(history)
+    counts = history.map { |h| open_blockers(h).size }
+    return false if counts.size < NO_PROGRESS_WINDOW + 1
+
+    a, b, c = counts.last(3)
+    b >= a && c >= b
+  end
+
+  # The follow-up entries for the round's open P1s, each carrying the state the
+  # local pass already stored in the round's response file (pending if none).
+  def p1_followups(entry)
+    raw = Array(entry[:critic]['issues'])
+    open_ids = standing(entry, %w[P1]).map { |issue, _| issue['id'] }
+    stored = entry[:response].is_a?(Hash) ? Array(entry[:response]['followups']) : []
+    normalize_issues(raw, entry[:round]).each_with_index.filter_map do |issue, i|
+      next unless open_ids.include?(issue['id'])
+
+      followup = RoastFollowups.entry_for(entry[:round], i, raw[i])
+      state = stored.find { |s| s['id'] == followup['id'] }
+      state ? followup.merge(state.slice(*RoastFollowups::STATE_KEYS)) : followup
+    end
+  end
+
+  # The single stop rule over the latest logged round, findings only; the score
+  # never enters a condition. No open P0/P1 stops and passes. Otherwise it
+  # continues until the cap or the no-progress stop. At that stop an open P0
+  # blocks; open P1s alone set pending_p1 (blocking until the local follow-up
+  # pass in skills/roast/SKILL.md resolves or escalates each), with `followups`.
+  def decide(history, cap: DEFAULT_CAP)
     return stop_verdict(false, 'no rounds yet') if history.empty?
 
     last = history.last
-    critic = last[:critic]
-    score = critic['score']
-    p0s = critic['issues'].count { |i| i['priority'] == 'P0' }
-    followups = RoastFollowups.from_critic(last[:round], critic)
-    at_cap = last[:round] >= cap
-    if p0s.positive? && !at_cap then stop_verdict(false, "#{p0s} P0 issue(s) open, score #{score}")
-    elsif p0s.positive? then stop_verdict(true, "round cap #{cap} reached with #{p0s} P0 open (blocking)", blocking: true)
-    elsif score >= target then stop_verdict(true, "score #{score} at or above target #{target}", followups: followups)
-    elsif !at_cap then stop_verdict(false, "score #{score} below target #{target}")
-    else stop_verdict(true, "round cap #{cap} reached, score #{score}", followups: followups)
+    blockers = open_blockers(last)
+    p0 = blockers.count { |i| severity_of(i) == 'P0' }
+    p1 = blockers.size - p0
+    base = { p0_open: p0, p1_open: p1, p2_count: standing_p2s(last).size, score_advisory: last[:critic]['score'],
+             round: last[:round], cap: cap }
+    return base.merge(stop_verdict(true, 'no open P0/P1')) if blockers.empty?
+
+    ending = stop_reason(history, cap)
+    return base.merge(stop_verdict(false, "open P0 #{p0}, P1 #{p1}")) unless ending
+    return base.merge(stop_verdict(true, "#{ending}; open P0 blocks", blocking: true)) if p0.positive?
+
+    followups = p1_followups(last)
+    if followups.none? { |f| RoastFollowups::UNSETTLED.include?(f['outcome']) }
+      return base.merge(stop_verdict(true, "#{ending}; open P1 follow-ups settled", followups: followups))
     end
+
+    base.merge(stop_verdict(true, "#{ending}; open P1 needs the local follow-up pass", blocking: true, followups: followups),
+               pending_p1: true)
+  end
+
+  # Why the loop must stop though findings are open, or nil to continue.
+  def stop_reason(history, cap)
+    return "round cap #{cap} reached" if history.last[:round] >= cap
+    return unless no_progress?(history)
+
+    counts = history.last(3).map { |h| open_blockers(h).size }
+    "no progress: open P0/P1 #{counts.join(', ')} over rounds #{history.last[:round] - 2}-#{history.last[:round]}"
   end
 
   def stop_verdict(stop, reason, blocking: false, followups: [])
     { stop: stop, reason: reason, blocking: blocking, followups: followups }
   end
 
+  # The last round's standing P2s as ledger lines (see RoastLedger).
+  def p2_ledger_entries(entry, dir:, source: 'roast')
+    responses = response_entries(entry[:response])
+    standing_p2s(entry).map do |issue|
+      verdict = responses.find { |r| r['id'] == issue['id'] }
+      RoastLedger.line(entry[:round], issue, dir: dir, source: source, score: entry[:critic]['score'],
+                                             verdict: verdict && verdict_of(verdict).then { |v| v.empty? ? nil : v })
+    end
+  end
+
+  # Writes the P2 ledger beside the rounds in `dir`, upserted by id. Returns its path.
+  def write_p2_ledger(history, dir:, source: 'roast')
+    return if history.empty?
+
+    RoastLedger.upsert(RoastLedger.path(dir), p2_ledger_entries(history.last, dir: dir, source: source))
+  end
+
   # Run returns the exit code: 0 ok, 1 a named failure, 2 usage (as image.rb), 3 kind ambiguous.
   module Cli
     module_function
+
+    TARGET_WARNING = 'warning: --target is ignored; roast gates on open P0/P1 findings, the score is advisory'
 
     def run(argv, out: $stdout, http: nil, docker: RoastImageFit::DEFAULT_DOCKER, codex_runner: nil)
       args = argv.dup
@@ -923,12 +1045,12 @@ module Roast
       block = front.is_a?(Hash) ? front.dig('change_config', 'design') : nil
       roast = DesignConfig.from_hash(block).roast
       set = (block.is_a?(Hash) && block['roast'].is_a?(Hash) ? block['roast'] : {}).keys
-      { auto: roast.auto, target: roast.target, cap: roast.rounds, max_usd: roast.max_usd, model: roast.model,
+      { auto: roast.auto, cap: roast.rounds, max_usd: roast.max_usd, model: roast.model,
         kind: roast.kind, audience: roast.audience }
         .select { |k, _| set.include?(CONFIG_KEYS.fetch(k)) }.compact
     end
 
-    CONFIG_KEYS = { auto: 'auto', target: 'target', cap: 'rounds', max_usd: 'max_usd', model: 'model', kind: 'kind', audience: 'audience' }.freeze
+    CONFIG_KEYS = { auto: 'auto', cap: 'rounds', max_usd: 'max_usd', model: 'model', kind: 'kind', audience: 'audience' }.freeze
 
     def repo_arg(args)
       i = args.index('--repo')
@@ -1030,10 +1152,10 @@ module Roast
 
     def parse_decide(args)
       repo = repo_arg(args)
-      opts = { out_dir: DEFAULT_OUT_DIR, target: DEFAULT_TARGET, cap: DEFAULT_CAP }.merge(configured(repo).slice(:target, :cap))
+      opts = { out_dir: DEFAULT_OUT_DIR, cap: DEFAULT_CAP }.merge(configured(repo).slice(:cap))
       OptionParser.new do |o|
         o.on('--out-dir DIR') { |v| opts[:out_dir] = v }
-        o.on('--target N', Float) { |v| opts[:target] = v }
+        o.on('--target N', Float) { warn TARGET_WARNING }
         o.on('--cap N', Integer) { |v| opts[:cap] = v }
       end.parse!(args)
       opts
@@ -1106,20 +1228,24 @@ module Roast
 
       cfg = configured(repo)
       model = Roast.model_for(kind: cfg[:kind], config: cfg[:model])
-      { auto: true, target: DEFAULT_TARGET, cap: DEFAULT_CAP, max_usd: DEFAULT_CEILING_USD }.merge(cfg).merge(model: model)
+      { auto: true, cap: DEFAULT_CAP, max_usd: DEFAULT_CEILING_USD }.merge(cfg).merge(model: model)
     end
 
     # Prints the resolved settings; auto: false tells a loading skill (cf:design,
     # cf:prototype, cf:walkthrough) to skip the roast, as --no-roast does.
     def settings(opts, out)
-      out.puts("roast settings: auto #{opts[:auto]}, target #{opts[:target]}, rounds #{opts[:cap]}, " \
+      out.puts("roast settings: auto #{opts[:auto]}, rounds #{opts[:cap]}, " \
                "max_usd #{format('%.2f', opts[:max_usd])}, model #{opts[:model]}")
       0
     end
 
     def decide(opts, out)
-      d = Roast.decide(Roast.load_history(opts[:out_dir]), target: opts[:target], cap: opts[:cap])
+      history = Roast.load_history(opts[:out_dir])
+      d = Roast.decide(history, cap: opts[:cap])
       out.puts("roast decision: #{d[:stop] ? 'stop' : 'continue'}: #{d[:reason]}")
+      out.puts("p2: #{d[:p2_count] || 0} logged to #{RoastLedger.path(opts[:out_dir])}")
+      Roast.write_p2_ledger(history, dir: opts[:out_dir]) if d[:stop]
+      out.puts("followups: #{d[:followups].empty? ? 'none' : d[:followups].map { |e| e['id'] }.join(', ')}")
       record_followups(opts[:out_dir], d, out)
       0
     end
@@ -1131,7 +1257,7 @@ module Roast
 
       round = decision[:followups].first['id'][/\Ar(\d+)-/, 1]
       RoastFollowups.upsert(File.join(dir, "round-#{round}.response.json"), decision[:followups])
-      out.puts('followups:', *decision[:followups].map { |e| RoastFollowups.line(e) })
+      out.puts(*decision[:followups].map { |e| RoastFollowups.line(e) })
     end
 
     def critique(opts, out, http, docker, codex_runner = nil)

@@ -31,7 +31,7 @@ Also considered: <short list of options that did not become concepts>
 
 ## Roast verdict
 
-<score, the leading concept, and the P0/P1 issues in one line each; or "Roast did not run: <reason>">
+<advisory score, the leading concept, and the P0/P1 issues in one line each; or "Roast did not run: <reason>">
 
 ## Chosen concept
 

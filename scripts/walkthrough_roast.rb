@@ -20,10 +20,8 @@ module WalkthroughRoast
   # reference): roast/fidelity/ beside the draft roast, with its own rounds,
   # open blockers, and stop verdict.
   FIDELITY_DIR = File.join(DIR, 'fidelity')
-  FIDELITY_TARGET = 8.0
   SIGNOFF = 'signoff.json'
   LEDGER = 'spend.json'
-  TARGET = 8.5
   ROUND_CAP = Roast::DEFAULT_CAP
 
   class OpenFindingsError < StandardError; end
@@ -74,7 +72,7 @@ module WalkthroughRoast
 
   # The loop's settings for one run: each flag given wins, else
   # change_config.design.roast in the repo's CHANGE.md, else the defaults above.
-  # `flags` keys: :roast (false is --no-roast), :max_usd, :target, :rounds,
+  # `flags` keys: :roast (false is --no-roast), :max_usd, :rounds,
   # :model. auto: false in the config reads as --no-roast. A malformed design
   # block raises DesignConfig::Error naming the field.
   def settings(repo_root, flags = {})
@@ -82,7 +80,6 @@ module WalkthroughRoast
     given = flags.compact
     { roast: given.fetch(:roast, cfg.auto != false),
       max_usd: given.fetch(:max_usd, cfg.max_usd || DEFAULT_CEILING_USD).to_f,
-      target: given.fetch(:target, cfg.target || TARGET).to_f,
       rounds: given.fetch(:rounds, cfg.rounds || ROUND_CAP).to_i,
       model: Roast.model_for(kind: cfg.kind, flag: given[:model], config: cfg.model),
       backend: Roast.backend_for(flag: given[:backend]),
@@ -166,40 +163,11 @@ module WalkthroughRoast
     "Walkthrough: #{goal}.\n\n#{RUBRIC}"
   end
 
-  # The latest round's P0 and P1 issues not rebutted in its response file.
+  # The latest round's P0 and P1 issues not rebutted in its response file
+  # (the one rule, Roast.open_blockers).
   def open_blockers(history, priorities: Roast::BLOCKING)
-    return [] unless (last = history.last)
-
-    responses = response_entries(last[:response])
-    Roast.normalize_issues(last[:critic]['issues'], last[:round]).reject.with_index do |issue, i|
-      !priorities.include?(issue['priority']) || rebutted?(issue, responses, i)
-    end
+    history.last ? Roast.open_blockers(history.last, priorities: priorities) : []
   end
-
-  REBUT_VERDICTS = %w[rebut rebutted].freeze
-
-  # The response entries, from { "responses": [...] } or a bare list.
-  def response_entries(response)
-    list = response.is_a?(Hash) ? response['responses'] : response
-    Array(list).select { |r| r.is_a?(Hash) }
-  end
-
-  def rebut?(response) = REBUT_VERDICTS.include?((response['verdict'] || response['decision']).to_s.strip.downcase)
-
-  # A response carrying an id answers only the issue with that id. One without
-  # (older files) names the issue by location plus its problem or summary text,
-  # or, with neither, the issue at its own position.
-  def rebutted?(issue, responses, index)
-    responses.each_with_index.any? do |r, i|
-      next r['id'] == issue['id'] && rebut?(r) if r['id']
-      next false unless rebut?(r) && Roast.location(r) == Roast.location(issue)
-
-      named = (r['problem'] || r['summary']).to_s.strip
-      problem = issue['problem'].to_s
-      named.empty? ? i == index : (problem.include?(named) || named.include?(problem.strip))
-    end
-  end
-  private_class_method :rebutted?, :rebut?, :response_entries
 
   # -- run spend ledger ---------------------------------------------------
 
@@ -387,29 +355,35 @@ module WalkthroughRoast
   # A round skipped because it would pass the run cap: the loop is over.
   def mark_capped(dir) = write_ledger(dir, ledger(dir).merge('capped' => true))
 
-  # The loop's stop rule over the latest round. Unlike Roast.decide (any one of
-  # target, no blockers, or cap stops), converging here needs the 8.5 target AND
-  # no open P0/P1, so the blocker check comes first and a cap stop is never a pass.
+  # The loop's stop rule over the latest round, findings only (the score is
+  # advisory): converging needs no open P0/P1, so a cap, no-progress or spend
+  # stop with findings open is never a pass.
   # With `content`, a pass counts only for the content the last round reviewed:
   # an edit or recapture since then reopens the loop; the caps still stop it.
-  def decide(dir, cap_usd: DEFAULT_CEILING_USD, target: TARGET, rounds: ROUND_CAP, content: nil)
-    last = Roast.load_history(dir).last
+  def decide(dir, cap_usd: DEFAULT_CEILING_USD, rounds: ROUND_CAP, content: nil)
+    history = Roast.load_history(dir)
+    last = history.last
     return { stop: false, converged: false, reason: 'no roast round yet' } unless last
 
     score = last[:critic]['score']
     blockers = open_blockers([ last ])
-    state = "score #{score}, #{blockers.size} open P0/P1"
+    state = "#{blockers.size} open P0/P1, score #{score} (advisory)"
     total = spent(dir)
     cost = format('$%.2f of $%.2f', total, cap_usd)
-    passed = score >= target && blockers.empty?
+    passed = blockers.empty?
     if passed && content && ledger(dir)['content'][last[:round].to_s] != content
       passed = false
       state = "#{state}, content changed since round #{last[:round]} was reviewed"
     end
     if passed
-      { stop: true, converged: true, reason: "#{state}, target #{target} reached" }
+      write_p2_ledger(history, dir)
+      { stop: true, converged: true, reason: "#{state}, no open P0/P1" }
     elsif last[:round] >= rounds
+      write_p2_ledger(history, dir)
       { stop: true, converged: false, reason: "round cap #{rounds} reached, #{state}" }
+    elsif Roast.no_progress?(history)
+      write_p2_ledger(history, dir)
+      { stop: true, converged: false, reason: "no progress: open P0/P1 not dropping over the last 3 rounds, #{state}" }
     elsif unreadable?(dir)
       { stop: true, converged: false, reason: "spend ledger unreadable, treated as cap reached, #{state}" }
     elsif capped?(dir) || total >= cap_usd - 1e-9
@@ -429,16 +403,17 @@ module WalkthroughRoast
   # -- fidelity loop ------------------------------------------------------
 
   # The fidelity loop's stop verdict over `dir` (roast/fidelity/): the same
-  # single stop rule as Roast.decide, with the 8.0 target and the round cap. A
-  # stop is the stills sign-off and is recorded in signoff.json. A stop with
-  # open P1s records them as follow-ups in the latest round's response file;
-  # they are mitigated locally, never by another paid round.
-  def fidelity_verdict(dir, target: FIDELITY_TARGET, rounds: ROUND_CAP)
+  # single stop rule as Roast.decide, with the round cap. A stop is the stills
+  # sign-off and is recorded in signoff.json. A stop with open P1s records them
+  # as follow-ups in the latest round's response file; they are mitigated
+  # locally, never by another paid round.
+  def fidelity_verdict(dir, rounds: ROUND_CAP)
     history = Roast.load_history(dir)
     return { stop: false, reason: 'no fidelity round yet', blocking: false, followups: [] } if history.empty?
 
-    verdict = Roast.decide(history, target: target, cap: rounds)
-    verdict[:followups] = record_fidelity_followups(dir, history) if verdict[:stop] && !verdict[:blocking]
+    verdict = Roast.decide(history, cap: rounds)
+    verdict[:followups] = record_fidelity_followups(dir, history) if verdict[:stop] && verdict[:pending_p1]
+    write_p2_ledger(history, dir, source: 'fidelity') if verdict[:stop]
     verdict
   end
 
@@ -456,6 +431,9 @@ module WalkthroughRoast
     entries
   end
 
+  # The latest round's standing P2s, to the ledger beside the rounds in `dir`.
+  def write_p2_ledger(history, dir, source: 'roast') = Roast.write_p2_ledger(history, dir: dir, source: source)
+
   def record_signoff(dir, verdict)
     return nil unless verdict[:stop]
 
@@ -470,8 +448,8 @@ module WalkthroughRoast
   # --final with a reference target refuses on an open fidelity P0, on no
   # fidelity round on record (an unrun comparison has no findings to clear),
   # or on a fidelity follow-up still `pending` or `unresolved`: the local P1
-  # pass must have run and its result must be surfaced. A P1 alone never
-  # blocks, and the score target is advisory.
+  # pass must have run and its result must be surfaced. A P1 alone does not
+  # refuse here, and the score is advisory.
   def fidelity_gate!(dir, allow: false)
     return if allow
 
@@ -504,7 +482,7 @@ module WalkthroughRoast
   # Raises when --final has no finished roast loop behind it: no roast on
   # record (when one is required), an open P0 or P1 (also at a cap, which
   # reports them), or a loop that has neither converged nor hit a cap.
-  def gate!(dir, allow: false, cap_usd: DEFAULT_CEILING_USD, require_roast: false, target: TARGET, rounds: ROUND_CAP, content: nil,
+  def gate!(dir, allow: false, cap_usd: DEFAULT_CEILING_USD, require_roast: false, rounds: ROUND_CAP, content: nil,
             draft_command: nil, scope: nil)
     return if allow
 
@@ -520,10 +498,10 @@ module WalkthroughRoast
     end
     blockers = open_blockers(history)
     raise_open_blockers(blockers) unless blockers.empty?
-    verdict = decide(dir, cap_usd: cap_usd, target: target, rounds: rounds, content: content)
+    verdict = decide(dir, cap_usd: cap_usd, rounds: rounds, content: content)
     return if verdict[:stop]
 
     raise OpenFindingsError, "the roast loop is unfinished (#{verdict[:reason]}): apply the accepted fixes, render the next draft, " \
-                             "and repeat until score >= #{target} with no P0/P1 or a cap (pass --allow-roast-findings to override)"
+                             "and repeat until no open P0/P1 or a cap (pass --allow-roast-findings to override)"
   end
 end

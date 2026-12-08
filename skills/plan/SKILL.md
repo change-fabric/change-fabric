@@ -321,7 +321,7 @@ tier 2 reclaim (worktrees, DB dumps) and resumes with `only`.
       paid round) and list each `unresolved` or `escalated` follow-up under
       `## Roast`.
    6. The writing agent appends `## Roast` to plan.md: rounds run, lenses
-      applied, score per round and spend (the debits), each finding with its verdict
+      applied, open P0/P1 per round (score advisory) and spend (the debits), each finding with its verdict
       (accepted, rebutted, or contested) and resolution, any open P0 or P1,
       and any skip reason.
    7. On a sensitive-term refusal (exit 1), scrub and retry once. Exit 4 (no
@@ -368,7 +368,7 @@ tier 2 reclaim (worktrees, DB dumps) and resumes with `only`.
 10. **Emit the handoff.** Fill `reference/handoff-prompt.md` and print it as
     one fenced block, ready to copy. Report how many interview rounds ran and
     which decisions the user's answers changed, how many visuals landed, and
-    the roast rounds, scores, and spend. The visuals line also says where
+    the roast rounds, open P0/P1 per round, and spend. The visuals line also says where
     they will post: on the single PR once it settles, or for a multi-PR
     plan on each phase's PR at cf:sweep stack step 4b (`all`,
     architecture, and timelines on the first PR).
