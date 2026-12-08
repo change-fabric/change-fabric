@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'json'
+require 'fileutils'
 require_relative 'pulse_watch'
 
 # `inbox_store.rb remote watch`: the pulse_watch contract for the remote
@@ -9,7 +10,9 @@ require_relative 'pulse_watch'
 # event, so the harness wakes the session (or, with --print, prints one line
 # per landing and keeps going, for a Monitor). It reuses PulseWatch's exit
 # codes and, with --pulse-session, pushes an inbox_items event into that pulse
-# session (coalesced by its watcher) and beats its heartbeat. Lines carry
+# session (coalesced by its watcher). Its heartbeat goes to its own health
+# file, never the Pulse watcher's watcher.json, so it cannot mask a dead
+# Pulse watcher. Lines carry
 # counts and role names only, never remote text: `inbox_store.rb list` shows
 # the items, enveloped.
 class InboxRemoteWatch
@@ -18,8 +21,8 @@ class InboxRemoteWatch
   MAX_FAILURES = 3
 
   def initialize(box:, roles:, reader: 'watch', interval: 60, ttl: 14_400, print: false, out: $stdout,
-                 pulse_session: nil, clock: -> { Time.now }, sleeper: method(:sleep))
-    @box, @roles, @reader, @print, @out = box, roles, reader, print, out
+                 pulse_session: nil, health_path: nil, clock: -> { Time.now }, sleeper: method(:sleep))
+    @box, @roles, @reader, @print, @out, @health_path = box, roles, reader, print, out, health_path
     @interval, @ttl, @pulse_session, @clock, @sleeper = interval.to_f, ttl.to_f, pulse_session, clock, sleeper
   end
 
@@ -28,7 +31,7 @@ class InboxRemoteWatch
     started = @clock.call
     failures = 0
     loop do
-      PulseWatch::Health.new(@pulse_session, clock: @clock).beat(@interval) if @pulse_session
+      beat
       landed, error = tick
       failures = error ? failures + 1 : 0
       if landed['items'].positive?
@@ -46,6 +49,16 @@ class InboxRemoteWatch
   end
 
   private
+
+  def beat
+    return unless @health_path
+
+    FileUtils.mkdir_p(File.dirname(@health_path))
+    tmp = "#{@health_path}.#{Process.pid}.tmp"
+    File.write(tmp, JSON.generate('pid' => Process.pid, 'heartbeat_at' => @clock.call.utc.iso8601,
+                                  'interval' => @interval, 'reader' => @reader))
+    File.rename(tmp, @health_path)
+  end
 
   # Each role syncs on its own: a role that fails does not discard what the
   # roles before it already wrote (and moved their cursors past). Returns

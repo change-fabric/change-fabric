@@ -686,4 +686,20 @@ class InboxRemoteSyncTest < Minitest::Test
     line = JSON.parse(out.string)
     assert_equal [ "inbox_items", 0, 1, [ "PLAN" ], "ServerError" ], line.values_at("event", "exit_code", "items", "roles", "failed_error")
   end
+
+  def test_watch_beats_its_own_health_file_and_leaves_pulse_watcher_json_alone
+    roster("remote_project" => "proj")
+    pulse_dir = File.join(@home, ".claude", "cf", "sessions", "sess-p")
+    FileUtils.mkdir_p(pulse_dir)
+    watcher = File.join(pulse_dir, "watcher.json")
+    File.write(watcher, JSON.generate("pid" => 999_999, "heartbeat_at" => "2026-12-01T00:00:00Z"))
+    before = File.read(watcher)
+    @remote.deliver("proj.QA", from: "beta", subject: "x")
+    result, = watch("--pulse-session", "sess-p")
+    assert_equal 0, result["exit_code"]
+    assert_equal before, File.read(watcher), "Pulse's watcher.json is untouched"
+    assert File.exist?(File.join(pulse_dir, "pulse_events.jsonl")), "the event is still pushed"
+    health = JSON.parse(File.read(File.join(@home, ".claude", "cf", "state", "inbox-remote", "proj.watch.watch.json")))
+    assert_equal [ Process.pid, "watch" ], health.values_at("pid", "reader")
+  end
 end

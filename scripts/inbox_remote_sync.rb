@@ -252,6 +252,9 @@ class RemoteInbox
     { 'doc' => name, 'missing' => true }
   end
 
+  # remote watch's own heartbeat; never the Pulse watcher's watcher.json.
+  def watch_health_path(reader) = File.join(@home, '.claude', 'cf', 'state', 'inbox-remote', "#{project}.#{reader}.watch.json")
+
   def pinned_path(name) = File.join(@home, '.claude', 'cf', 'state', 'inbox-remote', "#{project}.#{name}.pinned")
 
   def inbox_dir(role) = File.join(root, 'inbox', role)
@@ -461,7 +464,9 @@ class RemoteInbox
         return fail(out, "bad_#{bad[0]}", 'message' => bad[1], 'exit_code' => 2) if bad
 
         require_relative 'inbox_remote_watch'
-        code, payload = InboxRemoteWatch.new(box: inbox, roles: InboxStore.roles, reader: reader,
+        box = inbox
+        code, payload = InboxRemoteWatch.new(box: box, roles: InboxStore.roles, reader: reader,
+                                             health_path: box.watch_health_path(reader),
                                              interval: interval, ttl: ttl,
                                              print: opts['print'] == true, out: out, pulse_session: opts['pulse-session'],
                                              **watch_seams).run
