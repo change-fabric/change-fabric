@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 module InboxRemote
-  # An in-memory stand-in for the DynamoDB client DynamoStore uses, for tests
+  # An in-memory stand-in for the DynamoDB client InboxDynamoStore uses, for tests
   # and `remote selftest`. Keeps items per pk in insert order (sk order
   # here), enough for put_item (with attribute_not_exists), update_item SET
   # ttl, and query.

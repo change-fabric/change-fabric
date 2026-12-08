@@ -110,7 +110,7 @@ class InboxApp
       # which for a timestamp ahead of the clock is later than now + skew.
       expires_at = [ @now.call.to_i, request.header('x-inbox-timestamp').to_i ].max + MAX_SKEW
       @store.claim_nonce(OpenSSL::Digest::SHA256.hexdigest(request.header('x-inbox-signature')), expires_at)
-    rescue DynamoStore::Replay
+    rescue InboxDynamoStore::Replay
       return [ party, json(409, error: 'replay') ]
     end
     [ party, route(request, party, body) ]
@@ -189,7 +189,7 @@ class InboxApp
 
     doc = @store.put_doc(name: name, updated_by: party, body: body.dup.force_encoding('UTF-8'))
     json(200, name: doc[:name], version: doc[:version], updated_by: doc[:updated_by],
-              updated: DynamoStore.rfc3339_nano(doc[:updated]))
+              updated: InboxDynamoStore.rfc3339_nano(doc[:updated]))
   end
 
   def get_doc(name, _request, _party, _body)
@@ -202,7 +202,7 @@ class InboxApp
 
   def message_json(msg)
     { role: msg[:role], cursor: msg[:cursor], from: msg[:from], subject: msg[:subject], body: msg[:body],
-      created: DynamoStore.rfc3339_nano(msg[:created]) }
+      created: InboxDynamoStore.rfc3339_nano(msg[:created]) }
   end
 
   def too_large = json(413, error: 'too_large', max_bytes: MAX_BODY_BYTES)

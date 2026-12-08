@@ -7,7 +7,7 @@ require 'securerandom'
 # hex, so sk order is time order and a message's sk is its poll cursor. Doc
 # versions use `v#` + sk. Items are plain hashes (the SDK's simple
 # attributes), so a test can hand in an in-memory client.
-class DynamoStore
+class InboxDynamoStore
   MESSAGE_TTL = 30 * 86_400
   # How long a doc version lives once a newer one replaces it. The latest
   # version has no ttl, so it is always kept.

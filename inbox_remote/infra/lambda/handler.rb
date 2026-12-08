@@ -24,7 +24,7 @@ def handler(event:, context:)
 end
 
 def inbox_app
-  $inbox_app ||= InboxApp.new(store: DynamoStore.new(table: ENV.fetch('INBOX_TABLE')),
+  $inbox_app ||= InboxApp.new(store: InboxDynamoStore.new(table: ENV.fetch('INBOX_TABLE')),
                               secrets: load_party_secrets(ENV.fetch('INBOX_TOKEN_SECRETS', '')),
                               policy: InboxApp::Policy.new(ENV.fetch('INBOX_POLICY', '')))
 end

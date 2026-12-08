@@ -27,7 +27,7 @@ class InboxRemoteLambdaTest < Minitest::Test
     @logs = []
     @db = InboxRemote::MemoryDynamo.new
     clock = Time.utc(2026, 12, 8)
-    store = DynamoStore.new(table: "t", client: @db, now: -> { clock += 0.001 })
+    store = InboxDynamoStore.new(table: "t", client: @db, now: -> { clock += 0.001 })
     @app = InboxApp.new(store: store, secrets: { "patrick" => PATRICK, "conner" => CONNER, "short" => "x" },
                         policy: InboxApp::Policy.new(policy && JSON.generate(policy)), log: ->(line) { @logs << line })
   end
@@ -88,14 +88,14 @@ class InboxRemoteLambdaTest < Minitest::Test
     assert_equal [ 200, "v2 text", "patrick" ], [ code, body, headers["x-doc-updated-by"] ]
     refute_empty headers["x-doc-version"]
     versions = @db.items["doc#handoff"]
-    assert_equal DynamoStore::DOC_VERSION_TTL, versions[0]["ttl"] - Time.utc(2026, 12, 8).to_i, "replaced version expires in 90 days"
+    assert_equal InboxDynamoStore::DOC_VERSION_TTL, versions[0]["ttl"] - Time.utc(2026, 12, 8).to_i, "replaced version expires in 90 days"
     refute versions[1].key?("ttl"), "the latest version has no ttl"
   end
 
   def test_messages_expire_after_30_days
     run_signed("POST", "/messages/QA", PATRICK, '{"subject":"hi"}')
     item = @db.items["inbox#QA"].first
-    assert_in_delta Time.utc(2026, 12, 8).to_i + DynamoStore::MESSAGE_TTL, item["ttl"], 1
+    assert_in_delta Time.utc(2026, 12, 8).to_i + InboxDynamoStore::MESSAGE_TTL, item["ttl"], 1
   end
 
   def test_open_by_default
@@ -135,7 +135,7 @@ class InboxRemoteLambdaTest < Minitest::Test
   def test_the_replay_nonce_outlives_a_future_timestamp
     now = Time.now
     db = InboxRemote::MemoryDynamo.new(clock: -> { now })
-    app = InboxApp.new(store: DynamoStore.new(table: "t", client: db), secrets: { "patrick" => PATRICK },
+    app = InboxApp.new(store: InboxDynamoStore.new(table: "t", client: db), secrets: { "patrick" => PATRICK },
                        now: -> { now }, log: ->(_) { })
     ts = (now.to_i + 290).to_s
     sig = InboxRemote::Signer.sign(PATRICK, "GET", "/whoami", nil, ts, "")
@@ -268,7 +268,7 @@ class InboxRemoteLambdaTest < Minitest::Test
   def test_signature_vectors_authenticate_through_the_handler
     vectors = JSON.parse(File.read(File.expand_path("fixtures/inbox_remote/vectors.json", __dir__)))
     vectors.fetch("vectors").each do |v|
-      app = InboxApp.new(store: DynamoStore.new(table: "t", client: InboxRemote::MemoryDynamo.new), secrets: { "dryrun" => vectors.fetch("secret") },
+      app = InboxApp.new(store: InboxDynamoStore.new(table: "t", client: InboxRemote::MemoryDynamo.new), secrets: { "dryrun" => vectors.fetch("secret") },
                          now: -> { Time.at(v.fetch("timestamp").to_i) }, log: ->(_) { })
       ev = event(v.fetch("method"), v.fetch("target"), v.fetch("body"),
                  "X-Inbox-Party" => "dryrun", "X-Inbox-Timestamp" => v.fetch("timestamp"), "X-Inbox-Signature" => v.fetch("signature"))
