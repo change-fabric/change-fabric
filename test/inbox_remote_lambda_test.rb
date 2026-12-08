@@ -3,6 +3,9 @@
 require "minitest/autorun"
 require "json"
 require "uri"
+require "open3"
+require "tmpdir"
+require "fileutils"
 require_relative "../scripts/inbox_remote/signer"
 require_relative "../inbox_remote/infra/lambda/store"
 require_relative "../inbox_remote/infra/lambda/inbox"
@@ -351,5 +354,25 @@ class InboxRemoteLambdaTest < Minitest::Test
       io.read
     end
     assert_equal [ "aws_secretsmanager_secret.party[\"alice\"]", "aws_dynamodb_table.inbox" ], out.split("\n")
+  end
+
+  # build.sh installs from a pinned image and a committed lockfile, and
+  # refuses to build without the lockfile.
+  def test_build_is_pinned_and_needs_the_lockfile
+    infra = File.expand_path("../inbox_remote/infra", __dir__)
+    script = File.read(File.join(infra, "build.sh"))
+    assert_match(%r{image="\$\{CF_LAMBDA_BUILD_IMAGE:-public\.ecr\.aws/sam/build-ruby3\.4@sha256:[0-9a-f]{64}\}"}, script)
+    assert_includes script, "deployment true"
+    lock = File.read(File.join(infra, "lambda", "Gemfile.lock"))
+    assert_includes lock[/^PLATFORMS\n(?:  .+\n)+/], "  aarch64-linux\n"
+    Dir.mktmpdir do |dir|
+      FileUtils.mkdir_p(File.join(dir, "inbox_remote/infra/lambda"))
+      FileUtils.cp(File.join(infra, "build.sh"), File.join(dir, "inbox_remote/infra"))
+      FileUtils.cp(File.join(infra, "lambda", "Gemfile"), File.join(dir, "inbox_remote/infra/lambda"))
+      out, status = Open3.capture2e({ "CF_SKIP_GEMS" => "1" }, "bash", File.join(dir, "inbox_remote/infra/build.sh"))
+      refute status.success?
+      assert_includes out, "Gemfile.lock is missing"
+      refute File.exist?(File.join(dir, "inbox_remote/infra/build")), "nothing staged"
+    end
   end
 end
