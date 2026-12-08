@@ -50,6 +50,7 @@ module Roast
   PRIORITIES = %w[P0 P1 P2].freeze
   BLOCKING = %w[P0 P1].freeze
   NO_PROGRESS_WINDOW = 2 # consecutive rounds without a drop in open P0+P1
+  HANDOFF_FILE = 'stall-handoff.json'
   # Review scopes, by accepted name. film (alias as_shipped) grades the camera
   # work on an app as shipped, not the app's own product design; product (the
   # default when unset) grades everything.
@@ -208,6 +209,8 @@ module Roast
   class ReviewError < RequestError; end
   # A text input matched the user's sensitive-terms list and was not allowed.
   class SensitiveError < StandardError; end
+  # A paid round refused because the loop stalled (see stall_handoff).
+  class StallError < StandardError; end
 
   module_function
 
@@ -934,6 +937,39 @@ module Roast
     "no progress: open P0/P1 #{counts.join(', ')} over rounds #{history.last[:round] - 2}-#{history.last[:round]}"
   end
 
+  # A stall is the no-progress stop: two consecutive rounds with no drop in the
+  # open P0+P1 count. Paid rounds end there for good; the session hands the
+  # artifact and open findings to a background adversarial review agent.
+  def stalled?(history) = !history.empty? && !open_blockers(history.last).empty? && no_progress?(history)
+
+  def handoff_path(dir) = File.join(dir.to_s, HANDOFF_FILE)
+
+  def stall_handoff(history, dir:, artifact: [])
+    last = history.last
+    findings = open_blockers(last).map { |i| i.slice('id', 'priority', 'severity', 'where', 'screen', 'problem', 'fix').compact }
+    { 'stalled_at_round' => last[:round], 'open_counts' => history.last(NO_PROGRESS_WINDOW + 1).map { |h| open_blockers(h).size },
+      'rounds_dir' => dir.to_s, 'artifact' => artifact, 'open_findings' => findings,
+      'next' => 'Launch a background adversarial review agent (run_in_background, no paid calls) with the current ' \
+                'artifact and these open findings. Paid critic rounds do not resume.' }
+  end
+
+  # Writes the handoff once; a later write keeps the first stall's record.
+  def write_handoff(history, dir:, artifact: [])
+    path = handoff_path(dir)
+    return JSON.parse(File.read(path)) if File.exist?(path)
+
+    handoff = stall_handoff(history, dir: dir, artifact: artifact)
+    FileUtils.mkdir_p(dir)
+    File.write(path, "#{JSON.pretty_generate(handoff)}\n")
+    handoff
+  end
+
+  def handoff_lines(handoff)
+    [ "roast handoff: stalled at round #{handoff['stalled_at_round']} (open P0/P1 #{handoff['open_counts'].join(', ')}); no further paid round",
+      "handoff: #{handoff['next']}",
+      *handoff['open_findings'].map { |f| "open: #{f['id']} #{f['priority'] || f['severity']} #{f['problem']}" } ]
+  end
+
   def stop_verdict(stop, reason, blocking: false, followups: [])
     { stop: stop, reason: reason, blocking: blocking, followups: followups }
   end
@@ -1008,7 +1044,7 @@ module Roast
     rescue RoastCodex::Error => e
       out.puts(e.message)
       1
-    rescue CeilingError, SensitiveError, RequestError, RoastImageFit::FitError, WalkthroughEnv::MissingKeyError, SystemCallError, DesignConfig::Error => e
+    rescue StallError, CeilingError, SensitiveError, RequestError, RoastImageFit::FitError, WalkthroughEnv::MissingKeyError, SystemCallError, DesignConfig::Error => e
       out.puts("error: #{e.message}")
       1
     end
@@ -1247,6 +1283,7 @@ module Roast
       Roast.write_p2_ledger(history, dir: opts[:out_dir]) if d[:stop]
       out.puts("followups: #{d[:followups].empty? ? 'none' : d[:followups].map { |e| e['id'] }.join(', ')}")
       record_followups(opts[:out_dir], d, out)
+      out.puts(*Roast.handoff_lines(Roast.write_handoff(history, dir: opts[:out_dir]))) if Roast.stalled?(history)
       0
     end
 
@@ -1265,6 +1302,7 @@ module Roast
       opts[:shots].each { |s| Roast.mime_for(s) }
       suggest_lenses(opts[:texts], opts[:lenses] || [], out)
       inputs = inputs_for(opts, out)
+      refuse_stalled!(opts, inputs, out)
       Roast.check_sensitive!(**inputs.slice(:brief, :texts, :transcript, :review, :lenses, :history), allow: opts[:allow_sensitive], project: opts[:project])
       effective = Roast.route(opts[:backend], inputs: inputs, cache_root: opts[:cache], pin: opts[:pin], runner: codex_runner, out: out)
       if effective == 'codex'
@@ -1281,6 +1319,17 @@ module Roast
                                         pin: opts[:pin] || {}, codex_runner: codex_runner, probed: true)
       Roast.write_round(opts[:out_dir], inputs[:round], critic)
       out.puts("roast: #{File.join(opts[:out_dir], "round-#{inputs[:round]}.json")} score #{critic['score']}/10")
+    end
+
+    # No paid round after a stall, and no automatic resume: a handoff on record
+    # refuses every later round until a human removes it.
+    def refuse_stalled!(opts, inputs, out)
+      dir = opts[:out_dir]
+      return unless File.exist?(Roast.handoff_path(dir)) || Roast.stalled?(inputs[:history])
+
+      handoff = Roast.write_handoff(inputs[:history], dir: dir, artifact: [ *opts[:shots], *opts[:texts] ])
+      out.puts(*Roast.handoff_lines(handoff))
+      raise StallError, "roast stalled; handoff at #{Roast.handoff_path(dir)}"
     end
 
     # The directory the API key is looked up against. A cached round and a run
