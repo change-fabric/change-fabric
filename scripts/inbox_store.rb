@@ -406,6 +406,16 @@ module InboxStore
                 'doorbell' => "Bound this session to #{role}. Next: inbox_store.rb list --role #{role}")
     end
 
+    # A remote item's subject and refs are sender text: list shows them only
+    # inside the untrusted-data envelope, never as plain fields.
+    def self.enveloped(item)
+      return item unless item['from'].to_s.start_with?('party:')
+
+      require_relative 'inbox_remote'
+      text = "subject: #{item['subject']}\nrefs: #{item['refs']}"
+      item.except('subject', 'refs').merge('untrusted' => InboxRemote::Envelope.wrap('item', item['from'].delete_prefix('party:'), text))
+    end
+
     def self.list(opts, out)
       return fail(out, 'no_roster') if InboxStore.no_roster?
 
@@ -417,7 +427,7 @@ module InboxStore
       else
         roles = InboxStore.roles
       end
-      items = roles.flat_map { |role| InboxStore.pending(role) }
+      items = roles.flat_map { |role| InboxStore.pending(role) }.map { |item| enveloped(item) }
       emit(out, 'items' => items, 'count' => items.length,
                 'ledger_tail' => InboxStore.ledger_tail)
     end
