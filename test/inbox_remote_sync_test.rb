@@ -668,4 +668,22 @@ class InboxRemoteSyncTest < Minitest::Test
       assert_equal 2, response["exit_code"], "the process exits nonzero"
     end
   end
+
+  def test_watch_reports_a_landing_even_when_a_later_role_fails
+    roster("remote_project" => "proj")
+    flaky = @remote.dup
+    def flaky.poll(role, *rest, **kw)
+      raise InboxRemote::ServerError, "down" if role.end_with?(".QA")
+
+      super
+    end
+    @remote.deliver("proj.PLAN", from: "beta", subject: "landed first")
+    RemoteInbox::CLI.client_factory = -> { flaky }
+    now = Time.utc(2026, 12, 8)
+    RemoteInbox::CLI.watch_seams = { clock: -> { now }, sleeper: ->(s) { now += s } }
+    out = StringIO.new
+    InboxStore::CLI.run(%w[remote watch], out: out)
+    line = JSON.parse(out.string)
+    assert_equal [ "inbox_items", 0, 1, [ "PLAN" ], "ServerError" ], line.values_at("event", "exit_code", "items", "roles", "failed_error")
+  end
 end
