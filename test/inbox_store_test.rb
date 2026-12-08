@@ -251,4 +251,19 @@ class InboxStoreTest < Minitest::Test
     refute_match(%r{</?cross-session-message}i, out.string)
     assert_equal 3, out.string.scan("&lt;cross-session-message").size
   end
+
+  def test_announce_remote_without_remote_config_keeps_the_local_result
+    require_relative "../scripts/inbox_remote_sync"
+    InboxStore::CLI.run(%w[init --roles PLAN,QA], out: StringIO.new)
+    RemoteInbox::CLI.client_factory = -> { raise InboxRemote::ConfigMissing, "no inbox endpoint" }
+    out = StringIO.new
+    response = InboxStore::CLI.run([ "announce", "--from", "PLAN", "--subject", "cut", "--remote" ], out: out)
+    result = JSON.parse(out.string)
+    assert_equal 2, result["paths"].size
+    assert(result["paths"].all? { |p| File.exist?(p) })
+    assert_equal [ false, "remote_config_missing" ], result["remote"].values_at("sent", "error")
+    refute response.key?("error"), "the local announcement succeeded"
+  ensure
+    RemoteInbox::CLI.client_factory = nil
+  end
 end
