@@ -122,7 +122,13 @@ class InboxApp
       match = re.match(request.path)
       return send(handler, match[1], request, party, body) if match && m == request.method
     end
-    json(404, error: 'not_found')
+    allowed = ROUTES.select { |_m, re, _l, _h| re.match?(request.path) }.map(&:first)
+    return json(404, error: 'not_found') if allowed.empty?
+
+    # Like Go's ServeMux: a known path with the wrong method. GET implies HEAD.
+    allow = (allowed + (allowed.include?('GET') ? [ 'HEAD' ] : [])).uniq.sort.join(', ')
+    respond(405, "Method Not Allowed\n", 'content-type' => 'text/plain; charset=utf-8',
+                                         'x-content-type-options' => 'nosniff', 'allow' => allow)
   end
 
   def whoami(_arg, _request, party, _body) = json(200, party: party)

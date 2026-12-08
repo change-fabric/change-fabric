@@ -209,6 +209,15 @@ class InboxRemoteLambdaTest < Minitest::Test
     assert_equal 404, run_signed("GET", "/nowhere", PATRICK).first
   end
 
+  def test_a_known_route_with_the_wrong_method_is_405
+    code, body, headers = run_signed("DELETE", "/messages/QA", PATRICK)
+    assert_equal [ 405, "Method Not Allowed\n", "GET, HEAD, POST" ], [ code, body, headers["allow"] ]
+    assert_equal [ 405, "GET, HEAD" ], run_signed("POST", "/whoami", PATRICK, "{}").then { |c, _b, h| [ c, h["allow"] ] }
+    assert_equal "GET, HEAD, PUT", run_signed("POST", "/docs/x", PATRICK, "x")[2]["allow"]
+    assert_equal 401, call(event("DELETE", "/messages/QA")).first, "auth still comes first"
+    assert_equal "unmatched", JSON.parse(@logs.last)["route"]
+  end
+
   def test_logs_carry_method_route_status_and_party_only
     run_signed("POST", "/messages/QA", PATRICK, '{"subject":"private subject"}')
     line = JSON.parse(@logs.last)
