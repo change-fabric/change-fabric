@@ -309,11 +309,17 @@ module InboxRemote
 
     module_function
 
+    # Invisible characters that can hide or reorder text: zero-width and
+    # direction marks, bidi embeddings, word joiners and invisible operators,
+    # the byte order mark, and tag characters.
+    INVISIBLE = /[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF\u{E0000}-\u{E007F}]/
+
     def clean(text)
       text.to_s.dup.force_encoding('UTF-8').scrub('?')
           .gsub(/\e\][^\a\e]*(?:\a|\e\\)?/, '')
           .gsub(/\e\[[0-9;?]*[ -\/]*[@-~]/, '')
           .gsub(/[\x00-\x08\x0B-\x1F\x7F\u0080-\u009F]/, '')
+          .gsub(INVISIBLE, '')
     end
 
     # A value safe inside an attribute or a frontmatter line.

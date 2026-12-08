@@ -325,4 +325,11 @@ class InboxRemoteEnvelopeTest < Minitest::Test
     out = InboxRemote::Envelope.wrap("doc", %(x" onload="y), "t")
     assert_includes out, 'from="party:x__onload__y"'
   end
+
+  def test_clean_strips_invisible_unicode
+    hidden = "a\u200Bb\u200Fc\u202Ed\u2066e\uFEFFf\u{E0041}\u{E007F}g"
+    assert_equal "abcdefg", InboxRemote::Envelope.clean(hidden)
+    assert_equal "caf\u00e9 \u4e2d", InboxRemote::Envelope.clean("caf\u00e9 \u4e2d"), "visible Unicode stays"
+    refute_includes InboxRemote::Envelope.wrap("message", "x", "ok\u202Eevil"), "\u202E"
+  end
 end
