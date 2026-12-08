@@ -314,7 +314,7 @@ class RemoteInbox
 
     class << self
       # Tests replace this; the default reads the cf secret store.
-      attr_writer :client_factory, :local_version_reader, :home, :brew_versions
+      attr_writer :client_factory, :local_version_reader, :home, :brew_versions, :git_tag
 
       def client = (@client_factory || -> { InboxRemote::Client.new })
                    .call
@@ -511,7 +511,8 @@ class RemoteInbox
       end
 
       def from_git_tag
-        tag = IO.popen([ 'git', '-C', __dir__, 'describe', '--tags', '--abbrev=0', '--match', 'skills/v*' ], err: File::NULL, &:read).to_s.strip
+        described = @git_tag ? @git_tag.call : IO.popen([ 'git', '-C', __dir__, 'describe', '--tags', '--abbrev=0', '--match', 'skills/v*' ], err: File::NULL, &:read)
+        tag = described.to_s.strip
         version = tag[%r{\Askills/v#{VERSION}\z}, 1]
         { 'version' => version, 'source' => 'git_tag' } if version
       rescue SystemCallError

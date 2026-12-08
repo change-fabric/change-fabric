@@ -76,6 +76,7 @@ class InboxRemoteSyncTest < Minitest::Test
     RemoteInbox::CLI.local_version_reader = nil
     RemoteInbox::CLI.home = nil
     RemoteInbox::CLI.brew_versions = nil
+    RemoteInbox::CLI.git_tag = nil
     FileUtils.remove_entry(@home)
     FileUtils.remove_entry(@root)
   end
@@ -371,10 +372,16 @@ class InboxRemoteSyncTest < Minitest::Test
     assert_equal [ "behind", "0.51.0", "homebrew" ], result.values_at("status", "local", "source")
   end
 
+  # The tag is injected: a CI checkout has no release tags to describe.
   def test_version_check_falls_back_to_the_git_tag_without_record_or_keg
+    RemoteInbox::CLI.git_tag = -> { "skills/v0.70.0\n" }
     result = version_check_with(brew: "")
-    assert_equal "git_tag", result["source"]
-    assert_match(/\A\d+\.\d+\.\d+\z/, result["local"])
+    assert_equal [ "ok", "0.70.0", "git_tag" ], result.values_at("status", "local", "source")
+  end
+
+  def test_version_check_reports_no_version_when_nothing_is_tagged
+    RemoteInbox::CLI.git_tag = -> { "" }
+    assert_equal "none", version_check_with(brew: "")["source"]
   end
 
   def test_peek_lists_waiting_items_without_writing_or_moving_the_cursor
