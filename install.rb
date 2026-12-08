@@ -5,6 +5,7 @@
 Encoding.default_external = Encoding::UTF_8
 
 require 'json'
+require 'open3'
 require 'fileutils'
 require 'rbconfig'
 require 'set'
@@ -50,6 +51,8 @@ module Install
       # back to ~/.config only when it is unset or empty.
       @xdg_config = xdg_config.to_s.empty? ? File.join(home, '.config') : xdg_config
     end
+
+    attr_reader :repo
 
     def runtime_root = File.join(@home, '.local', 'share', 'change-fabric')
     def runtime_bin = File.join(runtime_root, 'bin')
@@ -562,6 +565,32 @@ module Install
     def skill_path(name) = @paths.codex_skill(name)
   end
 
+  # What this install was made from, recorded in installation.json so a
+  # version check reads the live install, not a Homebrew keg that may be
+  # stale: a checkout's `git describe` over skills/v* tags and its HEAD, or
+  # a Homebrew install's formula version (the Cellar directory), with no sha.
+  module SourceVersion
+    CELLAR = %r{/Cellar/change-fabric/([^/]+)(?:/|\z)}
+
+    def self.of(repo)
+      if File.exist?(File.join(repo, '.git'))
+        { 'source_version' => git(repo, 'describe', '--tags', '--match', 'skills/v*'),
+          'source_sha' => git(repo, 'rev-parse', 'HEAD') }
+      elsif (version = repo[CELLAR, 1])
+        { 'source_version' => version, 'source_sha' => nil }
+      else
+        {}
+      end
+    end
+
+    def self.git(repo, *args)
+      out, status = Open3.capture2e('git', '-C', repo, *args)
+      status.success? ? out.strip : nil
+    rescue SystemCallError
+      nil
+    end
+  end
+
   class Installer
     HOOKS = {
       'SessionStart' => %w[skill_detect.rb ctx_session_start.rb doctrine_digest.rb secret_alert_poll.rb],
@@ -927,7 +956,7 @@ module Install
       end
       launcher = File.expand_path('../../bin/cf', @paths.runtime_root)
       files.delete(launcher) unless File.file?(launcher) && !File.symlink?(launcher) && File.read(launcher).include?('# change-fabric managed launcher')
-      install_manifest.record(files, 'required_providers' => @required_providers)
+      install_manifest.record(files, { 'required_providers' => @required_providers }.merge(SourceVersion.of(@paths.repo)))
     end
 
     def install_manifest

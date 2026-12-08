@@ -54,7 +54,27 @@ class InstallProvidersTest < Minitest::Test
     assert_includes out, "Run cf:enroll to add keys; paid skills run it on demand."
     refute_includes out, "prompted at SessionStart"
     assert File.file?(File.join(paths.state_root, "config", "providers.yml"))
+    assert_match(/\Askills\/v\d+\.\d+\.\d+/, data["source_version"], "a checkout records git describe")
+    assert_match(/\A[0-9a-f]{40}\z/, data["source_sha"])
   ensure
     FileUtils.remove_entry(home)
+  end
+
+  def test_source_version_for_a_homebrew_keg_is_the_formula_version
+    keg = File.join(@dir, "opt", "homebrew", "Cellar", "change-fabric", "0.66.0", "libexec")
+    FileUtils.mkdir_p(keg)
+    assert_equal({ "source_version" => "0.66.0", "source_sha" => nil }, Install::SourceVersion.of(keg))
+  end
+
+  def test_source_version_is_absent_for_an_unknown_source
+    assert_equal({}, Install::SourceVersion.of(@dir))
+  end
+
+  def test_source_version_for_a_checkout_without_tags_records_the_sha_only
+    system("git", "-C", @dir, "init", "-q") && system("git", "-C", @dir, "-c", "user.email=t@example.test", "-c", "user.name=t",
+                                                       "commit", "-q", "--allow-empty", "-m", "x")
+    data = Install::SourceVersion.of(@dir)
+    assert_nil data["source_version"]
+    assert_match(/\A[0-9a-f]{40}\z/, data["source_sha"])
   end
 end
