@@ -15,8 +15,12 @@ class InboxDynamoStore
 
   Replay = Class.new(StandardError)
 
-  def initialize(table:, client: nil, now: -> { Time.now.utc })
-    @table, @client, @now = table, client, now
+  # settle (seconds) hides messages younger than that from a poll. A cursor is
+  # a clock reading taken before the write commits, so two concurrent senders
+  # can commit out of cursor order; a reader that saved the later cursor would
+  # never see the earlier message. Waiting out the write window closes that.
+  def initialize(table:, client: nil, now: -> { Time.now.utc }, settle: 0)
+    @table, @client, @now, @settle = table, client, now, settle
   end
 
   # Records key until the unix time expires_at; raises Replay if it is
@@ -40,7 +44,9 @@ class InboxDynamoStore
     { role: role, cursor: cursor, from: from, subject: subject, body: body, created: now }
   end
 
-  # Messages strictly after since, oldest first.
+  # Messages strictly after since, oldest first, settled ones only. The read
+  # is strongly consistent: an eventually consistent read can skip a committed
+  # message while returning a later one, and the saved cursor then hides it.
   def messages(role, since, limit)
     values = { ':pk' => "inbox##{role}" }
     condition = 'pk = :pk'
@@ -49,8 +55,9 @@ class InboxDynamoStore
       values[':since'] = since
     end
     items = client.query(table_name: @table, key_condition_expression: condition,
-                         expression_attribute_values: values, limit: limit).items
-    items.map do |it|
+                         expression_attribute_values: values, limit: limit, consistent_read: true).items
+    settled = self.class.sort_key_time(@now.call.utc - @settle)
+    items.take_while { |it| it['sk'][0, 20] <= settled }.map do |it|
       { role: role, cursor: it['sk'], from: it['from'].to_s, subject: it['subject'].to_s, body: it['body'].to_s,
         created: self.class.parse_time(it['created']) }
     end
@@ -85,7 +92,9 @@ class InboxDynamoStore
       updated: self.class.parse_time(it['created']) }
   end
 
-  def self.sort_key(time) = format('%020d#%s', (time.to_i * 1_000_000_000) + time.nsec, SecureRandom.hex(4))
+  def self.sort_key_time(time) = format('%020d', (time.to_i * 1_000_000_000) + time.nsec)
+
+  def self.sort_key(time) = "#{sort_key_time(time)}##{SecureRandom.hex(4)}"
 
   # Go's time.RFC3339Nano: trailing zeros of the fraction dropped.
   def self.rfc3339_nano(time)

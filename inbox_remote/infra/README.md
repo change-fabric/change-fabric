@@ -34,6 +34,9 @@ sent. Errors are JSON `{"error":...}`: `bad_role`, `bad_name`, `bad_message`
   the cap is refused before the body is read or the request authenticated.
 - **Replay.** The sha256 of each accepted signature is claimed with a
   conditional put for 5 minutes. A second use, GET included, gets 409.
+- **Polls.** Reads are strongly consistent, and a poll holds back messages
+  younger than 2 seconds, so two senders that commit out of cursor order
+  cannot make a reader skip one.
 - **Retention.** Messages expire after 30 days. A doc version gets a 90 day
   expiry when a newer version replaces it; the latest version never expires.
 - **Secrets.** A secret under 32 bytes is ignored, so an unset secret can

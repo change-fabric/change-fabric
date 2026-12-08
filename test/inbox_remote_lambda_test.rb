@@ -279,15 +279,43 @@ class InboxRemoteLambdaTest < Minitest::Test
   def test_secret_ids_parse_and_a_missing_secret_is_skipped
     assert_equal({ "a" => "arn:1", "b" => "x/y" }, parse_secret_ids(" a=arn:1, b=x/y "))
     assert_raises(ArgumentError) { parse_secret_ids("a") }
+    not_found = Class.new(StandardError) { def self.name = "Aws::SecretsManager::Errors::ResourceNotFoundException" }
     client = Object.new
-    def client.get_secret_value(secret_id:)
-      raise "no value" if secret_id == "missing"
+    client.define_singleton_method(:get_secret_value) do |secret_id:|
+      raise not_found, "no value" if secret_id == "missing"
+      raise IOError, "throttled" if secret_id == "flaky"
 
       Struct.new(:secret_string).new(" #{'s' * 40}\n")
     end
     out, = capture_io { @secrets = load_party_secrets("a=ok,b=missing", client: client) }
     assert_equal({ "a" => "s" * 40 }, @secrets)
     assert_includes out, '"party":"b"'
+    # A transient failure is not a missing secret: it raises, so the handler
+    # never memoizes an app that is missing that party.
+    assert_raises(IOError) { capture_io { load_party_secrets("a=ok,c=flaky", client: client) } }
+  end
+
+  # Two senders can commit out of cursor order. A poll that returned the later
+  # message would save its cursor and never see the earlier one, so a poll
+  # holds back anything younger than the settle window.
+  def test_a_poll_holds_back_messages_younger_than_the_settle_window
+    clock = Time.utc(2026, 12, 8)
+    store = InboxDynamoStore.new(table: "t", client: InboxRemote::MemoryDynamo.new, now: -> { clock }, settle: 2)
+    old = store.put_message(role: "QA", from: "a", subject: "old", body: "1")
+    clock += 3
+    store.put_message(role: "QA", from: "b", subject: "young", body: "2")
+    clock += 1
+    assert_equal [ "old" ], store.messages("QA", "", 50).map { |m| m[:subject] }
+    clock += 1
+    assert_equal [ "young" ], store.messages("QA", old[:cursor], 50).map { |m| m[:subject] }
+  end
+
+  def test_polls_read_with_strong_consistency
+    seen = nil
+    db = InboxRemote::MemoryDynamo.new
+    db.define_singleton_method(:query) { |**args| seen = args[:consistent_read]; super(**args) }
+    InboxDynamoStore.new(table: "t", client: db).messages("QA", "", 50)
+    assert_equal true, seen
   end
 
   # redeploy.sh's destroy guard, run with jq over a plan shaped like

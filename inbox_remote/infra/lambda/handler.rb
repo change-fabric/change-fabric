@@ -19,12 +19,15 @@ end
 # A party whose secret has no value yet simply cannot sign in. Rotating a
 # secret needs a cold start: the onboarding script touches the function
 # configuration for that.
+# A poll skips messages younger than this; see InboxDynamoStore#initialize.
+POLL_SETTLE_SECONDS = 2
+
 def handler(event:, context:)
   inbox_app.call(event)
 end
 
 def inbox_app
-  $inbox_app ||= InboxApp.new(store: InboxDynamoStore.new(table: ENV.fetch('INBOX_TABLE')),
+  $inbox_app ||= InboxApp.new(store: InboxDynamoStore.new(table: ENV.fetch('INBOX_TABLE'), settle: POLL_SETTLE_SECONDS),
                               secrets: load_party_secrets(ENV.fetch('INBOX_TOKEN_SECRETS', '')),
                               policy: InboxApp::Policy.new(ENV.fetch('INBOX_POLICY', '')))
 end
@@ -46,7 +49,12 @@ def load_party_secrets(text, client: nil)
   end
   ids.each_with_object({}) do |(party, id), out|
     out[party] = client.get_secret_value(secret_id: id).secret_string.to_s.strip
-  rescue StandardError
+  rescue StandardError => e
+    # Only a secret with no value yet is skipped. Anything else (throttling,
+    # a network error) raises, so the app is not memoized without that party
+    # and the next invocation loads again.
+    raise unless e.class.name.to_s.end_with?('ResourceNotFoundException')
+
     puts JSON.generate(msg: 'token secret unavailable', party: party)
   end
 end
