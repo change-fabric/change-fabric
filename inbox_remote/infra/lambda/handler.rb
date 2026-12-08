@@ -1,14 +1,13 @@
 # frozen_string_literal: true
 
 require 'json'
-# build.sh copies the signer into shared/; in a checkout it is read in place.
-if File.exist?(File.join(__dir__, 'shared', 'signer.rb'))
-  require_relative 'shared/signer'
+# build.sh copies scripts/inbox_remote (signer, server, store) into shared/;
+# in a checkout they are read in place.
+if File.exist?(File.join(__dir__, 'shared', 'server.rb'))
+  require_relative 'shared/server'
 else
-  require_relative '../../../scripts/inbox_remote/signer'
+  require_relative '../../../scripts/inbox_remote/server'
 end
-require_relative 'store'
-require_relative 'inbox'
 
 # Lambda entry for the function URL. Reads one signing secret per party from
 # Secrets Manager at cold start.

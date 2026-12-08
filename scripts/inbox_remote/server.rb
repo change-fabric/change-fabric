@@ -5,9 +5,12 @@ require 'json'
 require 'openssl'
 require 'time'
 require 'uri'
+require_relative 'signer'
+require_relative 'dynamo_store'
 
 # The inbox API over a Lambda function URL event (payload 2.0), at parity with
-# the frozen protocol (docs: inbox_remote/infra/README.md). Each request is
+# the frozen protocol (docs: inbox_remote/infra/README.md). Shared by the
+# Lambda (build.sh copies this directory) and `remote selftest`. Each request is
 # size-checked, authenticated (per-party HMAC), checked against the replay
 # cache, then routed. One log line per request: method, route, status and
 # party, never content.

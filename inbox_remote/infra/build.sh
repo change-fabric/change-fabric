@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Stages the Lambda package into build/package (what lambda.tf zips): the
-# handler files, the shared signer copied from scripts/inbox_remote, and the
+# handler, the shared signer, server and store from scripts/inbox_remote, and the
 # gems from lambda/Gemfile installed in a linux/arm64 Lambda build container
 # so the package matches the runtime. Re-runnable: it rebuilds the directory
 # from scratch every time. Needs Docker and network for the gems; no AWS access.
@@ -18,7 +18,9 @@ image="${CF_LAMBDA_BUILD_IMAGE:-public.ecr.aws/sam/build-ruby3.4@sha256:6d7c6222
 rm -rf "$out"
 mkdir -p "$out/shared"
 cp "$here"/lambda/*.rb "$out/"
-cp "$repo/scripts/inbox_remote/signer.rb" "$out/shared/signer.rb"
+for name in signer server dynamo_store; do
+  cp "$repo/scripts/inbox_remote/$name.rb" "$out/shared/$name.rb"
+done
 
 if [ "${CF_SKIP_GEMS:-0}" = "1" ]; then
   echo "CF_SKIP_GEMS=1: gems not installed (the package will not run)"
