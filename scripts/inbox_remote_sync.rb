@@ -207,9 +207,11 @@ class RemoteInbox
 
   # A `refs:` line in a remote body stays inside the envelope: frontmatter
   # refs are left empty, since untrusted text never becomes item metadata.
+  # The frontmatter subject sits outside the envelope, so it is cleaned
+  # first and then every "<" escaped: no tag of any kind survives there.
   def write_item(role, message, bind)
     party = InboxRemote::Envelope.attr(message['from'])
-    subject = one_line(message['subject'])
+    subject = one_line(message['subject']).gsub('<', '&lt;')
     body = message['body'].to_s
     status = bind[:bound] ? 'pending' : 'readonly'
     trust = trusted_parties.include?(party) ? 'teammate' : 'data'
