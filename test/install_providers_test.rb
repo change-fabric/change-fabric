@@ -54,7 +54,45 @@ class InstallProvidersTest < Minitest::Test
     assert_includes out, "Run cf:enroll to add keys; paid skills run it on demand."
     refute_includes out, "prompted at SessionStart"
     assert File.file?(File.join(paths.state_root, "config", "providers.yml"))
+    # The checkout's own tags vary (CI fetches none); the tagged case is tested on a temp repo below.
+    assert_equal Install::SourceVersion.of(paths.repo).slice("source_version", "source_sha"), data.slice("source_version", "source_sha")
+    assert_match(/\A[0-9a-f]{40}\z/, data["source_sha"])
   ensure
     FileUtils.remove_entry(home)
+  end
+
+  def test_source_version_for_a_homebrew_keg_is_the_formula_version
+    keg = File.join(@dir, "opt", "homebrew", "Cellar", "change-fabric", "0.66.0", "libexec")
+    FileUtils.mkdir_p(keg)
+    assert_equal({ "source_version" => "0.66.0", "source_sha" => nil }, Install::SourceVersion.of(keg))
+  end
+
+  def test_source_version_is_absent_for_an_unknown_source
+    assert_equal({}, Install::SourceVersion.of(@dir))
+  end
+
+  def git!(*args) = assert(system("git", "-C", @dir, "-c", "user.email=t@example.test", "-c", "user.name=t", *args), args.join(" "))
+
+  def init_repo!
+    git!("init", "-q")
+    git!("commit", "-q", "--allow-empty", "-m", "x")
+  end
+
+  def test_source_version_for_a_tagged_checkout_is_git_describe
+    init_repo!
+    git!("tag", "-a", "skills/v1.2.3", "-m", "v")
+    git!("tag", "-a", "other/v9.9.9", "-m", "v")
+    data = Install::SourceVersion.of(@dir)
+    assert_equal "skills/v1.2.3", data["source_version"]
+    git!("commit", "-q", "--allow-empty", "-m", "y")
+    assert_match(/\Askills\/v1\.2\.3-1-g[0-9a-f]+\z/, Install::SourceVersion.of(@dir)["source_version"])
+    assert_match(/\A[0-9a-f]{40}\z/, data["source_sha"])
+  end
+
+  def test_source_version_for_a_checkout_without_tags_records_the_sha_only
+    init_repo!
+    data = Install::SourceVersion.of(@dir)
+    assert_nil data["source_version"]
+    assert_match(/\A[0-9a-f]{40}\z/, data["source_sha"])
   end
 end
