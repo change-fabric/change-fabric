@@ -19,7 +19,7 @@ module InboxRemoteSelftest
 
   def run
     secrets = { 'alpha' => SecureRandom.hex(32), 'beta' => SecureRandom.hex(32) }
-    app = InboxApp.new(store: DynamoStore.new(table: 'selftest', client: InboxRemote::MemoryDynamo.new),
+    app = InboxApp.new(store: InboxDynamoStore.new(table: 'selftest', client: InboxRemote::MemoryDynamo.new),
                        secrets: secrets, log: ->(_line) { })
     last = {}
     transport = lambda do |method, uri, headers, body|
