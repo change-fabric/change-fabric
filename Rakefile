@@ -16,7 +16,7 @@ Rake::TestTask.new(:test) do |t|
   # Loaded before any test file, so a suite run started from a git hook (which
   # exports GIT_DIR) cannot let a temp-dir fixture write into the real repo,
   # even in a test file that forgot to require test_helpers.
-  t.ruby_opts = %w[-Itest -rgit_fixture]
+  t.ruby_opts = %w[-Itest -rgit_fixture -rhang_watchdog]
 end
 
 # A green full run records a pass for the tree the suite STARTED on (captured

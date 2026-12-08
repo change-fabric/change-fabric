@@ -73,6 +73,7 @@ jobs:
   # count for the ci job to check.
   test:
     name: test (${{ matrix.shard }}/4)
+    timeout-minutes: 25
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
@@ -92,6 +93,7 @@ jobs:
       - name: rake test
         env:
           TEST_SHARD: ${{ matrix.shard }}/4
+          CF_TEST_HANG_SECONDS: "1200"
         run: |
           set -o pipefail
           bundle exec rake test 2>&1 | tee rake-test.log
