@@ -120,8 +120,15 @@ class RemoteInbox
   # Returns { bound: true/false, machine:, party: }; writes a binding when
   # there is none (auto-bind on first sync). A binding doc it cannot read is
   # taken as held elsewhere, so a damaged doc never lets two machines pick.
+  # A binding counts only when this party or a roster trusted party wrote
+  # it. The inbox is open by default, so any party can write the doc; one
+  # written by anyone else is ignored (the role reads as unbound and this
+  # machine takes it), with one warning per role.
   def binding(role)
     doc = @client.get_doc(binding_doc(role))
+    writer = InboxRemote::Envelope.attr(doc.updated_by)
+    return untrusted_binding(role, writer) unless writer == @client.config.party || trusted_parties.include?(writer)
+
     data = JSON.parse(doc.text)
     machine = data.is_a?(Hash) ? data['machine'].to_s : ''
     { bound: machine == @machine, machine: machine.empty? ? 'unknown' : machine, party: data.is_a?(Hash) ? data['party'].to_s : '' }
@@ -129,6 +136,13 @@ class RemoteInbox
     take(role)
   rescue JSON::ParserError
     { bound: false, machine: 'unreadable binding', party: '' }
+  end
+
+  def warnings = (@warnings ||= {}).values
+
+  def untrusted_binding(role, writer)
+    (@warnings ||= {})[role] ||= "ignored the #{binding_doc(role)} binding written by untrusted party:#{writer}"
+    take(role)
   end
 
   def take(role)
@@ -164,6 +178,7 @@ class RemoteInbox
     end
     { 'role' => role, 'wire_role' => wire_role(role), 'written' => written, 'skipped' => skipped,
       'bound' => bind[:bound], 'bound_machine' => bind[:machine], 'cursor' => cursor(role) }
+      .tap { |r| r['warning'] = (@warnings || {})[role] if (@warnings || {})[role] }
   end
 
   def inbox_dir(role) = File.join(root, 'inbox', role)

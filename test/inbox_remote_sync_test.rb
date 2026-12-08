@@ -215,6 +215,32 @@ class InboxRemoteSyncTest < Minitest::Test
     refute box(machine: "mac-1").binding("QA")[:bound]
   end
 
+  def binding_by(party, machine)
+    @remote.put_doc("proj.QA.binding", JSON.generate("machine" => machine))
+    @remote.docs["proj.QA.binding"][:by] = party
+  end
+
+  def test_a_binding_from_an_untrusted_party_is_ignored_with_one_warning
+    roster("remote_project" => "proj")
+    binding_by("mallory", "mac-evil")
+    b = box(machine: "mac-1")
+    assert b.binding("QA")[:bound], "an untrusted binding reads as unbound and is taken"
+    binding_by("mallory", "mac-evil")
+    b.binding("QA")
+    assert_equal [ "ignored the proj.QA.binding binding written by untrusted party:mallory" ], b.warnings
+    assert_equal "mac-1", JSON.parse(@remote.docs["proj.QA.binding"][:text])["machine"]
+  end
+
+  def test_a_binding_from_this_party_or_a_trusted_party_counts
+    roster("remote_project" => "proj", "trusted_parties" => [ "beta" ])
+    binding_by("beta", "mac-2")
+    refute box(machine: "mac-1").binding("QA")[:bound]
+    binding_by("alpha", "mac-3")
+    b = box(machine: "mac-1")
+    refute b.binding("QA")[:bound]
+    assert_empty b.warnings
+  end
+
   def test_an_unreadable_binding_doc_reads_as_held_elsewhere
     roster("remote_project" => "proj")
     @remote.put_doc("proj.QA.binding", "not json")
