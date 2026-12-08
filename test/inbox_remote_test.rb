@@ -262,6 +262,10 @@ class InboxRemoteClientTest < Minitest::Test
     assert_equal [ 1, 1 ], waits
   end
 
+  def test_a_write_timeout_counts_as_a_connection_failure
+    assert_includes InboxRemote::NetHttpTransport::ERRORS, Net::WriteTimeout
+  end
+
   def test_the_http_transport_turns_off_automatic_resends
     seen = nil
     fake = Object.new

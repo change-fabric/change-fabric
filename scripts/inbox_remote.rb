@@ -165,7 +165,8 @@ module InboxRemote
   # resend would reuse the signed headers and come back 409. Returns [code, headers, body]; raises
   # ConnectionFailed when the request never got an answer.
   class NetHttpTransport
-    ERRORS = [ SocketError, SystemCallError, IOError, OpenSSL::SSL::SSLError, Net::OpenTimeout, Net::ReadTimeout ].freeze
+    ERRORS = [ SocketError, SystemCallError, IOError, OpenSSL::SSL::SSLError, Net::OpenTimeout, Net::ReadTimeout,
+               Net::WriteTimeout ].freeze
 
     def call(method, uri, headers, body)
       req = Net::HTTPGenericRequest.new(method, method != 'GET', true, uri.request_uri)
