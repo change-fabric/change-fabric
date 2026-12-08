@@ -64,6 +64,20 @@ module InboxRoster
 
   def self.actors(root) = roles(root) + %w[all] + humans(root)
 
+  # Remote parties whose requests are treated like a teammate's. Human-edited
+  # only, like the rest of roster.json; every other party's content is data.
+  # A name is kept only when it matches the remote name rule.
+  PARTY_NAME = /\A[A-Za-z0-9][A-Za-z0-9._-]{0,63}\z/
+
+  def self.trusted_parties(root) = Array(load(root)['trusted_parties']).map(&:to_s).select { |p| p.match?(PARTY_NAME) }
+
+  # The project name on the remote wire, when the roster sets one; nil lets
+  # the caller derive it.
+  def self.remote_project(root)
+    value = load(root)['remote_project'].to_s
+    value.empty? ? nil : value
+  end
+
   # Case-insensitive lookup of an actor input against the actual roster.
   # Roles and "all" are conventionally upper/lowercase already; humans are
   # retained exactly as roster.json spells them (e.g. "operator"), so a
