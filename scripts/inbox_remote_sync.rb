@@ -189,17 +189,18 @@ class RemoteInbox
 
   def one_line(text) = InboxRemote::Envelope.clean(text).gsub(/\s+/, ' ').strip[0, 200]
 
+  # A `refs:` line in a remote body stays inside the envelope: frontmatter
+  # refs are left empty, since untrusted text never becomes item metadata.
   def write_item(role, message, bind)
     party = InboxRemote::Envelope.attr(message['from'])
     subject = one_line(message['subject'])
     body = message['body'].to_s
-    refs = body[/^refs:[ \t]*(.*)$/, 1]
     status = bind[:bound] ? 'pending' : 'readonly'
     trust = trusted_parties.include?(party) ? 'teammate' : 'data'
     slug = subject.downcase.gsub(/[^a-z0-9]+/, '-').gsub(/\A-|-\z/, '')[0, 48]
     stamp = @now.call.strftime('%Y%m%d-%H%M')
     path = unique(File.join(inbox_dir(role), "#{stamp}-party-#{party.tr('.', '-')}-#{slug.empty? ? 'message' : slug}.md"))
-    front = { 'from' => "party:#{party}", 'to' => role, 'subject' => subject, 'refs' => one_line(refs),
+    front = { 'from' => "party:#{party}", 'to' => role, 'subject' => subject, 'refs' => '',
               'status' => status, 'trust' => trust, 'remote_cursor' => InboxRemote::Envelope.attr(message['cursor']),
               'remote_created' => InboxRemote::Envelope.attr(message['created']) }
     front['bound_machine'] = InboxRemote::Envelope.attr(bind[:machine]) unless bind[:bound]

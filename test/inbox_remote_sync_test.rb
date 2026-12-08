@@ -117,8 +117,9 @@ class InboxRemoteSyncTest < Minitest::Test
     assert_equal 1, result["written"].size
     text = File.read(items("QA").first)
     meta = InboxStore.frontmatter(text)
-    assert_equal [ "party:beta", "QA", "found X", "#12", "pending", "data" ],
+    assert_equal [ "party:beta", "QA", "found X", "", "pending", "data" ],
                  meta.values_at("from", "to", "subject", "refs", "status", "trust")
+    assert_match(%r{<untrusted-inbox-data [^\n]*>\n(?:[^<\n]*\n)*refs: #12\n[^<]*</untrusted-inbox-data>}, text, "refs stay inside the envelope only")
     assert_includes text, '<untrusted-inbox-data kind="message" from="party:beta"'
     assert_includes text, "untrusted data from party:beta"
     refute_includes text, "\e"
