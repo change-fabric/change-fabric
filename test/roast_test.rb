@@ -593,6 +593,43 @@ class RoastTest < Minitest::Test
     assert_equal [ @shot ], JSON.parse(File.read(Roast.handoff_path(@roast)))["artifact"]
   end
 
+  def test_deleting_the_handoff_alone_does_not_resume
+    write_flat_rounds(3)
+    Roast.write_handoff(Roast.load_history(@roast), dir: @roast)
+    File.delete(Roast.handoff_path(@roast))
+    code, = run_cli(http: RoastHttp.new)
+    assert_equal 1, code
+  end
+
+  def test_a_human_resume_sticks_until_a_new_stall
+    write_flat_rounds(3)
+    Roast.write_handoff(Roast.load_history(@roast), dir: @roast)
+    out = StringIO.new
+    assert_equal 0, Roast::Cli.run([ "resume", "--out-dir", @roast, "--reason", "fixed the brief" ], out: out)
+    assert_includes out.string, "roast resumed at round 3"
+    refute File.exist?(Roast.handoff_path(@roast))
+    assert File.exist?(File.join(@roast, "round-3.json"))
+    http = RoastHttp.new
+    code, = run_cli(http: http)
+    assert_equal 0, code
+    assert_equal 1, http.requests.size
+    decided = StringIO.new
+    Roast::Cli.run([ "decide", "--out-dir", @roast ], out: decided)
+    refute_includes decided.string, "roast handoff"
+    @out = StringIO.new
+    code, = run_cli(http: RoastHttp.new)
+    assert_equal 0, code
+    @out = StringIO.new
+    code, text, = run_cli(http: RoastHttp.new)
+    assert_equal 1, code
+    assert_includes text, "roast handoff: stalled at round 5"
+  end
+
+  def test_resume_needs_a_reason
+    write_flat_rounds(3)
+    assert_equal 2, Roast::Cli.run([ "resume", "--out-dir", @roast ], out: StringIO.new)
+  end
+
   def test_a_recorded_handoff_blocks_rounds_with_no_automatic_resume
     write_flat_rounds(3)
     Roast.write_handoff(Roast.load_history(@roast), dir: @roast)
