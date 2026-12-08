@@ -15,6 +15,7 @@ require_relative 'sensitive_terms'
 require_relative 'change_suite'
 require_relative 'change_testcases_migrate'
 require_relative 'change_docker'
+require_relative 'roast'
 
 # The client-facing half of cf:incident: a plain-language summary and a
 # screenshot evidence PDF, drafted for a human to send. Nothing here sends
@@ -559,10 +560,26 @@ module IncidentReport
 
     def receipt(out_dir, sha, at)
       latest = Dir[File.join(out_dir, 'round-*.json')].max_by { |f| f[/round-(\d+)\.json\z/, 1].to_i } or raise Error, "roast wrote no round file in #{out_dir}"
-      critic = JSON.parse(File.read(latest))
-      open = ->(sev) { Array(critic['issues']).count { |i| (i['priority'] || i['severity']) == sev } }
-      { 'content_sha256' => sha, 'score' => critic['score'], 'p0_open' => open.call('P0'), 'p1_open' => open.call('P1'),
-        'round_file' => latest, 'at' => Time.parse(at).utc.iso8601 }
+      { 'content_sha256' => sha, **open_counts(latest), 'round_file' => latest, 'at' => Time.parse(at).utc.iso8601 }
+    end
+
+    # The round's score and open P0/P1 counts under roast.rb's own rule: a
+    # finding its round-N.response.json rebuts is not open.
+    def open_counts(round_file)
+      n = File.basename(round_file)[/\Around-(\d+)\.json\z/, 1].to_i
+      response = File.join(File.dirname(round_file), "round-#{n}.response.json")
+      entry = { round: n, critic: JSON.parse(File.read(round_file)), response: File.file?(response) ? JSON.parse(File.read(response)) : nil }
+      blockers = Roast.open_blockers(entry)
+      p0 = blockers.count { |i| Roast.severity_of(i) == 'P0' }
+      { 'score' => entry[:critic]['score'], 'p0_open' => p0, 'p1_open' => blockers.size - p0 }
+    end
+
+    # The receipt with its open counts re-read from the round files, so a
+    # rebuttal recorded after the roast clears the block.
+    def refreshed(roast)
+      return roast unless roast && roast['round_file'] && File.file?(roast['round_file'])
+
+      roast.merge(open_counts(roast['round_file']))
     end
 
     # --- state ---------------------------------------------------------------
@@ -585,6 +602,7 @@ module IncidentReport
     def roast_passes?(roast, sha, m)
       return false unless roast && roast['content_sha256'] == sha
 
+      roast = refreshed(roast)
       (roast['p0_open'].zero? && roast['p1_open'] == 0) || accepted_open_findings(m)
     end
 
@@ -622,7 +640,8 @@ module IncidentReport
       mine = []
       scan = m['scan'][name]
       mine << "#{name}: not scanned at its current bytes" unless scan && scan['content_sha256'] == sha && scan['ok']
-      roast = m['roast'][name]
+      roast = refreshed(m['roast'][name])
+      m['roast'][name] = roast if roast
       mine << "#{name}: no roast receipt matches the current bytes" unless roast && roast['content_sha256'] == sha
       mine << "#{name}: roast leaves an open P0 or P1 (#{roast['p0_open']} P0, #{roast['p1_open'].inspect} P1; score #{roast['score']} is advisory; accept with --accept-open-findings)" if roast && roast['content_sha256'] == sha && !roast_passes?(roast, sha, m)
       mine.concat(final_pdf_check(m, sha)) if name == 'pdf'
