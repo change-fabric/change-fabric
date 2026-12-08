@@ -74,6 +74,8 @@ class InboxRemoteSyncTest < Minitest::Test
     @prev.each { |k, v| v.nil? ? ENV.delete(k) : ENV[k] = v }
     RemoteInbox::CLI.client_factory = nil
     RemoteInbox::CLI.local_version_reader = nil
+    RemoteInbox::CLI.home = nil
+    RemoteInbox::CLI.brew_versions = nil
     FileUtils.remove_entry(@home)
     FileUtils.remove_entry(@root)
   end
@@ -333,14 +335,116 @@ class InboxRemoteSyncTest < Minitest::Test
 
   def test_version_check_prints_advice_and_runs_nothing
     @remote.put_doc("cf-min-version", "0.70.0\n")
-    RemoteInbox::CLI.local_version_reader = -> { "0.65.0" }
+    RemoteInbox::CLI.local_version_reader = -> { { "version" => "0.65.0", "source" => "homebrew" } }
     result = cli(%w[remote version-check])
-    assert_equal [ "behind", "0.65.0", "0.70.0" ], result.values_at("status", "local", "min")
+    assert_equal [ "behind", "0.65.0", "0.70.0", "homebrew" ], result.values_at("status", "local", "min", "source")
     assert result["advice"].start_with?("run yourself:")
-    RemoteInbox::CLI.local_version_reader = -> { "0.70.0" }
+    RemoteInbox::CLI.local_version_reader = -> { { "version" => "0.70.0", "source" => "git_tag" } }
     assert_equal "ok", cli(%w[remote version-check])["status"]
     RemoteInbox::CLI.local_version_reader = -> { nil }
-    assert_equal "unknown", cli(%w[remote version-check])["status"]
+    assert_equal [ "unknown", "none" ], cli(%w[remote version-check]).values_at("status", "source")
+  end
+
+  def install_record(fields)
+    path = File.join(@home, ".local", "share", "change-fabric", "installation.json")
+    FileUtils.mkdir_p(File.dirname(path))
+    File.write(path, JSON.generate({ "version" => 1, "entries" => [] }.merge(fields)))
+  end
+
+  def version_check_with(brew:)
+    @remote.put_doc("cf-min-version", "0.60.0\n")
+    RemoteInbox::CLI.home = @home
+    RemoteInbox::CLI.brew_versions = -> { brew }
+    cli(%w[remote version-check])
+  end
+
+  def test_version_check_reads_the_install_record_first_and_ignores_a_stale_keg
+    install_record("source_version" => "skills/v0.71.0-13-g5cb45a4", "source_sha" => "5cb45a4" * 5 + "abcde")
+    result = version_check_with(brew: "change-fabric 0.51.0\n")
+    assert_equal [ "ok", "0.71.0", "installation.json" ], result.values_at("status", "local", "source")
+    assert_equal "5cb45a4" * 5 + "abcde", result["source_sha"]
+  end
+
+  def test_version_check_falls_back_to_homebrew_without_an_install_record
+    install_record({})
+    result = version_check_with(brew: "change-fabric 0.51.0\n")
+    assert_equal [ "behind", "0.51.0", "homebrew" ], result.values_at("status", "local", "source")
+  end
+
+  def test_version_check_falls_back_to_the_git_tag_without_record_or_keg
+    result = version_check_with(brew: "")
+    assert_equal "git_tag", result["source"]
+    assert_match(/\A\d+\.\d+\.\d+\z/, result["local"])
+  end
+
+  def test_peek_lists_waiting_items_without_writing_or_moving_the_cursor
+    roster("remote_project" => "proj")
+    @remote.deliver("proj.QA", from: "beta", subject: "one\u202E")
+    @remote.deliver("proj.QA", from: "beta", subject: "two")
+    peek = cli(%w[remote sync QA --peek])
+    qa = peek["roles"].first
+    assert_equal [ true, 2, nil ], qa.values_at("peek", "waiting", "cursor")
+    assert_match(/\A<untrusted-inbox-data kind="subject" from="party:beta"/, qa["items"].first)
+    refute_includes qa["items"].first, "\u202E"
+    assert_empty items("QA")
+    refute @remote.docs.key?("proj.QA.binding"), "peek writes no binding"
+    assert_equal 2, cli(%w[remote sync QA])["roles"].first["written"].size
+    assert_equal 0, cli(%w[remote poll QA --peek])["roles"].first["waiting"]
+  end
+
+  def test_named_readers_keep_their_own_cursors
+    roster("remote_project" => "proj")
+    @remote.deliver("proj.QA", from: "beta", subject: "one")
+    watcher = cli(%w[remote sync QA --reader watcher])
+    assert_equal "watcher", watcher["reader"]
+    b = RemoteInbox.new(root: @root, client: @remote, cwd: Dir.pwd, home: @home, machine: "mac-1")
+    refute_nil b.cursor("QA", "watcher")
+    assert_nil b.cursor("QA"), "the machine's own cursor did not move"
+    assert_equal 0, cli(%w[remote sync QA --peek])["roles"].first["waiting"], "already written, so nothing waits"
+    assert_equal "bad_reader", cli(%w[remote sync QA --reader ../x])["error"]
+  end
+
+  def test_a_pinned_doc_change_is_an_enveloped_notice_and_peek_does_not_record_it
+    roster("remote_project" => "proj", "remote_pinned_doc" => "plan-doc")
+    @remote.put_doc("plan-doc", "v1 text")
+    first = cli(%w[remote sync QA])["pinned"]
+    assert_equal [ "plan-doc", "v1", false ], first.values_at("doc", "version", "changed")
+    @remote.put_doc("plan-doc", "v2 text")
+    @remote.docs["plan-doc"][:by] = "beta"
+    2.times do
+      notice = cli(%w[remote sync QA --peek])["pinned"]["notice"]
+      assert_includes notice, 'from="party:beta"'
+      assert_includes notice, "doc changed (v1 to v2, by beta)"
+      refute_includes notice, "v2 text"
+    end
+    assert cli(%w[remote sync QA])["pinned"]["changed"]
+    refute cli(%w[remote sync QA])["pinned"]["changed"]
+  end
+
+  def test_a_missing_pinned_doc_is_reported_not_fatal
+    roster("remote_project" => "proj", "remote_pinned_doc" => "nope")
+    assert_equal({ "doc" => "nope", "missing" => true }, cli(%w[remote sync QA])["pinned"])
+  end
+
+  def test_init_requires_a_trust_choice_and_writes_it_to_the_roster
+    base = %w[remote init --party alpha --endpoint https://inbox.example.test/]
+    assert_equal "trust_required", cli(base)["error"]
+    assert_equal "bad_party", cli(base + %w[--trusted ../x])["error"]
+    result = cli(base + %w[--trusted beta,gamma])
+    assert_equal [ %w[beta gamma], true ], result.values_at("trusted_parties", "trust_written")
+    assert_equal %w[beta gamma], InboxRoster.trusted_parties(@root)
+    assert_match(/open among parties/, result["access_model"].first)
+    assert_includes result["access_model"][1], "party:beta, party:gamma"
+    assert_equal [], cli(base + %w[--trusted none])["trusted_parties"]
+    assert_empty InboxRoster.trusted_parties(@root)
+  end
+
+  def test_selftest_runs_a_two_party_round_trip_in_process
+    result = cli(%w[remote selftest])
+    assert result["ok"], result.inspect
+    assert_equal [ "whoami", "send", "sync", "doc put and get", "replay rejected", "wrong secret rejected" ],
+                 result["checks"].map { |c| c["check"] }
+    refute File.exist?(File.join(@home, ".claude", "cf", "state", "inbox-remote")), "this machine's state is untouched"
   end
 
   def test_version_check_refuses_a_min_version_that_is_not_a_version

@@ -64,9 +64,9 @@ module InboxRoster
 
   def self.actors(root) = roles(root) + %w[all] + humans(root)
 
-  # Remote parties whose requests are treated like a teammate's. Human-edited
-  # only, like the rest of roster.json; every other party's content is data.
-  # A name is kept only when it matches the remote name rule.
+  # Remote parties whose requests are treated like a teammate's, chosen at
+  # `remote init --trusted` (or hand-edited); every other party's content is
+  # data. A name is kept only when it matches the remote name rule.
   PARTY_NAME = /\A[A-Za-z0-9][A-Za-z0-9._-]{0,63}\z/
 
   def self.trusted_parties(root) = Array(load(root)['trusted_parties']).map(&:to_s).select { |p| p.match?(PARTY_NAME) }
@@ -107,6 +107,17 @@ module InboxRoster
     sessions = roles.each_with_object({}) { |role, memo| memo[role] = '' }
     data = { 'roles' => roles, 'sessions' => sessions, 'humans' => humans,
              'chain' => chain || roles.join(' -> ') }
+    InboxPaths.write_atomically(path(root), JSON.pretty_generate(data))
+    true
+  end
+
+  # Sets trusted_parties, the one roster key `remote init --trusted` writes.
+  # Returns false when there is no roster to write it into.
+  def self.set_trusted_parties(root, parties)
+    data = load(root)
+    return false if data.empty?
+
+    data['trusted_parties'] = parties
     InboxPaths.write_atomically(path(root), JSON.pretty_generate(data))
     true
   end
