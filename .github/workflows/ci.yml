@@ -20,6 +20,8 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
       - uses: ruby/setup-ruby@v1
         with:
           ruby-version: "3.4"
@@ -43,6 +45,8 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
       - uses: ruby/setup-ruby@v1
         with:
           ruby-version: "3.4"
@@ -73,6 +77,7 @@ jobs:
   # count for the ci job to check.
   test:
     name: test (${{ matrix.shard }}/4)
+    timeout-minutes: 25
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
@@ -80,6 +85,8 @@ jobs:
         shard: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
       - uses: ruby/setup-ruby@v1
         with:
           ruby-version: "3.4"
@@ -92,6 +99,7 @@ jobs:
       - name: rake test
         env:
           TEST_SHARD: ${{ matrix.shard }}/4
+          CF_TEST_HANG_SECONDS: "1200"
         run: |
           set -o pipefail
           bundle exec rake test 2>&1 | tee rake-test.log
@@ -112,6 +120,8 @@ jobs:
         working-directory: platform/api
     steps:
       - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v6
         with:
           # The Lambda runtime is nodejs22.x, so CI builds and tests on the
@@ -147,6 +157,8 @@ jobs:
         working-directory: platform/web
     steps:
       - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v6
         with:
           # Nothing pins this build to a runtime the way the API's Lambda does,
