@@ -107,19 +107,36 @@ module InboxRoster
     sessions = roles.each_with_object({}) { |role, memo| memo[role] = '' }
     data = { 'roles' => roles, 'sessions' => sessions, 'humans' => humans,
              'chain' => chain || roles.join(' -> ') }
+    pending = pending_trust(root)
+    data['trusted_parties'] = pending if pending
     InboxPaths.write_atomically(path(root), JSON.pretty_generate(data))
+    FileUtils.rm_f(pending_trust_path(root))
     true
   end
 
   # Sets trusted_parties, the one roster key `remote init --trusted` writes.
-  # Returns false when there is no roster to write it into.
+  # With no roster yet the choice is kept beside where the roster will be,
+  # and write applies it when the roster is created; returns false then.
   def self.set_trusted_parties(root, parties)
     data = load(root)
-    return false if data.empty?
+    if data.empty?
+      FileUtils.mkdir_p(root)
+      InboxPaths.write_atomically(pending_trust_path(root), JSON.generate(parties))
+      return false
+    end
 
     data['trusted_parties'] = parties
     InboxPaths.write_atomically(path(root), JSON.pretty_generate(data))
     true
+  end
+
+  def self.pending_trust_path(root) = File.join(root, 'trusted_parties.pending.json')
+
+  def self.pending_trust(root)
+    parties = JSON.parse(File.read(pending_trust_path(root)))
+    parties.is_a?(Array) ? parties.map(&:to_s).select { |p| p.match?(PARTY_NAME) } : nil
+  rescue Errno::ENOENT, JSON::ParserError
+    nil
   end
 
   # Binds a role to a cross-session SendMessage recipient name. Only called

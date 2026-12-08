@@ -393,7 +393,8 @@ class RemoteInbox
 
         result = InboxRemote::Config.write(endpoint: opts['endpoint'], party: opts['party'])
         written = InboxRoster.set_trusted_parties(InboxStore.root, trusted)
-        emit(out, result.merge('trusted_parties' => trusted, 'trust_written' => written, 'access_model' => access_model(trusted),
+        emit(out, result.merge('trusted_parties' => trusted, 'trust_written' => written,
+                               'trust_pending' => !written, 'access_model' => access_model(trusted),
                                'next' => result['secret_set'] ? 'inbox_store.rb remote whoami' : 'stage the party secret with cf:secret-intake'))
       end
 
@@ -424,10 +425,12 @@ class RemoteInbox
         nil
       end
 
+      # A full address or dotted wire role needs no roster, so a party still
+      # mid-setup can post "blocked on human" as soon as its secret is stored.
       def send_verb(positional, opts, out)
-        return fail(out, 'no_roster') if InboxStore.no_roster?
-
         target = positional[0].to_s
+        return fail(out, 'no_roster') if InboxStore.no_roster? && !target.include?('.')
+
         holder, wire = InboxRemote::Peer.address(target)
         return fail(out, 'bad_address', 'address' => target, 'form' => '<party>/<project>.<ROLE>') if target.include?('/') && !wire&.include?('.')
 

@@ -728,4 +728,24 @@ class InboxRemoteSyncTest < Minitest::Test
     health = JSON.parse(File.read(File.join(@home, ".claude", "cf", "state", "inbox-remote", "proj.watch.watch.json")))
     assert_equal [ Process.pid, "watch" ], health.values_at("pid", "reader")
   end
+
+  def test_send_to_an_address_works_before_any_roster_exists
+    FileUtils.rm_f(File.join(@root, "roster.json"))
+    result = cli([ "remote", "send", "alpha/proj.PLAN", "--subject", "blocked on human: 9" ])
+    assert_equal [ true, "alpha/proj.PLAN" ], result.values_at("sent", "address")
+    assert_equal "no_roster", cli(%w[remote send QA --subject x])["error"]
+  end
+
+  def test_init_trusted_before_any_roster_takes_effect_when_the_roster_is_created
+    FileUtils.rm_f(File.join(@root, "roster.json"))
+    result = cli(%w[remote init --party alpha --endpoint https://inbox.example.test --trusted beta])
+    assert_equal [ false, true ], result.values_at("trust_written", "trust_pending")
+    assert_empty InboxRoster.trusted_parties(@root)
+    InboxStore::CLI.run(%w[init --roles PLAN,QA], out: StringIO.new)
+    assert_equal %w[beta], InboxRoster.trusted_parties(@root)
+    refute File.exist?(InboxRoster.pending_trust_path(@root)), "applied once, then cleared"
+    roster("remote_project" => "proj")
+    @remote.deliver("proj.QA", from: "beta", subject: "now trusted")
+    assert_equal "teammate", InboxStore.frontmatter(File.read(box.sync("QA")["written"].first))["trust"]
+  end
 end

@@ -149,7 +149,8 @@ never read from `.env`, argv or the environment. `remote whoami` confirms the
 setup.
 
 The inbox operator adds a party with
-`inbox_remote_onboard.rb onboard --party <p> --prefix <prefix> --function <name>`.
+`inbox_remote_onboard.rb onboard --party <p> --prefix <prefix> --function <name> --profile <sso> --endpoint <url> --notify <party>/<project>.<ROLE>`.
+It prints numbered steps, each saying who does it (HUMAN or AGENT), names the SSO profile in every AWS step, gives the intake a 4h link (re-run to re-issue), and ends with how a stuck party posts "blocked on human" (`remote send` to an address needs no roster).
 It mints the secret into the operator's cf secret store, never printing it,
 queues a script under `~/.claude/cf/manual/queue/` that puts it into the
 party's Secrets Manager secret and touches the function, and prints the
