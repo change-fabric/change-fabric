@@ -426,7 +426,7 @@ class RoastTest < Minitest::Test
   def test_p0_below_cap_continues_even_with_a_score_of_ten
     d = Roast.decide([ hist(1, 10, [ "P0" ]) ])
     refute d[:stop]
-    refute d[:stop] && d[:blocking]
+    refute d[:blocking]
     assert_equal "open P0 1, P1 0", d[:reason]
     assert_equal 10, d[:score_advisory]
   end
