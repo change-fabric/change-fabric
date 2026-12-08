@@ -330,4 +330,26 @@ class InboxRemoteLambdaTest < Minitest::Test
     assert_equal({ "a" => "s" * 40 }, @secrets)
     assert_includes out, '"party":"b"'
   end
+
+  # redeploy.sh's destroy guard, run with jq over a plan shaped like
+  # `terraform show -json`: a delete of the URL, the table or a party secret
+  # is caught; an in-place update or a function replacement is not.
+  def test_redeploy_refuses_a_plan_that_deletes_a_guarded_resource
+    script = File.read(File.expand_path("../inbox_remote/infra/redeploy.sh", __dir__))
+    filter = script[/^guarded='(.+)'$/, 1]
+    change = ->(type, name, *actions) { { "type" => type, "address" => "#{type}.#{name}", "change" => { "actions" => actions } } }
+    plan = { "resource_changes" => [
+      change.call("aws_secretsmanager_secret", "party[\"alice\"]", "delete"),
+      change.call("aws_dynamodb_table", "inbox", "delete", "create"),
+      change.call("aws_lambda_function_url", "inbox", "update"),
+      change.call("aws_lambda_function", "inbox", "delete", "create"),
+      change.call("aws_secretsmanager_secret", "party[\"bob\"]", "no-op")
+    ] }
+    out = IO.popen([ "jq", "-r", filter ], "r+") do |io|
+      io.write(JSON.generate(plan))
+      io.close_write
+      io.read
+    end
+    assert_equal [ "aws_secretsmanager_secret.party[\"alice\"]", "aws_dynamodb_table.inbox" ], out.split("\n")
+  end
 end
