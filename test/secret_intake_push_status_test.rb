@@ -36,6 +36,66 @@ class SecretIntakePushStatusTest < Minitest::Test
     end
   end
 
+  # Answers whoami as a fixed party, or raises.
+  class FakeInboxClient
+    def initialize(answer) = @answer = answer
+
+    def whoami
+      raise @answer if @answer.is_a?(Exception)
+
+      { "party" => @answer }
+    end
+  end
+
+  def inbox_cli(home, answer)
+    cli = cli_for(FakeAws.new, home: home)
+    cli.instance_variable_set(:@inbox_client_factory, -> { FakeInboxClient.new(answer) })
+    cli
+  end
+
+  def test_an_inbox_push_saves_the_party_secret_and_reports_whoami
+    with_temp_home do |home|
+      staged(home)
+      InboxRemote::Config.write(endpoint: "https://inbox.example.test/", party: "beta")
+      assert_equal 0, inbox_cli(home, "beta").run(%w[push API_TOKEN --to inbox-remote:beta])
+      assert_equal SENTINEL, InboxRemote::Config.load.secret
+      assert_includes @out.string, "saved API_TOKEN as the remote inbox secret for party beta"
+      assert_includes @out.string, "whoami: party beta"
+      refute_includes @out.string + @err.string, SENTINEL
+    end
+  end
+
+  def test_an_inbox_push_before_init_saves_and_names_the_next_step
+    with_temp_home do |home|
+      staged(home)
+      assert_equal 0, inbox_cli(home, "unused").run(%w[push API_TOKEN --to inbox-remote:beta])
+      assert_includes @out.string, "next: inbox_store.rb remote init --party beta"
+    end
+  end
+
+  def test_an_inbox_secret_the_inbox_refuses_exits_3_and_stays_saved
+    with_temp_home do |home|
+      staged(home)
+      InboxRemote::Config.write(endpoint: "https://inbox.example.test/", party: "beta")
+      cli = inbox_cli(home, InboxRemote::Unauthorized.new("no"))
+      assert_equal 3, cli.run(%w[push API_TOKEN --to inbox-remote:beta])
+      assert_includes @err.string, "whoami failed (Unauthorized)"
+      assert_equal SENTINEL, InboxRemote::Config.load.secret
+      refute_includes @out.string + @err.string, SENTINEL
+    end
+  end
+
+  def test_an_inbox_push_refuses_a_short_secret_or_bad_party
+    with_temp_home do |home|
+      project = File.join(home, "project").tap { |dir| FileUtils.mkdir_p(dir) }
+      SecretIntake::StagingStore.new(project: CfProjectIdentity.for(project)).put("SHORT", "too-short", validated_by: "none")
+      assert_equal 3, inbox_cli(home, "beta").run(%w[push SHORT --to inbox-remote:beta])
+      assert_includes @err.string, "nothing saved"
+      staged(home)
+      assert_equal 3, inbox_cli(home, "beta").run(%w[push API_TOKEN --to inbox-remote:../x])
+    end
+  end
+
   def test_push_needs_a_staged_name_and_a_known_destination_kind
     with_temp_home do |home|
       staged(home)
