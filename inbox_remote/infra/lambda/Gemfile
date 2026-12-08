@@ -1,0 +1,5 @@
+source "https://rubygems.org"
+
+# Pure Ruby gems only, so the package has no native build.
+gem "aws-sdk-dynamodb"
+gem "aws-sdk-secretsmanager"
