@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "minitest/autorun"
+require_relative "support/capture_evidence"
 require "digest"
 require "fileutils"
 require "json"
@@ -21,6 +22,8 @@ require_relative "support/lane_invariants"
 # another; checkpoints pulse gently as the token passes; the UX lint is
 # clean; and two captures give identical frames.
 class WalkthroughDiagramLanesCaptureTest < Minitest::Test
+  include CaptureEvidence
+
   FIXTURE = File.expand_path("fixtures/walkthrough/diagram-swimlanes", __dir__)
   CLOCK = LaneInvariants::CLOCK
   STEP_MS = 10
@@ -54,7 +57,7 @@ class WalkthroughDiagramLanesCaptureTest < Minitest::Test
       end
       LaneInvariants.assert_lane_invariants(self, inv, spec, board["viewport"], tag: "fixture")
       assert_equal PrototypeCapture.frame_count(duration), runs[0][:frames].size
-      assert_equal runs[0][:frames], runs[1][:frames], "swimlane frames differ between captures"
+      assert_equal runs[0][:frames], runs[1][:frames], frames_evidence(root, "swimlane frames differ between captures")
       assert_equal runs[0][:probe], runs[1][:probe], "swimlane probe differs between runs"
       runs.each { |r| assert_empty r[:lint] }
 

@@ -35,7 +35,7 @@ module WalkthroughLive
   # 4: input runs through PrototypeCapture::DISPATCH_JS in timeline seq
   # order (a scroll before a move on one frame; an instant scroll or a
   # glide on a missing target fails instead of being skipped).
-  CAPTURE_VERSION = 4
+  CAPTURE_VERSION = 5
   WAIT_UNTIL = %w[domcontentloaded load].freeze
   DEFAULT_WAIT = { 'until' => 'load', 'settle_ms' => 0 }.freeze
   STORAGE_AREAS = %w[sessionStorage localStorage].freeze

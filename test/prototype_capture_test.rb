@@ -271,11 +271,11 @@ class PrototypeCaptureTest < Minitest::Test
       session = FakeSession.new
       PrototypeCapture.capture(session: session, html: "<p/>", interactions: [], duration_ms: 100, out_dir: dir,
                                state: {}, prng_seed: 7, viewport: { "w" => 1280, "h" => 720, "dpr" => 2 })
-      assert_equal [ [ "--disable-lcd-text", "--force-device-scale-factor=2" ] ], session.launches.uniq
+      assert_equal [ [ "--disable-lcd-text", *BrowserlessJs::DETERMINISTIC_RASTER, "--force-device-scale-factor=2" ] ], session.launches.uniq
       assert_includes session.modules.first, "deviceScaleFactor: 2"
       assert_includes session.modules.first, "cursor: none !important"
     end
-    assert_equal [ "--disable-lcd-text" ], BrowserlessJs.capture_launch_args(1)
+    assert_equal [ "--disable-lcd-text", *BrowserlessJs::DETERMINISTIC_RASTER ], BrowserlessJs.capture_launch_args(1)
     html = PrototypeCapture.with_document_scripts("<html><head></head><body></body></html>", prng_seed: 1, state: {})
     assert_includes html, BrowserlessJs::HIDE_CURSOR_SCRIPT
     assert_operator html.index("__cf_no_cursor"), :<, html.index("<body>")

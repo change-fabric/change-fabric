@@ -287,6 +287,57 @@ class ReviewStage1Test < Minitest::Test
     assert_equal [ "failed" ], rows.map(&:status), rows.map(&:detail).inspect
   end
 
+  def tests_row(report) = report.results.find { |row| row.id.start_with?("tests") }
+
+  def ci_suite_repo
+    dir = tmpdir
+    write(dir, "Gemfile", "source 'https://rubygems.org'\n")
+    write(dir, "Rakefile", "require 'rake/testtask'\nRake::TestTask.new(:test)\n")
+    write(dir, ".github/workflows/ci.yml", "jobs:\n  test:\n    steps:\n      - run: bundle exec rake test\n")
+    write(dir, "scripts/widget.rb", "# frozen_string_literal: true\n")
+    write(dir, "test/widget_test.rb", "# frozen_string_literal: true\n")
+    write(dir, "test/other_test.rb", "# frozen_string_literal: true\n")
+    dir
+  end
+
+  def test_when_ci_runs_the_suite_the_push_gate_runs_only_the_changed_tests
+    dir = ci_suite_repo
+    calls = []
+    tools = lambda do |command, _root, _timeout, _env = nil|
+      calls << command
+      Outcome.new(:pass, 0, "", false)
+    end
+    row = tests_row(run_stage1(dir, tools: tools, files: [ "scripts/widget.rb" ]))
+    assert_equal "passed", row.status, row.detail
+    assert_includes row.detail, "the full suite runs in CI"
+    assert_empty calls.grep(/rake test/)
+    targeted = calls.grep(/ruby -w -Itest/)
+    assert_equal 1, targeted.size
+    assert_includes targeted.first, "test/widget_test.rb"
+    refute_includes targeted.first, "test/other_test.rb"
+  end
+
+  def test_a_failing_changed_test_blocks_and_no_mapped_test_passes
+    dir = ci_suite_repo
+    failing = ->(command, _root, _timeout, _env = nil) { Outcome.new(command.include?("ruby -w -Itest") ? :fail : :pass, 1, "test/widget_test.rb:3: boom", false) }
+    assert_equal "failed", tests_row(run_stage1(dir, tools: failing, files: [ "test/widget_test.rb" ])).status
+    row = tests_row(run_stage1(dir, tools: failing, files: [ "Gemfile" ]))
+    assert_equal "passed", row.status
+    assert_includes row.detail, "no test file maps"
+  end
+
+  def test_without_a_ci_suite_the_push_gate_still_runs_the_full_suite
+    dir = ci_suite_repo
+    FileUtils.rm_rf(File.join(dir, ".github"))
+    calls = []
+    tools = lambda do |command, _root, _timeout, _env = nil|
+      calls << command
+      Outcome.new(:pass, 0, "", false)
+    end
+    run_stage1(dir, tools: tools, files: [ "scripts/widget.rb" ])
+    assert_equal 1, calls.grep(/rake test/).size
+  end
+
   def test_actions_lints_only_changed_workflows
     dir = copy_fixture("gha_injection")
     calls = []

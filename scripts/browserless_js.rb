@@ -26,13 +26,19 @@ module BrowserlessJs
 
   module_function
 
+  # Chromium may redraw only the damaged part of a tile, and what it redraws
+  # then depends on which earlier frames it happened to present. Under host
+  # load two captures of one scene differed in the anti-aliasing of static
+  # strokes beside a moving dot. These flags make every frame a full raster.
+  DETERMINISTIC_RASTER = %w[--disable-partial-raster --disable-checker-imaging].freeze
+
   # Chromium launch flags for a frame capture. Text renders with grayscale
   # antialiasing: LCD subpixel text carries colored fringes that 4:2:0
   # chroma smears into soft halos. A scale above 1 launches the browser at
   # that device scale factor, because headless screencast frames and raw
   # CDP screenshots ignore the emulated dpr and stay at CSS px otherwise.
   def capture_launch_args(scale = 1)
-    args = [ '--disable-lcd-text' ]
+    args = [ '--disable-lcd-text', *DETERMINISTIC_RASTER ]
     args << "--force-device-scale-factor=#{scale}" if scale.to_f > 1
     args
   end
