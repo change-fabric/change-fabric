@@ -20,16 +20,28 @@ class HangWatchdogTest < Minitest::Test
     assert_includes out, "stuck_here"
   end
 
-  def test_without_the_variable_nothing_is_armed
-    out, status = run_ruby({ "CF_TEST_HANG_SECONDS" => nil }, "puts Thread.list.size")
-    assert_equal 0, status.exitstatus
-    assert_equal "1", out.strip
+  def test_an_unset_zero_negative_or_non_numeric_limit_arms_nothing
+    [ nil, "", "0", "-5", "abc" ].each do |value|
+      out, status = run_ruby({ "CF_TEST_HANG_SECONDS" => value }, "puts Thread.list.size")
+      assert_equal 0, status.exitstatus, "limit #{value.inspect}"
+      assert_equal "1", out.strip, "limit #{value.inspect}"
+    end
   end
 
-  def test_dump_names_every_thread
+  def parked_helper(queue)
+    queue.pop
+  end
+
+  def test_dump_includes_a_thread_other_than_the_caller
+    queue = Queue.new
+    helper = Thread.new { parked_helper(queue) }
+    Thread.pass until helper.status == "sleep"
     io = StringIO.new
     HangWatchdog.dump(io)
-    assert_includes io.string, "[hang-watchdog] thread"
+    assert_includes io.string, "parked_helper"
     assert_includes io.string, __method__.to_s
+  ensure
+    queue << :done
+    helper.join
   end
 end
