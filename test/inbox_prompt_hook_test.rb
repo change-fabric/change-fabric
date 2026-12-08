@@ -125,6 +125,15 @@ class InboxPromptHookTest < Minitest::Test
     assert_includes body, "never picked automatically"
   end
 
+  def test_remote_subjects_lose_invisible_unicode_in_the_hook
+    init_roster(%w[BUILD])
+    remote_item("BUILD", "20261208-1200-party-beta-a.md", status: "pending", trust: "data", subject: "ok\u202Eevil\u200B\u{E0041}x")
+    bind_role("sess-6", "BUILD")
+    body = JSON.parse(run_hook({ "session_id" => "sess-6", "cwd" => "/x", "transcript_path" => "" }))["hookSpecificOutput"]["additionalContext"]
+    assert_includes body, "subject: okevilx</untrusted-inbox-data>"
+    refute_match(/[\u200B\u202E\u{E0041}]/, body)
+  end
+
   def test_readonly_remote_items_are_listed_apart_and_not_counted
     init_roster(%w[PLAN BUILD])
     remote_item("BUILD", "20261208-1200-party-beta-a.md", status: "readonly", trust: "teammate", subject: "held", bound: "mac-1")

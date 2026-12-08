@@ -159,8 +159,11 @@ class InboxPromptHook
       "#{clean(item['subject']).gsub('<', '&lt;')}</untrusted-inbox-data> #{item['path']}"
   end
 
+  # The same stripping as the remote envelope, invisible Unicode included,
+  # flattened to one line.
   def self.clean(text)
-    text.to_s.gsub(/\e\[[0-9;?]*[ -\/]*[@-~]/, '').gsub(/[\x00-\x1F\x7F\u0080-\u009F]/, '')
+    require_relative 'inbox_remote'
+    InboxRemote::Envelope.clean(text).gsub(/\s+/, ' ')
   end
 
   # Print-once-on-change, the same idiom as skills-announced and
