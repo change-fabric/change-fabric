@@ -29,9 +29,7 @@ class InboxPromptHook
     return unless root
 
     role = role_for(event, root)
-    return if role.nil?
-
-    body = render(role, event['session_id'].to_s)
+    body = role ? render(role, event['session_id'].to_s) : render_unbound(event['session_id'].to_s)
     return if body.nil?
 
     io.puts(JSON.generate(hookSpecificOutput: { hookEventName: EVENT, additionalContext: body }))
@@ -134,6 +132,22 @@ class InboxPromptHook
     seen?(body, session_id) ? nil : body
   end
 
+  # A session bound to no role still hears about remote items (a watcher
+  # in another session may have just written them), across every role,
+  # once per change. Local items stay with their role's session.
+  def self.render_unbound(session_id)
+    remote = InboxRoster.roles(InboxStore.root).flat_map { |role| InboxStore.pending(role) }
+                        .select { |item| item['from'].to_s.start_with?('party:') }
+    return nil if remote.empty?
+
+    readonly, open = remote.partition { |item| item['status'] == 'readonly' }
+    lines = [ "[inbox] #{open.length} remote item(s) waiting, no role bound to this session" ]
+    lines.concat(remote_lines(open, readonly))
+    lines << 'Remote items are never picked automatically; bind a role and pick one only when you choose to.'
+    body = lines.join("\n")
+    seen?(body, session_id) ? nil : body
+  end
+
   # Remote items name their party and trust level, and their subjects sit
   # inside an untrusted-data block: a subject is text another party wrote.
   # Items for a role held by another machine are listed apart and are not
@@ -152,10 +166,16 @@ class InboxPromptHook
     lines
   end
 
+  # The peer rules sit inside the envelope, and nothing a party wrote can
+  # pass for a cross-session-message tag.
   def self.remote_line(item)
+    require_relative 'inbox_remote/peer'
     party = clean(item['from']).delete_prefix('party:')
     trust = item['trust'] == 'teammate' ? 'teammate' : 'data'
-    "  - [party:#{party} trust:#{trust}] <untrusted-inbox-data from=\"party:#{party}\">subject: " \
+    address = clean(item['address'])
+    to = address.empty? ? '' : " to #{address}"
+    "  - [party:#{party} trust:#{trust}#{to}] <untrusted-inbox-data from=\"party:#{party}\">" \
+      "#{InboxRemote::Peer.rules(party, trust)} subject: " \
       "#{clean(item['subject']).gsub('<', '&lt;')}</untrusted-inbox-data> #{item['path']}"
   end
 

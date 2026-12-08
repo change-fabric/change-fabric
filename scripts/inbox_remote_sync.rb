@@ -6,6 +6,7 @@ require 'securerandom'
 require 'fileutils'
 require 'time'
 require_relative 'inbox_remote'
+require_relative 'inbox_remote/peer'
 require_relative 'inbox_roster'
 require_relative 'inbox_paths'
 
@@ -61,6 +62,23 @@ class RemoteInbox
     host = Socket.gethostname.to_s.split('.').first.to_s.gsub(/[^A-Za-z0-9-]/, '-')
     "#{host.empty? ? 'host' : host}-#{File.read(path).strip}"
   end
+
+  # Every surfaced remote text goes through here: an untrusted-inbox-data
+  # envelope naming the party, the peer rules stated inside it, and any
+  # cross-session-message tag in the text escaped.
+  # The address, when given, is a line inside the envelope (an attribute
+  # would lose its slash).
+  def self.surface(kind, party, text, trusted:, address: nil, **meta)
+    trust = trusted.include?(InboxRemote::Envelope.attr(party)) ? 'teammate' : 'data'
+    head = InboxRemote::Peer.rules(InboxRemote::Envelope.attr(party), trust)
+    head += "\naddress: #{address}" if address
+    InboxRemote::Envelope.wrap(kind, party, "#{head}\n#{text}", meta.merge(trust: trust))
+  end
+
+  def surface(kind, party, text, **meta) = RemoteInbox.surface(kind, party, text, trusted: trusted_parties, **meta)
+
+  # This machine's address for a role: `<party>/<project>.<ROLE>`.
+  def address(role) = InboxRemote::Peer.format_address(InboxRemote::Envelope.attr(@client.config.party), InboxRemote::Envelope.attr(wire_role(role)))
 
   # A local roster role maps to `<project>.<ROLE>`; a name that already has a
   # dot is a full wire role (another project's role) and is used as given.
@@ -168,8 +186,18 @@ class RemoteInbox
     written = []
     skipped = 0
     since = cursor(role, reader)
+    failed = nil
     loop do
-      page = @client.poll(wire_role(role), since: since, limit: PAGE)
+      # A later page that fails must not hide the pages already written and
+      # moved past: the result carries them, with the failure named.
+      page = begin
+        @client.poll(wire_role(role), since: since, limit: PAGE)
+      rescue InboxRemote::Error => e
+        raise if written.empty?
+
+        failed = e.class.name.split('::').last
+        break
+      end
       messages = Array(page['messages'])
       messages.each do |message|
         key = InboxRemote::Envelope.attr(message['cursor'])
@@ -187,6 +215,7 @@ class RemoteInbox
     { 'role' => role, 'wire_role' => wire_role(role), 'written' => written, 'skipped' => skipped,
       'bound' => bind[:bound], 'bound_machine' => bind[:machine], 'cursor' => cursor(role, reader) }
       .tap { |r| r['warning'] = (@warnings || {})[role] if (@warnings || {})[role] }
+      .tap { |r| r['failed_error'] = failed if failed }
   end
 
   # What sync would write, without writing it: no item, no cursor move and
@@ -201,7 +230,7 @@ class RemoteInbox
       messages.each do |m|
         next if seen.include?(InboxRemote::Envelope.attr(m['cursor']))
 
-        waiting << InboxRemote::Envelope.wrap('subject', m['from'], one_line(m['subject']), cursor: m['cursor'])
+        waiting << surface('subject', m['from'], one_line(m['subject']), cursor: m['cursor'], address: address(role))
       end
       next_cursor = page['cursor'].to_s
       break if messages.size < PAGE || next_cursor.empty? || next_cursor == since
@@ -229,10 +258,13 @@ class RemoteInbox
     result = { 'doc' => name, 'version' => version, 'updated_by' => by, 'changed' => !before.nil? && before != version }
     return result unless result['changed']
 
-    result.merge('notice' => InboxRemote::Envelope.wrap('notice', by, "doc changed (#{before} to #{version}, by #{by})", name: name))
+    result.merge('notice' => surface('notice', by, "doc changed (#{before} to #{version}, by #{by})", name: name))
   rescue InboxRemote::NotFound
     { 'doc' => name, 'missing' => true }
   end
+
+  # remote watch's own heartbeat; never the Pulse watcher's watcher.json.
+  def watch_health_path(reader) = File.join(@home, '.claude', 'cf', 'state', 'inbox-remote', "#{project}.#{reader}.watch.json")
 
   def pinned_path(name) = File.join(@home, '.claude', 'cf', 'state', 'inbox-remote', "#{project}.#{name}.pinned")
 
@@ -277,13 +309,14 @@ class RemoteInbox
     path = unique(File.join(inbox_dir(role), "#{stamp}-party-#{party.tr('.', '-')}-#{slug.empty? ? 'message' : slug}.md"))
     front = { 'from' => "party:#{party}", 'to' => role, 'subject' => subject, 'refs' => '',
               'status' => status, 'trust' => trust, 'remote_cursor' => InboxRemote::Envelope.attr(message['cursor']),
-              'remote_created' => InboxRemote::Envelope.attr(message['created']) }
+              'remote_created' => InboxRemote::Envelope.attr(message['created']),
+              'address' => address(role) }
     front['bound_machine'] = InboxRemote::Envelope.attr(bind[:machine]) unless bind[:bound]
     text = +"---\n"
     front.each { |k, v| text << "#{k}: #{v}\n" }
     text << "---\n\n"
-    text << InboxRemote::Envelope.wrap('message', party, "subject: #{message['subject']}\n---\n#{body}",
-                                       role: wire_role(role), trust: trust, cursor: message['cursor'])
+    text << surface('message', party, "subject: #{message['subject']}\n---\n#{body}",
+                    role: wire_role(role), cursor: message['cursor'], address: address(role))
     InboxPaths.write_atomically(path, text)
     path
   end
@@ -307,8 +340,9 @@ class RemoteInbox
     UPGRADE_BREW = 'brew update && brew upgrade change-fabric && change-fabric-install'
     UPGRADE_CHECKOUT = 'git pull --ff-only && ruby install.rb (in your change-fabric checkout)'
     USAGE = 'remote init --party P --endpoint URL --trusted A,B|none | remote whoami | remote selftest | ' \
-            'remote send <ROLE> --subject S [--body-file F] [--refs R] | ' \
+            'remote send <ROLE>|<party>/<project>.<ROLE> --subject S [--body-file F] [--refs R] | ' \
             'remote sync [<ROLE>] [--peek] [--reader NAME] | remote poll [<ROLE>] [--peek] [--reader NAME] | ' \
+            'remote watch [--interval S] [--ttl S] [--reader NAME] [--print] [--pulse-session ID] | ' \
             'remote bind <ROLE> --take | remote doc get <NAME> | remote doc put <NAME> --file F | remote version-check'
     INSTALL_RECORD = File.join('.local', 'share', 'change-fabric', 'installation.json')
 
@@ -330,6 +364,7 @@ class RemoteInbox
         when 'send' then send_verb(positional, opts, out)
         when 'sync', 'poll' then sync(positional, opts, out)
         when 'selftest' then selftest(out)
+        when 'watch' then watch(opts, out)
         when 'bind' then bind(positional, opts, out)
         when 'doc' then doc(positional, opts, out)
         when 'version-check' then version_check(out)
@@ -392,12 +427,17 @@ class RemoteInbox
       def send_verb(positional, opts, out)
         return fail(out, 'no_roster') if InboxStore.no_roster?
 
-        role = roster_role!(positional[0].to_s.then { |r| r.include?('.') ? r : r.upcase }, out) or return
+        target = positional[0].to_s
+        holder, wire = InboxRemote::Peer.address(target)
+        return fail(out, 'bad_address', 'address' => target, 'form' => '<party>/<project>.<ROLE>') if target.include?('/') && !wire&.include?('.')
+
+        role = wire || roster_role!(target.then { |r| r.include?('.') ? r : r.upcase }, out) or return
         return fail(out, 'missing_subject', 'usage' => USAGE) if opts['subject'].to_s.strip.empty?
 
         box = inbox
         created = box.send_message(role, subject: opts['subject'], body: InboxStore::CLI.read_body_file(opts), refs: opts['refs'])
-        emit(out, 'sent' => true, 'wire_role' => box.wire_role(role), 'cursor' => InboxRemote::Envelope.attr(created['cursor']))
+        result = { 'sent' => true, 'wire_role' => box.wire_role(role), 'cursor' => InboxRemote::Envelope.attr(created['cursor']) }
+        emit(out, holder ? result.merge('address' => InboxRemote::Peer.format_address(holder, wire)) : result)
       end
 
       # Never picks: sync only writes items. A role held by another machine
@@ -420,6 +460,48 @@ class RemoteInbox
         pinned = box.pinned(record: !peek)
         emit(out, pinned ? result.merge('pinned' => pinned) : result)
       end
+
+      # Background watcher; see InboxRemoteWatch. Exit code carried in the
+      # line (0 items landed, 7 timeout, 13 remote down, 2 setup).
+      def watch(opts, out)
+        return fail(out, 'no_roster') if InboxStore.no_roster?
+
+        reader = (opts['reader'] || 'watch').to_s
+        return fail(out, 'bad_reader', 'reader' => reader, 'exit_code' => 2) unless reader.match?(InboxRemote::NAME)
+
+        interval = seconds(opts, 'interval', 60, 10..)
+        ttl = seconds(opts, 'ttl', 14_400, ..WATCH_MAX_TTL)
+        bad = { 'interval' => interval, 'ttl' => ttl }.find { |_, v| v.is_a?(String) }
+        return fail(out, "bad_#{bad[0]}", 'message' => bad[1], 'exit_code' => 2) if bad
+
+        require_relative 'inbox_remote_watch'
+        box = inbox
+        code, payload = InboxRemoteWatch.new(box: box, roles: InboxStore.roles, reader: reader,
+                                             health_path: box.watch_health_path(reader),
+                                             interval: interval, ttl: ttl,
+                                             print: opts['print'] == true, out: out, pulse_session: opts['pulse-session'],
+                                             **watch_seams).run
+        emit(out, payload.merge('exit_code' => code))
+      end
+
+      WATCH_MAX_TTL = 86_400
+
+      # A number of seconds within range, or a String saying what is wrong.
+      def seconds(opts, key, default, range)
+        return default unless opts.key?(key)
+
+        value = Float(opts[key].to_s, exception: false)
+        return "--#{key} needs a number of seconds" unless value&.finite? && value.positive?
+        return "--#{key} must be at least #{range.begin.to_i}s" if range.begin && value < range.begin
+        return "--#{key} must be at most #{range.end.to_i}s (24h)" if range.end && value > range.end
+
+        value
+      end
+
+      # Tests set clock and sleeper.
+      attr_writer :watch_seams
+
+      def watch_seams = @watch_seams || {}
 
       # A two-party round trip against the in-process handler and an
       # in-memory store, in throwaway directories. No network, no AWS, and
@@ -449,7 +531,8 @@ class RemoteInbox
           d = client.get_doc(name.to_s)
           emit(out, 'name' => name, 'version' => InboxRemote::Envelope.attr(d.version),
                     'updated_by' => InboxRemote::Envelope.attr(d.updated_by),
-                    'envelope' => InboxRemote::Envelope.wrap('doc', d.updated_by, d.text, name: name, version: d.version))
+                    'envelope' => RemoteInbox.surface('doc', d.updated_by, d.text, trusted: InboxRoster.trusted_parties(InboxStore.root),
+                                                                                     name: name, version: d.version))
         when 'put'
           file = opts['file'].to_s
           return fail(out, 'no_such_file', 'file' => file) unless File.file?(file)

@@ -19,7 +19,7 @@ class PulseWatch
   TIMEOUT = 7
   CODES = { 'stall' => 10, 'over_budget' => 11, 'pass_overrun' => 12, 'flat_state' => 14, 'interval' => 15, 'events' => 16 }.freeze
   EVENTS = %w[pr_opened pr_merged pr_parked ci_red gate_verdict retry_started round_started phase_boundary
-              resource_gate_fail run_result].freeze
+              resource_gate_fail run_result inbox_items].freeze
   COALESCE_S = 300
   DISPATCH_DOWN = 13
   MAX_FAILED_STARTS = 3

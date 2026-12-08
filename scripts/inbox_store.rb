@@ -131,7 +131,7 @@ module InboxStore
                'status' => meta['status'] || 'pending' }
       # Remote items carry their trust level and, when another machine holds
       # the role, the machine that does.
-      %w[trust bound_machine].each { |key| item[key] = meta[key] if meta[key] }
+      %w[trust bound_machine address].each { |key| item[key] = meta[key] if meta[key] }
       item
     end
   rescue StandardError
@@ -278,7 +278,7 @@ module InboxStore
       emit(out, 'root' => InboxStore.root, 'source' => InboxStore.root_source)
     end
 
-    BOOLEAN_FLAGS = %w[blocked json peek remote take].freeze
+    BOOLEAN_FLAGS = %w[blocked json peek print remote take].freeze
 
     def self.parse(argv)
       positional = []
@@ -411,9 +411,11 @@ module InboxStore
     def self.enveloped(item)
       return item unless item['from'].to_s.start_with?('party:')
 
-      require_relative 'inbox_remote'
+      require_relative 'inbox_remote_sync'
       text = "subject: #{item['subject']}\nrefs: #{item['refs']}"
-      item.except('subject', 'refs').merge('untrusted' => InboxRemote::Envelope.wrap('item', item['from'].delete_prefix('party:'), text))
+      envelope = RemoteInbox.surface('item', item['from'].delete_prefix('party:'), text,
+                                     trusted: InboxRoster.trusted_parties(InboxStore.root), **{ address: item['address'] }.compact)
+      item.except('subject', 'refs').merge('untrusted' => envelope)
     end
 
     def self.list(opts, out)
@@ -552,5 +554,6 @@ end
 
 if __FILE__ == $PROGRAM_NAME
   response = InboxStore::CLI.run(ARGV)
+  exit(response['exit_code']) if response.is_a?(Hash) && response['exit_code'].is_a?(Integer)
   exit(response.is_a?(Hash) && response.key?('error') ? 1 : 0)
 end
