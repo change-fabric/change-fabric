@@ -66,6 +66,22 @@ class SecretIntakeTeardownTest < Minitest::Test
     end
   end
 
+  def test_a_rerun_after_a_lapsed_link_says_so_and_issues_a_new_one
+    with_temp_home do |home|
+      ticks = [ Time.utc(2030, 1, 1, 12, 10), Time.utc(2030, 1, 1, 17) ]
+      poller = SecretIntake::Poller.new(clock: -> { ticks.size > 1 ? ticks.shift : ticks.first }, sleeper: ->(_) { })
+      argv = %w[intake --name CF_INBOX_SECRET --ttl 4h]
+      assert_equal 4, cli_for(FakeAws.new(responses: { "head-object" => not_found }), home: home, poller: poller).run(argv)
+      assert_includes @err.string, "Re-run the same command for a new link"
+      refute_includes @out.string, "lapsed"
+      assert_equal 0, cli_for(FakeAws.new(responses: { "head-object" => ok }), home: home).run(argv)
+      assert_match(/the previous link for CF_INBOX_SECRET lapsed at 2030-01-01T\d\d:\d\d:\d\dZ; this is a new link/, @out.string)
+      assert_includes @out.string, "expires 16:00 UTC", "the 4h expiry is stated up front"
+      assert_equal 0, cli_for(FakeAws.new(responses: { "head-object" => ok }), home: home).run(argv)
+      refute_includes @out.string, "lapsed", "the note is shown once"
+    end
+  end
+
   def test_interrupt_tears_down
     with_temp_home do |home|
       poller = Object.new

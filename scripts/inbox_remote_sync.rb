@@ -424,10 +424,12 @@ class RemoteInbox
         nil
       end
 
+      # A full address or dotted wire role needs no roster, so a party still
+      # mid-setup can post "blocked on human" as soon as its secret is stored.
       def send_verb(positional, opts, out)
-        return fail(out, 'no_roster') if InboxStore.no_roster?
-
         target = positional[0].to_s
+        return fail(out, 'no_roster') if InboxStore.no_roster? && !target.include?('.')
+
         holder, wire = InboxRemote::Peer.address(target)
         return fail(out, 'bad_address', 'address' => target, 'form' => '<party>/<project>.<ROLE>') if target.include?('/') && !wire&.include?('.')
 

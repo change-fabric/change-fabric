@@ -728,4 +728,11 @@ class InboxRemoteSyncTest < Minitest::Test
     health = JSON.parse(File.read(File.join(@home, ".claude", "cf", "state", "inbox-remote", "proj.watch.watch.json")))
     assert_equal [ Process.pid, "watch" ], health.values_at("pid", "reader")
   end
+
+  def test_send_to_an_address_works_before_any_roster_exists
+    FileUtils.rm_f(File.join(@root, "roster.json"))
+    result = cli([ "remote", "send", "alpha/proj.PLAN", "--subject", "blocked on human: 9" ])
+    assert_equal [ true, "alpha/proj.PLAN" ], result.values_at("sent", "address")
+    assert_equal "no_roster", cli(%w[remote send QA --subject x])["error"]
+  end
 end

@@ -2,6 +2,7 @@
 # frozen_string_literal: true
 
 require 'optparse'
+require 'fileutils'
 require 'tempfile'
 require 'time'
 require_relative 'cf_project_identity'
@@ -166,9 +167,10 @@ module SecretIntake
       get_url = presigner.url('GET', bucket.name, IntakeBucket::PAGE_KEY, expires: expires)
       deadline = @clock.call + expires
       bucket.upload_page(@renderer.render(put_url: put_url, name: opts[:name], expires_at: deadline))
+      lapsed_before(opts[:name])
       announce_link(get_url, opts, deadline)
       @out.flush if @out.respond_to?(:flush)
-      return timed_out unless @poller.wait(deadline) { bucket.arrived? }
+      return timed_out(opts[:name], deadline) unless @poller.wait(deadline) { bucket.arrived? }
 
       receive(bucket, opts)
     end
@@ -187,10 +189,23 @@ module SecretIntake
       end
     end
 
-    def timed_out
-      say_err('secret_intake: no upload before the link expired; nothing staged')
+    # A lapsed link leaves a note (name and time, never a value), so a re-run
+    # of the same command says the old link lapsed as it issues the new one.
+    def timed_out(name, deadline)
+      FileUtils.mkdir_p(File.dirname(lapse_path(name)))
+      File.write(lapse_path(name), deadline.utc.iso8601)
+      say_err("secret_intake: no upload before the link expired; nothing staged. Re-run the same command for a new link.")
       EXIT_TIMEOUT
     end
+
+    def lapsed_before(name)
+      return unless File.file?(lapse_path(name))
+
+      say("the previous link for #{name} lapsed at #{File.read(lapse_path(name)).strip}; this is a new link")
+      File.delete(lapse_path(name))
+    end
+
+    def lapse_path(name) = File.join(Dir.home, '.claude', 'cf', 'state', 'secret-intake', "#{project.slug}-#{name}.lapsed")
 
     # Downloads to a 0600 temp, validates, stages, and shreds the temp.
     def receive(bucket, opts)

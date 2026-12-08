@@ -80,7 +80,8 @@ else's.
 
    ```
    ruby ~/.claude/cf/bin/inbox_remote_onboard.rb onboard --party alice \
-     --prefix <prefix> --function <prefix>-agent-inbox [--profile P] [--region R]
+     --prefix <prefix> --function <prefix>-agent-inbox --profile <sso profile> \
+     --endpoint <https url> --notify <party>/<project>.<ROLE> [--party-profile P] [--region R]
    ```
 
    It mints a 48-byte secret into the operator's cf secret store and queues

@@ -8,11 +8,13 @@ require 'securerandom'
 require 'shellwords'
 require_relative 'inbox_remote'
 require_relative 'cf_secret_store'
+require_relative 'inbox_remote/peer'
 
 # Onboards a new remote inbox party, run by the inbox operator:
 #
 #   inbox_remote_onboard.rb onboard --party <p> --prefix <prefix> --function <name>
-#                                   [--profile P] [--region R]
+#     --profile <operator SSO profile> --endpoint <https url> --notify <party>/<project>.<ROLE>
+#     [--party-profile <the new party's SSO profile>] [--region R]
 #
 # It mints a 48-byte random secret into the operator's cf secret store
 # (0600, never printed), and queues a manual script under
@@ -24,12 +26,22 @@ require_relative 'cf_secret_store'
 # only through the approval path (approval_console.rb request --type
 # run-script, then scripts/cf_run_approved.rb). This command touches no AWS
 # resource itself.
+#
+# The printed steps are numbered and say who does each one: every paste, tap
+# and sign-in is its own human step, every AWS step names its SSO profile,
+# no step goes through an env file or any file the agent cannot write, and
+# the new party can post "blocked on human" to --notify once its secret is
+# stored.
 module InboxRemoteOnboard
+  INTAKE_TTL = '4h'
   SECRET_BYTES = 48
   PREFIX = %r{\A[A-Za-z0-9][A-Za-z0-9/_+=.@-]{0,100}\z}
   FUNCTION = /\A[A-Za-z0-9_-]{1,64}\z/
   REGION = /\A[a-z]{2}(-[a-z]+)+-\d\z/
   PROFILE = /\A[A-Za-z0-9_.-]{1,64}\z/
+
+  USAGE = 'usage: inbox_remote_onboard.rb onboard --party P --prefix PREFIX --function NAME --profile SSO_PROFILE ' \
+          '--endpoint https://... --notify <party>/<project>.<ROLE> [--party-profile SSO_PROFILE] [--region R]'
 
   module_function
 
@@ -40,12 +52,16 @@ module InboxRemoteOnboard
   def script_path(party, home = Dir.home) = File.join(queue_dir(home), "inbox-onboard-#{party}.sh")
 
   # Returns the handoff as a hash; raises ArgumentError on a bad option.
-  def onboard(party:, prefix:, function:, profile: nil, region: 'us-east-1', home: Dir.home)
+  def onboard(party:, prefix:, function:, profile:, endpoint:, notify:, party_profile: nil, region: 'us-east-1', home: Dir.home)
+    party_profile ||= profile
     check!(party, InboxRemote::NAME, 'party')
     check!(prefix, PREFIX, 'prefix')
     check!(function, FUNCTION, 'function')
     check!(region, REGION, 'region')
-    check!(profile, PROFILE, 'profile') if profile
+    check!(profile, PROFILE, 'profile')
+    check!(party_profile, PROFILE, 'party-profile')
+    check!(endpoint, %r{\Ahttps://[A-Za-z0-9.-]+(?::\d+)?/?\z}, 'endpoint')
+    raise ArgumentError, "bad --notify: #{notify.inspect} (want <party>/<project>.<ROLE>)" unless InboxRemote::Peer.address(notify)&.last&.include?('.')
 
     CfSecretStore.ensure_dir(InboxRemote::Config::SLUG)
     CfSecretStore.atomic_write(minted_path(party), SecureRandom.urlsafe_base64(SECRET_BYTES))
@@ -53,8 +69,10 @@ module InboxRemoteOnboard
     path = script_path(party, home)
     File.write(path, script(party: party, prefix: prefix, function: function, profile: profile, region: region))
     File.chmod(0o700, path)
-    { 'party' => party, 'secret_id' => "#{prefix}/agent-inbox/secret/#{party}", 'queued_script' => path,
-      'steps' => steps(party, path) }
+    secret_id = "#{prefix}/agent-inbox/secret/#{party}"
+    { 'party' => party, 'secret_id' => secret_id, 'queued_script' => path, 'intake_ttl' => INTAKE_TTL,
+      'steps' => steps(party: party, path: path, secret_id: secret_id, profile: profile, party_profile: party_profile,
+                       region: region, endpoint: endpoint, notify: notify) }
   end
 
   def check!(value, shape, what)
@@ -62,7 +80,7 @@ module InboxRemoteOnboard
   end
 
   def script(party:, prefix:, function:, profile:, region:)
-    aws = [ 'aws', *([ '--profile', profile ] if profile), '--region', region ].shelljoin
+    aws = [ 'aws', '--profile', profile, '--region', region ].shelljoin
     secret_id = "#{prefix}/agent-inbox/secret/#{party}"
     minted = minted_path(party)
     <<~SH
@@ -85,27 +103,49 @@ module InboxRemoteOnboard
     SH
   end
 
-  def steps(party, path)
+  # Numbered, each naming who does it. HUMAN steps are the paste, tap and
+  # sign-in moments; AGENT steps are commands an agent session runs.
+  def steps(party:, path:, secret_id:, profile:, party_profile:, region:, endpoint:, notify:)
+    operator = InboxRemote::Peer.address(notify).first
+    bin = '~/.claude/cf/bin'
     [
-      "1. Run #{path} through the approval path: approval_console.rb request --type run-script, then scripts/cf_run_approved.rb.",
-      "2. Give party #{party} the secret from Secrets Manager over a private channel (a password manager share), never chat.",
-      "3. On the new party's machine: secret_intake.rb intake --name CF_INBOX_SECRET, then " \
-      "secret_intake.rb push CF_INBOX_SECRET --to inbox-remote:#{party}.",
-      "4. There: inbox_store.rb remote init --party #{party} --endpoint <https url>, then inbox_store.rb remote whoami."
-    ]
+      "HUMAN (operator): sign in to AWS: aws sso login --profile #{profile}",
+      "AGENT (operator): ruby #{bin}/approval_console.rb request --type run-script --script #{path} " \
+      "--title 'onboard party #{party}' --no-wait, then approval_console.rb record <id> in the background.",
+      'HUMAN (operator): approve that run-script request on your phone.',
+      "AGENT (operator): ruby scripts/cf_run_approved.rb --profile #{profile} #{path} " \
+      "(puts the secret into #{secret_id} with --profile #{profile} --region #{region}).",
+      "HUMAN (operator): in the AWS console as profile #{profile}, region #{region}, copy secret #{secret_id} into a " \
+      "password manager share for party #{party}. Never paste it in chat.",
+      "HUMAN (party #{party}): sign in to AWS on your machine: aws sso login --profile #{party_profile}",
+      "AGENT (party #{party}): ruby #{bin}/inbox_store.rb remote init --party #{party} --endpoint #{endpoint} --trusted #{operator}",
+      "AGENT (party #{party}): ruby #{bin}/secret_intake.rb intake --name CF_INBOX_SECRET --profile #{party_profile} " \
+      "--region #{region} --ttl #{INTAKE_TTL}. The link expires #{INTAKE_TTL} after it is issued (the run prints the time). " \
+      'If it lapses, re-run this same command: it issues a new link and says the old one lapsed.',
+      "HUMAN (party #{party}): open the file that intake printed and paste the secret from the password manager share.",
+      "AGENT (party #{party}): ruby #{bin}/secret_intake.rb push CF_INBOX_SECRET --to inbox-remote:#{party} " \
+      "(it prints whoami: party #{party}).",
+      "If party #{party} is stuck on a human step from here on, its agent posts: ruby #{bin}/inbox_store.rb remote send " \
+      "#{notify} --subject 'blocked on human: <step number>' (works once the secret is stored, before any roster setup)."
+    ].each_with_index.map { |step, i| "#{i + 1}. #{step}" }
   end
 
   def run(argv, out: $stdout, err: $stderr)
     verb = argv.first
     opts = {}
     OptionParser.new do |o|
-      %w[party prefix function profile region].each { |k| o.on("--#{k} VALUE") { |v| opts[k.to_sym] = v } }
+      %w[party prefix function profile party-profile endpoint notify region].each do |k|
+        o.on("--#{k} VALUE") { |v| opts[k.tr('-', '_').to_sym] = v }
+      end
     end.parse!(argv.drop(1))
-    unless verb == 'onboard' && opts[:party] && opts[:prefix] && opts[:function]
-      err.puts('usage: inbox_remote_onboard.rb onboard --party P --prefix PREFIX --function NAME [--profile P] [--region R]')
+    unless verb == 'onboard' && %i[party prefix function profile endpoint notify].all? { |k| opts[k] }
+      err.puts(USAGE)
       return 1
     end
-    out.puts(JSON.generate(onboard(**opts)))
+    result = onboard(**opts)
+    out.puts(JSON.generate(result))
+    # The steps again as plain numbered lines, so none is left implied.
+    result['steps'].each { |step| out.puts(step) }
     0
   rescue ArgumentError, OptionParser::ParseError => e
     err.puts("inbox_remote_onboard: #{e.message}")
