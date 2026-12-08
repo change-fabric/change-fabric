@@ -207,7 +207,7 @@ class InboxRemoteClientTest < Minitest::Test
       [ 413, { "error" => "too_large", "max_bytes" => 65_536 } ] => InboxRemote::TooLarge,
       [ 500, { "error" => "internal" } ] => InboxRemote::ServerError
     }.each do |(code, body), klass|
-      assert_raises(klass, "#{code}") { client(ok(body, code: code)).whoami }
+      assert_raises(klass, "#{code}") { client(ok(body, code: code), ok(body, code: code)).whoami }
     end
   end
 
@@ -237,6 +237,43 @@ class InboxRemoteClientTest < Minitest::Test
     c = client(InboxRemote::ConnectionFailed.new("x"))
     assert_raises(InboxRemote::ConnectionFailed) { c.put_doc("d", "x") }
     assert_equal 1, @transport.requests.size
+  end
+
+  def test_a_get_answered_409_is_retried_once_with_a_later_timestamp
+    c = client(ok({ "error" => "replay" }, code: 409), ok("party" => "a"))
+    assert_equal({ "party" => "a" }, c.whoami)
+    first, second = @transport.requests.map { |r| r[:headers]["X-Inbox-Timestamp"].to_i }
+    assert_equal first + 1, second
+  end
+
+  def test_a_write_answered_409_is_not_resent
+    c = client(ok({ "error" => "replay" }, code: 409))
+    assert_raises(InboxRemote::Replayed) { c.post_message("A", subject: "s") }
+    assert_equal 1, @transport.requests.size
+  end
+
+  def test_a_burst_waits_once_its_timestamps_run_a_minute_ahead
+    waits = []
+    @transport = FakeInboxTransport.new(*Array.new(62) { ok("party" => "a") })
+    c = InboxRemote::Client.new(CONFIG, transport: @transport, clock: -> { 1_765_200_000 }, sleeper: ->(s) { waits << s })
+    60.times { c.whoami }
+    assert_empty waits
+    2.times { c.whoami }
+    assert_equal [ 1, 1 ], waits
+  end
+
+  def test_the_http_transport_turns_off_automatic_resends
+    seen = nil
+    fake = Object.new
+    fake.define_singleton_method(:request) { |_req| Struct.new(:code, :body) { def each_header = {} }.new("200", "{}") }
+    original = Net::HTTP.method(:start)
+    Net::HTTP.define_singleton_method(:start) { |_host, _port, **opts, &blk| seen = opts; blk.call(fake) }
+    begin
+      InboxRemote::NetHttpTransport.new.call("GET", URI("https://inbox.example.test/whoami"), {}, "")
+    ensure
+      Net::HTTP.define_singleton_method(:start, original)
+    end
+    assert_equal 0, seen[:max_retries]
   end
 
   def test_a_4xx_is_never_retried

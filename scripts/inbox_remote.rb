@@ -40,6 +40,7 @@ module InboxRemote
   class Forbidden < Error; end
   class NotFound < Error; end
   class Replayed < Error; end
+  MAX_AHEAD = 60
   class ServerError < Error; end
   class ConnectionFailed < Error; end
 
@@ -160,7 +161,8 @@ module InboxRemote
     end
   end
 
-  # Net::HTTP with a fixed timeout. Returns [code, headers, body]; raises
+  # Net::HTTP with a fixed timeout and its own silent retry turned off: a
+  # resend would reuse the signed headers and come back 409. Returns [code, headers, body]; raises
   # ConnectionFailed when the request never got an answer.
   class NetHttpTransport
     ERRORS = [ SocketError, SystemCallError, IOError, OpenSSL::SSL::SSLError, Net::OpenTimeout, Net::ReadTimeout ].freeze
@@ -170,7 +172,8 @@ module InboxRemote
       headers.each { |k, v| req[k] = v }
       req.body = body if method != 'GET'
       res = Net::HTTP.start(uri.host, uri.port, use_ssl: uri.scheme == 'https',
-                                                open_timeout: TIMEOUT, read_timeout: TIMEOUT, write_timeout: TIMEOUT) do |http|
+                                                open_timeout: TIMEOUT, read_timeout: TIMEOUT, write_timeout: TIMEOUT,
+                                                max_retries: 0) do |http|
         http.request(req)
       end
       [ res.code.to_i, res.each_header.to_h, res.body.to_s ]
@@ -182,10 +185,12 @@ module InboxRemote
   Doc = Struct.new(:name, :text, :version, :updated_by, :updated, keyword_init: true)
 
   class Client
-    def initialize(config = Config.load, transport: NetHttpTransport.new, clock: -> { Time.now.to_i })
+    def initialize(config = Config.load, transport: NetHttpTransport.new, clock: -> { Time.now.to_i },
+                   sleeper: ->(seconds) { sleep(seconds) })
       @config = config
       @transport = transport
       @clock = clock
+      @sleeper = sleeper
       @last_ts = nil
       uri = URI.parse(config.endpoint.to_s)
       raise Invalid, 'the endpoint must be an https URL' unless uri.is_a?(URI::HTTPS) && uri.host
@@ -240,7 +245,9 @@ module InboxRemote
       raise ServerError, 'the server answered with something that is not JSON'
     end
 
-    # A GET may be retried once on a connection failure. A POST or PUT never
+    # A GET may be retried once on a connection failure, or on a 409: another
+    # process of the same party can sign the identical read in the same second,
+    # and the retry carries a later timestamp. A POST or PUT never
     # is: the server accepts each signature once, so a retry of a write that
     # did land would come back 409, and one that did not is the caller's call.
     def request(method, path, query: {}, body: '')
@@ -250,7 +257,7 @@ module InboxRemote
       begin
         attempts -= 1
         send_once(method, path, query, body)
-      rescue ConnectionFailed
+      rescue ConnectionFailed, Replayed
         retry if attempts.positive?
         raise
       end
@@ -271,9 +278,12 @@ module InboxRemote
     # Each signature is accepted once, so two requests must never share one.
     # Two identical requests in the same second would, so the second is
     # stamped one second later (well inside the 5 minute skew window).
+    # A burst faster than one request a second would walk the stamp out of
+    # that window, so past MAX_AHEAD seconds ahead each request waits a second.
     def next_timestamp
-      ts = @clock.call.to_i
-      ts = @last_ts + 1 if @last_ts && ts <= @last_ts
+      now = @clock.call.to_i
+      ts = @last_ts && now <= @last_ts ? @last_ts + 1 : now
+      @sleeper.call(1) if ts - now >= MAX_AHEAD
       @last_ts = ts
     end
 
