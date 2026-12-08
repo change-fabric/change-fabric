@@ -40,7 +40,7 @@ class InstallUsageTest < Minitest::Test
   def test_help_mixed_with_an_unknown_argument_is_refused
     _out, err, code, written = run_installer("--help", "--force")
     assert_equal 2, code
-    assert_match(/unknown argument/, err)
+    assert_match(/unknown argument "--force"/, err)
     assert_empty written
   end
 end

@@ -1048,9 +1048,10 @@ module Install
 
   def self.argv_exit(argv, out: $stdout, err: $stderr)
     return nil if argv.empty?
-    return out.puts(USAGE) || 0 if argv.all? { |arg| %w[-h --help help].include?(arg) }
+    help = %w[-h --help help]
+    return out.puts(USAGE) || 0 if argv.all? { |arg| help.include?(arg) }
 
-    err.puts "cf install: unknown argument #{argv.first.inspect}; nothing was installed."
+    err.puts "cf install: unknown argument #{argv.find { |arg| !help.include?(arg) }.inspect}; nothing was installed."
     err.puts USAGE
     2
   end
