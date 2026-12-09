@@ -734,10 +734,22 @@ class ChangeAutopilotTest < Minitest::Test
     assert_tap "requested", nil
   end
 
-  def test_a_run_script_request_under_a_run_script_window_is_refused
+  def test_a_run_script_request_with_no_prior_receipt_under_a_run_script_window_is_covered
     id = record(attrs(scope: %w[run_script]))
     assert_equal 2, ask("run-script", "--script", __FILE__, "--title", "t").first
     assert_tap "covered", id
+  end
+
+  # The runner takes a recorded receipt for this script and commit first and
+  # refuses a stale one without asking the window, so the window cannot run it.
+  def test_a_run_script_request_with_a_stale_receipt_under_a_run_script_window_is_posted
+    record(attrs(scope: %w[run_script]))
+    ChangeRunScriptStore.new(root: File.join(@home, ".claude", "cf", "change", ChangeRunScriptStore::DIR))
+                        .record(repo: @repo, script_sha256: Digest::SHA256.hexdigest(File.binread(__FILE__)), sha: SHA,
+                                proof: { "kind" => "webauthn+totp", "body" => "{}" }, policy_sha: "x", recorded_by: "t")
+    status, err = ask("run-script", "--script", __FILE__, "--title", "t")
+    assert_equal 0, status, err
+    assert_tap "requested", nil
   end
 
   # A window narrowed to spec waives spec tags and no other family, on both paths.

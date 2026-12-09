@@ -21,6 +21,7 @@ require_relative 'change_autopilot'
 require_relative 'change_override_store'
 require_relative 'change_policy'
 require_relative 'change_pr_facts'
+require_relative 'cf_run_approved'
 require_relative 'change_prod_autopilot_ref'
 require_relative 'cf_project_identity'
 require_relative 'tap_ledger'
@@ -256,10 +257,20 @@ module ApprovalConsoleCli
   def covering_window(opts, autopilot, ctx)
     case opts[:type]
     when 'release' then covering_release(opts[:tag].to_s.strip, autopilot)
-    when 'run-script' then autopilot.covering('run_script')
+    when 'run-script' then covering_run_script(opts, autopilot)
     when 'carve-out' then covering_carve_out(opts, autopilot, ctx)
     when 'autopilot' then covering_autopilot(opts, autopilot)
     end
+  end
+
+  # The runner checks a recorded receipt for this script and commit before any
+  # window and refuses a stale one without falling back, so such a receipt
+  # means the window would not run it: not covered.
+  def covering_run_script(opts, autopilot)
+    window = autopilot.covering('run_script') or return
+    root = File.expand_path(opts[:repo] || Dir.pwd)
+    text = File.binread(File.expand_path(opts[:script])).force_encoding(Encoding::UTF_8)
+    window unless CfRunApproved.recorded(root, opts[:sha] || git_head(root), text)
   end
 
   # Covered only when the merge guard would waive this exact PR: a carve_out
