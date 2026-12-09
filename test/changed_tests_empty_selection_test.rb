@@ -83,8 +83,14 @@ class ChangedTestsEmptySelectionTest < Minitest::Test
   def test_the_manifest_selects_the_inventory_and_lane_tests
     write("test/test_manifest_test.rb", "")
     write("test/test_run_test.rb", "")
-    assert_equal [ :files, %w[test/test_manifest_test.rb test/test_run_test.rb] ],
+    write("test/test_shards_test.rb", "")
+    assert_equal [ :files, %w[test/test_manifest_test.rb test/test_run_test.rb test/test_shards_test.rb] ],
                  ChangedTests.selection(@dir, %w[test/manifest.yml])
+  end
+
+  def test_the_rakefile_selects_the_shard_test
+    write("test/test_shards_test.rb", "")
+    assert_includes ChangedTests.selection(@dir, %w[Rakefile]).last, "test/test_shards_test.rb"
   end
 
   def test_change_md_selects_its_explicit_tests_not_the_docs_pair
