@@ -144,7 +144,11 @@ class PulseStore
       next { 'status' => 'stale', 'task_id' => current['task_id'] } unless current['task_id'] == task_id
 
       atomic_write(pass_path, JSON.generate(current.merge('finished_at' => now)))
-      advance_cursor('empty_passes' => findings.to_i.positive? ? 0 : cursor['empty_passes'].to_i + 1) unless findings.nil?
+      # The interval is measured from the last finished pass, so a pass that
+      # ends always restarts it, with or without a findings count.
+      update = { 'last_pass_at' => now }
+      update['empty_passes'] = findings.to_i.positive? ? 0 : cursor['empty_passes'].to_i + 1 unless findings.nil?
+      advance_cursor(update)
       { 'status' => 'finished' }
     end
   end
@@ -310,6 +314,8 @@ class PulseStoreCLI
     cmd, *rest = argv
     opts = rest.each_slice(2).to_h { |flag, value| [ flag.delete_prefix('--'), value ] }
     store = PulseStore.new(opts['session']) if opts['session']
+    raise ArgumentError, "--session ID is required for #{cmd}" if store.nil? && cmd != 'reserve'
+
     out.puts(JSON.generate(dispatch(cmd, opts, store, input)))
     0
   rescue StandardError => e
