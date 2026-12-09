@@ -182,4 +182,25 @@ class PulseStoreTest < Minitest::Test
     @store.finish_pass("t9", findings: 1)
     assert_equal 0, @store.cursor["empty_passes"]
   end
+
+  def test_pass_end_restarts_the_interval_from_the_finished_pass
+    @store.advance_cursor("active" => true, "last_pass_at" => (Time.now - 7200).utc.iso8601)
+    @store.start_pass("t1")
+    @store.finish_pass("t1", findings: 0)
+    refute PulsePrecheck.new(@session, now: Time.now + 60).interval_deadline
+    assert PulsePrecheck.new(@session, now: Time.now + 3 * 3600).interval_deadline
+  end
+
+  def test_pass_end_without_a_findings_count_still_restarts_the_interval
+    @store.advance_cursor("active" => true, "last_pass_at" => (Time.now - 7200).utc.iso8601)
+    @store.start_pass("t1")
+    @store.finish_pass("t1")
+    assert_operator Time.parse(@store.cursor["last_pass_at"]), :>, Time.now - 60
+  end
+
+  def test_cli_pass_end_without_session_fails_clearly
+    out = StringIO.new
+    assert_equal 2, PulseStoreCLI.run(%w[pass-end --task-id t1 --findings 0], out: out)
+    assert_includes JSON.parse(out.string)["error"], "--session"
+  end
 end
