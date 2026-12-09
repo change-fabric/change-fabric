@@ -4,6 +4,7 @@
 require 'json'
 require 'shellwords'
 require_relative 'hook_event'
+require_relative 'shell_heredoc'
 
 # PreToolUse (Bash): denies the agent every route to approving, or tampering
 # with the state of, a bounded prod op. Production credentials never reach the
@@ -73,66 +74,10 @@ class ProdApprovalGuard
   # so their text is not parsed as shell: an apostrophe in prose raised
   # Shellwords, and a quoted mention of a prod path looked like a command. A
   # body fed to a shell or interpreter does run, so it is returned to be judged
-  # as its own command. An unterminated heredoc keeps its text in the command,
-  # failing closed instead of hiding the rest of it.
+  # as its own command; an unquoted delimiter counts as running too, since the
+  # shell expands $(...) and backticks in the body (ShellHeredoc).
   # Returns [command without bodies, bodies that run].
-  def split_heredocs(command)
-    kept = []
-    executed = []
-    open = []
-    quote = nil
-    command.each_line do |line|
-      if (current = open.first)
-        next current[:lines] << line unless line.strip == current[:word]
-
-        open.shift
-        executed << current[:lines].join if current[:runs]
-        next
-      end
-      kept << line
-      found, quote = heredoc_openers(line, quote)
-      # An unquoted delimiter lets the shell run $(...) and backticks in the body.
-      found.each { |word, quoted| open << { word: word, lines: [], runs: !quoted || line.match?(SHELL_RUNNER) } }
-    end
-    open.each { |unterminated| kept.concat(unterminated[:lines]) }
-    [ kept.join, executed ]
-  end
-
-  # [[delimiter, quoted?], quote state] for each heredoc operator on the line that sits outside
-  # shell quotes (inside double quotes only within a $(...)). Leaves the quote
-  # state at the end of the line so a quote can span lines.
-  def heredoc_openers(line, quote)
-    found = []
-    depth = 0
-    i = 0
-    while i < line.size
-      char = line[i]
-      if quote == "'"
-        quote = nil if char == "'"
-      elsif char == '\\'
-        i += 1
-      elsif quote == '"' && depth.zero?
-        if char == '$' && line[i + 1] == '('
-          depth += 1
-          i += 1
-        else
-          quote = nil if char == '"'
-        end
-      elsif char == '$' && line[i + 1] == '('
-        depth += 1
-        i += 1
-      elsif char == ')' && depth.positive?
-        depth -= 1
-      elsif char.match?(/['"]/)
-        quote = char
-      elsif (match = line[i..].match(/\A<<(?!<)-?\s*(['"]?)([A-Za-z_]\w*)\1/))
-        found << [ match[2], !match[1].empty? ]
-        i += match[0].size - 1
-      end
-      i += 1
-    end
-    [ found, quote ]
-  end
+  def split_heredocs(command) = ShellHeredoc.split(command, runner: SHELL_RUNNER)
 
   def relevant?(command) = MARKERS.any? { |marker| command.include?(marker) } || command.include?('manual/queue')
 

@@ -2,6 +2,7 @@
 # frozen_string_literal: true
 
 require_relative 'guarded_command'
+require_relative 'shell_heredoc'
 
 # Reads a Bash command for the one thing the merge guard must know: is this a
 # `gh pr merge`, which repository and PR does it target, and what is its own
@@ -35,8 +36,94 @@ module MergeCommand
 
   module_function
 
+  # An opener line whose heredoc body may run: a shell, an interpreter, or a
+  # wrapper that runs one, any pipe, a process substitution, or a reader that
+  # stores the body where the shell can run it later (`read`, `mapfile`,
+  # `$(cat <<`). Wider than the prod guard's list on purpose; a body on any
+  # other line is data unless it is unquoted and holds `$(` or a backtick.
+  HEREDOC_RUNNER = %r{(?:\A|[\s/;&|(`"'])(?:bash|sh|zsh|dash|ksh|fish|ruby|python[23]?|node|deno|bun|perl|php|pwsh|lua|tclsh|expect|
+                      osascript|g?awk|xargs|env|exec|sudo|source|eval|read|mapfile|readarray)\b|(?:\A|[\s;&|(])\.\s|\||[<>]\(|
+                      \$\(\s*cat\b}x
+
+  # The first word of a segment that runs text it is fed as commands: a merge
+  # piped into one (`echo ... | bash`) cannot be read as a plain merge.
+  INTERPRETERS = %w[sh bash zsh dash ksh fish eval exec source . ruby python python2 python3 node deno bun perl php pwsh
+                    lua tclsh expect osascript awk gawk xargs env sudo].freeze
+
+  # A heredoc body is dropped when it is data (written to a file, printed,
+  # passed as a message), so a merge it only mentions is not a merge. A body a
+  # shell or interpreter would run is judged on its own: any merge words in it
+  # make the whole command unreadable, never a plain merge.
+  #
+  # A dropped body holding the merge words is data only when the command
+  # without its bodies is one segment with nothing after it, and that segment's
+  # command is on a short data-only allowlist (DATA_SINK). A list of commands
+  # that run stdin cannot be complete (ssh, su, psql, vim -es, ...), so anything
+  # else is read as if the bodies were not split out, and never as :none.
   def parse(command)
-    text = command.to_s
+    text, executed, dropped = ShellHeredoc.split(command.to_s, runner: HEREDOC_RUNNER, substitutions_only: true)
+    return Result.new(kind: :unparseable) if executed.any? { |body| merge_words?(body) || parse(body).kind != :none }
+    return unsplit(command.to_s) if dropped.any? { |body| merge_words?(body) } && !(lone_segment?(text) && data_sink?(text))
+
+    parse_text(text)
+  end
+
+  # The whole command read with its heredoc bodies in place; a merge this
+  # reader cannot place is still not a pass.
+  def unsplit(command)
+    result = parse_text(command)
+    result.kind == :none ? Result.new(kind: :unparseable) : result
+  end
+
+  # One shell segment on one line: no separator, no substitution, no second
+  # line after the heredoc opener.
+  def lone_segment?(text)
+    rest = text.strip
+    return false if rest.include?("\n") || rest.match?(/\$\(|`/)
+
+    GuardedCommand.segments(GuardedCommand.raw_tokens(rest)).size == 1
+  end
+
+  # The lone segment's command, with no VAR=value prefix, only stores
+  # or passes its stdin as text:
+  #   cat, tee                                (to stdout or a file)
+  #   git commit -F - / --file=-              (git with no global option)
+  #   gh pr|issue create|comment|edit --body-file -
+  # A wrapper (env, sudo, command, nohup, time) or any path other than the bare
+  # name or the resolved git/gh path is not on the list. cat or tee writing the
+  # body to a file is data here: a later run of that file is its own command
+  # and is judged when it happens.
+  def data_sink?(text)
+    words = GuardedCommand.raw_tokens(text.strip)
+    # A VAR=value prefix can change what the command is or loads (PATH,
+    # DYLD_INSERT_LIBRARIES, GIT_EXEC_PATH), so it is not a data command.
+    return false if words.first.to_s.match?(/\A[A-Za-z_][A-Za-z0-9_]*=/) || words.any? { |token| token.match?(/[<>]\(/) }
+
+    case command_name(words.first)
+    when 'cat', 'tee' then true
+    when 'git' then words[1] == 'commit' && stdin_flag?(words.drop(2), %w[-F --file])
+    when 'gh' then %w[pr issue].include?(words[1]) && %w[create comment edit].include?(words[2]) && stdin_flag?(words.drop(3), %w[--body-file])
+    else false
+    end
+  end
+
+  # git or gh as the bare name or the path PATH resolves it to; nil otherwise.
+  def command_name(word)
+    return word if %w[cat tee git gh].include?(word)
+
+    name = File.basename(word.to_s)
+    return unless %w[git gh].include?(name) && word.start_with?('/')
+
+    resolved = ENV.fetch('PATH', '').split(File::PATH_SEPARATOR).map { |dir| File.join(dir, name) }.find { |path| File.executable?(path) }
+    name if resolved && File.expand_path(word) == resolved
+  end
+
+  # `FLAG -` or `FLAG=-` among the arguments: the message is read from stdin.
+  def stdin_flag?(args, flags)
+    args.each_cons(2).any? { |flag, value| flags.include?(flag) && value == '-' } || args.any? { |arg| flags.any? { |flag| arg == "#{flag}=-" } }
+  end
+
+  def parse_text(text)
     toks = GuardedCommand.raw_tokens(text)
     return Result.new(kind: :none) unless toks.any? { |token| token.match?(/\bgh\b/) } || dynamic_command?(text, toks)
 
@@ -68,11 +155,58 @@ module MergeCommand
   # or an argv this reader cannot follow is :unparseable, anything else is not
   # a merge.
   def hidden_merge(text, toks, segments)
-    return :unparseable if wrapped_merge?(toks) || chaining_syntax?(text) && text.match?(/\bmerge\b/)
+    return :unparseable if wrapped_merge?(toks) || chaining_syntax?(text) && merge_segment?(segments)
     return :unparseable if segments.any? { |segment| gh_with_pr_and_merge?(segment) }
     return :unparseable if dynamic_command?(text, toks) || segments.any? { |segment| dynamic_gh_word?(segment) } && merge_words?(text)
+    return :unparseable if merge_words?(text) && segments.any? { |segment| interpreter?(segment) }
+    return :unparseable if segments.any? { |segment| spelled_subcommand?(segment) }
 
     :none
+  end
+
+  # The subcommand after `gh [flags] pr [flags]` holds `$`, a backtick or a glob
+  # character, so the shell builds it at run time (`me$(echo rge)`, `${m}erge`,
+  # `m*ge`) and it may be `merge`. Only that one word is read: a substitution in
+  # an argument (`gh pr view "$PR"`, a `--body "$(cat ...)"`) is not.
+  def spelled_subcommand?(segment)
+    words = segment.map { |token| token.delete('()') }
+    index = words.index { |word| File.basename(word) == 'gh' } or return false
+    index += 1
+    seen_pr = false
+    while index < words.size
+      _, step = repo_flag(words, index)
+      if step then index += step
+      elsif words[index].start_with?('-') then index += 1
+      elsif !seen_pr && words[index] == 'pr'
+        seen_pr = true
+        index += 1
+      else break
+      end
+    end
+    seen_pr && words[index].to_s.match?(/[$`*?\[]/)
+  end
+
+  # Behind a subshell, substitution or redirection, a segment whose own words
+  # include `pr` and `merge`. A substitution's text is split into words, since
+  # the shell runs it; a plain argument stays whole, so a quoted mention (a grep
+  # pattern, a message) or a word inside a name (a branch like fix/merge-x) is
+  # not a merge.
+  def merge_segment?(segments)
+    segments.any? do |segment|
+      words = segment.flat_map do |token|
+        token.match?(/\$\(|`/) ? token.split(/[^\w.-]+/) : [ token.gsub(/\A[$(<>{]+|[)}]+\z/, '') ]
+      end
+      words.include?('pr') && words.include?('merge')
+    end
+  end
+
+  # The segment's command word (past VAR=value assignments), or the first word
+  # of a subshell, substitution or process substitution in it (`tee >(bash)`),
+  # runs what it is fed.
+  def interpreter?(segment)
+    word = segment.find { |token| !token.match?(/\A[A-Za-z_][A-Za-z0-9_]*=/) }
+    opened = segment.select { |token| token.match?(/\A(?:[<>$]?\(|`)/) }
+    [ word, *opened ].compact.any? { |token| INTERPRETERS.include?(File.basename(token.gsub(/[()<>$`]/, ''))) }
   end
 
   # The invocation of `gh [flags] pr [flags] merge [args]` in one shell segment,
