@@ -238,7 +238,7 @@ class IncidentReportTest < Minitest::Test
 
   def test_the_cli_refuses_an_http_url_a_missing_suite_and_an_unapproved_session
     base = [ "capture", "--repo", "shop-web", "--id", @id, "--routes", "/status", "--at", T1 ]
-    cli = ->(*extra) { err = StringIO.new; code = IncidentReport::Cli.new(base + extra, out: StringIO.new, err: err, browser: FakeBrowser.new({}), env: @env).run; [ code, err.string ] }
+    cli = ->(*extra) { err = StringIO.new; code = IncidentReport::Cli.new(base + extra, out: StringIO.new, err: err, browser: FakeBrowser.new({}), ocr: ocr, env: @env).run; [ code, err.string ] }
     code, err = cli.call("--url", "http://app.example.test", "--suite", suite_file)
     assert_equal 1, code
     assert_match(/https production URL/, err)
@@ -256,7 +256,7 @@ class IncidentReportTest < Minitest::Test
     out = StringIO.new
     code = IncidentReport::Cli.new([ "capture", "--repo", "shop-web", "--id", @id, "--url", "https://app.example.test/", "--routes", "/status",
                                      "--suite", suite_file, "--viewports", "desktop", "--version", "v1.2.1", "--at", T1 ],
-                                   out: out, err: StringIO.new, browser: browser, env: @env).run
+                                   out: out, err: StringIO.new, browser: browser, ocr: ocr, env: @env).run
     assert_equal 0, code, out.string
     assert_match(/1 screenshot\(s\), 1 request\(s\) blocked/, out.string)
     assert_includes browser.code, '"hosts":["app.example.test"]'
@@ -473,7 +473,7 @@ class IncidentReportTest < Minitest::Test
     rep = report
     rep.draft(at: T1, sections: sections("fix" => "zorblax was removed. key AKIAABCDEFGHIJKLMNOP"), title: "t")
     out = StringIO.new
-    code = IncidentReport::Cli.new([ "scan", "--repo", "shop-web", "--id", @id, "--at", T1 ], out: out, err: StringIO.new, env: @env).run
+    code = IncidentReport::Cli.new([ "scan", "--repo", "shop-web", "--id", @id, "--at", T1 ], out: out, err: StringIO.new, ocr: ocr, env: @env).run
     assert_equal 1, code
     assert_includes out.string, "sensitive term in client-summary.md"
     assert_includes out.string, "aws access key in client-summary.md"
@@ -606,7 +606,7 @@ class IncidentReportTest < Minitest::Test
       roast_with_an_open_p1
       out = StringIO.new
       cli = IncidentReport::Cli.new([ "finalize", "--repo", "shop-web", "--id", @id, "--at", T2, flag, "reviewed" ],
-                                    out: out, err: StringIO.new, shell: @shell, env: @env)
+                                    out: out, err: StringIO.new, shell: @shell, ocr: ocr, env: @env)
       assert_equal 0, cli.run, "#{flag}: #{out.string}"
     end
   end
@@ -827,7 +827,7 @@ class IncidentReportTest < Minitest::Test
     rep = report
     rep.draft(at: T1, sections: sections, title: "t")
     out = StringIO.new
-    code = IncidentReport::Cli.new([ "status", "--repo", "shop-web", "--id", @id ], out: out, err: StringIO.new, env: @env).run
+    code = IncidentReport::Cli.new([ "status", "--repo", "shop-web", "--id", @id ], out: out, err: StringIO.new, ocr: ocr, env: @env).run
     assert_equal 0, code
     assert_equal "summary: draft\n", out.string
   end
