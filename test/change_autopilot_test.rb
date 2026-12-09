@@ -628,28 +628,79 @@ class ChangeAutopilotTest < Minitest::Test
     assert_tap "requested", nil
   end
 
-  def test_a_pr_in_another_repo_under_a_carve_out_window_is_posted
+  def test_a_window_for_this_repo_does_not_cover_a_pr_in_another_repo
+    widgets_project!
     record(attrs(scope: %w[carve_out]))
-    status, err = ask_carve_out(widgets_pr("scripts/x_guard.rb" => "x\n"))
+    status, err = ask_carve_out(widgets_pr("scripts/x_guard.rb" => "x\n"), url: "https://github.com/acme/other/pull/612")
     assert_equal 0, status, err
     assert_tap "requested", nil
   end
 
-  def test_unreadable_pr_facts_under_a_carve_out_window_is_posted
+  def test_a_locked_policy_file_under_a_carve_out_window_is_covered
+    widgets_project!
+    id = record(attrs(scope: %w[carve_out]))
+    status, err = ask_carve_out(widgets_pr("CHANGE.md" => "#{GOVERNED_CHANGE_MD}\nmore\n"))
+    assert_equal 2, status, err
+    assert_tap "covered", id
+  end
+
+  def test_a_base_with_no_change_md_is_posted
     widgets_project!
     record(attrs(scope: %w[carve_out]))
-    fx = widgets_pr("scripts/x_guard.rb" => "x\n")
+    dir = File.join(@home, "fx")
+    FileUtils.mkdir_p(dir)
+    fx = build_pr_fixture(dir, pr_files: { "scripts/x_guard.rb" => "x\n" })
+    status, err = ask_carve_out(fx)
+    assert_equal 0, status, err
+    assert_tap "requested", nil
+  end
+
+  # Fails the first call `gh` gets that matches `kind` (the coverage check
+  # reads first); every later call works, so the request itself posts.
+  def failing_once(fx, kind)
     failed = false
-    # The first base-branch read (the coverage check's) fails; later reads work.
-    flaky = lambda do |*args|
-      if args.first == "api" && !failed
+    lambda do |*args|
+      if args.first(kind.size) == kind && !failed
         failed = true
         raise ChangePrFacts::Unreadable, "down"
       end
 
       pr_gh(fx).call(*args)
     end
-    status, err = ask_carve_out(fx, gh: flaky)
+  end
+
+  def test_a_failing_base_branch_read_is_posted
+    widgets_project!
+    record(attrs(scope: %w[carve_out]))
+    fx = widgets_pr("scripts/x_guard.rb" => "x\n")
+    status, err = ask_carve_out(fx, gh: failing_once(fx, %w[api]))
+    assert_equal 0, status, err
+    assert_tap "requested", nil
+  end
+
+  def test_a_failing_pr_view_head_read_is_posted
+    widgets_project!
+    record(attrs(scope: %w[carve_out]))
+    fx = widgets_pr("scripts/x_guard.rb" => "x\n")
+    status, err = ask_carve_out(fx, gh: failing_once(fx, %w[pr view]))
+    assert_equal 0, status, err
+    assert_tap "requested", nil
+  end
+
+  # The coverage check's fetch finds no repository; the origin appears at the
+  # fetch URL when the request itself reads the PR head.
+  def test_a_failing_session_file_and_change_md_read_is_posted
+    widgets_project!
+    record(attrs(scope: %w[carve_out]))
+    fx = widgets_pr("scripts/x_guard.rb" => "x\n")
+    late = "#{fx[:origin]}-late"
+    views = 0
+    gh = lambda do |*args|
+      views += 1 if args.first(2) == %w[pr view]
+      File.rename(fx[:origin], late) if views == 2 && !File.exist?(late)
+      pr_gh(fx).call(*args)
+    end
+    status, err = ask("carve-out", "--summary", "x", "--pr-url", PrGitFixture::PR_URL, io: { gh: gh, fetch_url: late }, sha: fx[:head_sha])
     assert_equal 0, status, err
     assert_tap "requested", nil
   end
