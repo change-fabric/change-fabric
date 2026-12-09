@@ -115,12 +115,14 @@ class ChangeAutopilot
     @autopilots.all.each_with_index.filter_map { |record, index| load(record, index) }
   end
 
-  # The first active window that lists the gate and admits `match` (for the
-  # release gate, `release_tag: family`). With several, any one that admits is
-  # enough.
-  def active_for(gate, **match)
+  # The one coverage predicate guards and the request path share: the first
+  # active window that lists the gate and admits `match` (for the release
+  # gate, `release_tag: family`). With several, any one that admits is enough.
+  def covering(gate, **match)
     active.find { |autopilot| autopilot.scope_list.include?(gate.to_s) && autopilot.admits?(gate, match) }
   end
+
+  def active_for(gate, **match) = covering(gate, **match)
 
   # One entry per active window, judged on its own: a window is covered when
   # another active window with the same gates and narrowing fields ends past
@@ -152,7 +154,7 @@ class ChangeAutopilot
   def waive!(gate, guard:, detail: nil, command: nil, session: nil, match: {})
     return nil unless ModelRoles.autopilot_eligible?(session)
 
-    autopilot = active_for(gate, **match) or return nil
+    autopilot = covering(gate, **match) or return nil
     @autopilots.append_ledger(autopilot.id, { 'at' => @now.utc.iso8601, 'gate' => gate.to_s, 'guard' => guard.to_s,
                                               'command_sha256' => command && Digest::SHA256.hexdigest(command.to_s),
                                               'detail' => detail, 'session' => session })

@@ -129,8 +129,8 @@ module ApprovalConsoleCli
 
     refusal = resolve_renewal(opts, ctx) || request_refusal(opts, ctx)
     if refusal
-      ledger_row(ctx, repo_id: CfProjectIdentity.for(File.expand_path(opts[:repo] || Dir.pwd)).id, event: 'refused', type: opts[:type],
-                      detail: refusal)
+      ledger_row(ctx, repo_id: CfProjectIdentity.for(File.expand_path(opts[:repo] || Dir.pwd)).id, event: opts[:covered_by] ? 'covered' : 'refused',
+                      type: opts[:type], window_id: opts[:covered_by], detail: refusal)
       return refuse(ctx.stderr, 'request', refusal)
     end
 
@@ -228,7 +228,61 @@ module ApprovalConsoleCli
 
     health = ApprovalConsole::HostHealth.refusal(opts[:type], ApprovalConsole::HostHealth.check(store: ctx.store))
     return health if health
-    typed_refusal(opts)
+
+    coverage_refusal(opts, ctx) || typed_refusal(opts)
+  end
+
+  # Types a window never covers: never waived, or not a window gate.
+  UNCOVERED_TYPES = %w[grant override money prod-op step].freeze
+
+  # Refuses a request an active window already covers, naming the window, so
+  # no tap is spent on an action the guard will waive. Uses the guards' own
+  # predicate (ChangeAutopilot#covering). An unreadable store covers nothing.
+  def coverage_refusal(opts, ctx)
+    return if UNCOVERED_TYPES.include?(opts[:type])
+
+    autopilot = opts[:autopilot] || ctx.io[:autopilot] ||
+                ChangeAutopilot.new(project: File.expand_path(opts[:repo] || Dir.pwd), store: ctx.store, now: opts[:now],
+                                    pins: ctx.io.fetch(:autopilot_pins, :authoritative))
+    window = covering_window(opts, autopilot) or return
+    opts[:covered_by] = window.id
+    "already covered by autopilot #{window.id[0, 12]} (#{window.scope_list.join(', ')}) until #{window.expires_at.utc.iso8601}; " \
+      'no tap needed. Proceed with the action; the guard will waive it. ' \
+      'If your session is not autopilot-eligible, run the action from an eligible session.'
+  rescue StandardError
+    nil
+  end
+
+  def covering_window(opts, autopilot)
+    case opts[:type]
+    when 'release' then covering_release(opts[:tag].to_s.strip, autopilot)
+    when 'run-script' then autopilot.covering('run_script')
+    when 'carve-out' then autopilot.covering('carve_out')
+    when 'autopilot' then covering_autopilot(opts, autopilot)
+    end
+  end
+
+  # Mirrors the tag guard: image/v* is never waived, and the family is the
+  # text before the first `/` when it is a valid family name.
+  def covering_release(tag, autopilot)
+    return if tag.empty? || tag.start_with?('image/')
+
+    family, rest = tag.split('/', 2)
+    autopilot.covering('release', release_tag: rest && family.match?(ApprovalConsole::Canonical::RELEASE_TAG_FAMILY) ? family : nil)
+  end
+
+  # One active window that lists every requested gate, admits every requested
+  # release family, and ends no earlier than the requested end.
+  def covering_autopilot(opts, autopilot)
+    gates = grant_scopes(opts)
+    expiry = grant_expiry(opts)
+    return if gates.empty? || expiry.nil?
+
+    families = opts[:release_tags].nil? ? nil : release_tags(opts)
+    autopilot.active.find do |window|
+      (gates - window.scope_list).empty? && window.expires_at >= expiry &&
+        (!gates.include?('release') || window.release_tags.nil? || (families && (families - window.release_tags).empty?))
+    end
   end
 
   def typed_refusal(opts)

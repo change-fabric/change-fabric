@@ -509,6 +509,80 @@ class ChangeAutopilotTest < Minitest::Test
     assert_equal "due", renewal_state(narrow, @now)
   end
 
+  # --- window coverage: the request path refuses what a window already covers ---
+
+  def ask(type, *args)
+    guard = File.join(@home, ApprovalConsole::HostHealth::GUARD)
+    FileUtils.mkdir_p(File.dirname(guard))
+    File.write(guard, "")
+    err = StringIO.new
+    io = { client: client, clock: -> { @now }, autopilot_pins: authoritative_pins }
+    status = ApprovalConsoleCli.run([ "request", "--type", type, "--no-wait", "--sha", SHA, "--repo", @project ] + args,
+                                    stdin: StringIO.new, stdout: StringIO.new, stderr: err, env: {}, store: @store,
+                                    parents: -> { [] }, io: io)
+    [ status, err.string ]
+  end
+
+  def taps = File.readlines(Dir.glob(File.join(@home, ".claude", "cf", "change", "taps", "*.jsonl")).first).map { |line| JSON.parse(line) }
+
+  def test_a_release_request_under_a_release_window_is_refused_and_names_the_window
+    id = record(attrs(scope: %w[release]))
+    status, err = ask("release", "--tag", "skills/v1.0.0")
+    assert_equal 2, status
+    assert_includes err, "already covered by autopilot #{id[0, 12]} (release) until #{(T0 + 7200).utc.iso8601}; no tap needed."
+    assert_includes err, "the guard will waive it"
+    assert_includes err, "If your session is not autopilot-eligible, run the action from an eligible session."
+    row = taps.last
+    assert_equal %w[covered release], row.values_at("event", "type")
+    assert_equal id, row["window_id"]
+  end
+
+  def test_a_release_request_outside_the_window_families_is_posted
+    record(narrowed(%w[spec]))
+    status, err = ask("release", "--tag", "skills/v1.0.0")
+    assert_equal 0, status, err
+    assert_equal 2, ask("release", "--tag", "spec/v1.0.0").first
+  end
+
+  def test_an_image_tag_request_is_posted_under_a_release_window
+    record(attrs(scope: %w[release]))
+    assert_equal 0, ask("release", "--tag", "image/v1.0.0").first
+    assert_equal 2, ask("release", "--tag", "site/v1.0.0").first
+  end
+
+  def test_a_carve_out_request_under_a_carve_out_window_is_refused
+    id = record(attrs(scope: %w[carve_out]))
+    status, err = ask("carve-out", "--summary", "x", "--pr-url", "https://github.com/acme/x/pull/1")
+    assert_equal 2, status
+    assert_includes err, "already covered by autopilot #{id[0, 12]}"
+  end
+
+  def test_an_autopilot_request_covered_in_gates_and_end_is_refused_and_one_extending_the_end_is_posted
+    id = record(attrs(scope: %w[carve_out review], ends: T0 + 5 * 3600))
+    status, err = ask("autopilot", "--summary", "x", "--scope", "review", "--expires", "4h")
+    assert_equal 2, status
+    assert_includes err, "already covered by autopilot #{id[0, 12]} (carve_out, review)"
+    status, err = ask("autopilot", "--summary", "x", "--scope", "review", "--expires", "6h")
+    assert_equal 0, status, err
+    status, err = ask("autopilot", "--summary", "x", "--scope", "review,run_script", "--expires", "2h")
+    assert_equal 0, status, err
+  end
+
+  def test_an_override_request_under_any_window_is_posted
+    record(attrs(scope: ApprovalConsole::Canonical::AUTOPILOT_GATES - %w[carve_out_locked]))
+    status, err = ask("override", "--reason", "a reason of twenty-plus characters")
+    assert_equal 0, status, err
+    assert_equal 2, ask("run-script", "--script", __FILE__, "--title", "t").first
+  end
+
+  def test_waive_and_the_request_path_agree_on_the_same_windows
+    record(narrowed(%w[spec]))
+    [ [ "spec/v1.0.0", "spec" ], [ "skills/v1.0.0", "skills" ] ].each do |tag, family|
+      waived = !autopilot.waive!("release", guard: "g", match: { release_tag: family }).nil?
+      assert_equal waived, ask("release", "--tag", tag).first == 2, tag
+    end
+  end
+
   def test_renew_check_with_no_window_exits_zero
     code, out = renew_check
     assert_equal 0, code
