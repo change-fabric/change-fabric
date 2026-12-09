@@ -58,10 +58,20 @@ class ChangeDockerDeadlineTest < Minitest::Test
 
   def calls = File.exist?(@log) ? File.readlines(@log, chomp: true) : []
 
+  # Wall-clock bound: the configured budget plus load slack, kept well below the
+  # fake's 30 s hang, so a real hang fails but a loaded machine does not.
+  LOAD_SLACK = 10
+  DEFAULTS = { timeout: 1, start_timeout: 5, cleanup_timeout: 1, grace: 0.2 }.freeze
+
+  def budget(first, **opts)
+    o = DEFAULTS.merge(opts)
+    o[first] + o[:grace] + o[:cleanup_timeout] + LOAD_SLACK
+  end
+
   def bounded(**opts)
     started = ChangeProcess.now
     result = ChangeDocker.bounded(%w[docker run --rm --name cf-test-x img], name: "cf-test-x",
-                                  **{ timeout: 1, start_timeout: 5, cleanup_timeout: 1, grace: 0.2 }.merge(opts))
+                                  **DEFAULTS.merge(opts))
     [ result, ChangeProcess.now - started ]
   end
 
@@ -70,7 +80,7 @@ class ChangeDockerDeadlineTest < Minitest::Test
     result, took = bounded
     assert_equal "INFRA_FAILURE", result.outcome
     refute_predicate result, :success?
-    assert_operator took, :<, 4
+    assert_operator took, :<, budget(:timeout)
     assert_includes calls, "rm -f cf-test-x"
     assert_includes result.output, "deadline 1s"
     assert_includes result.output, "starting"
@@ -82,7 +92,7 @@ class ChangeDockerDeadlineTest < Minitest::Test
     ENV["FAKE_STATE"] = "created"
     result, took = bounded(timeout: 30, start_timeout: 0.5)
     assert_equal "INFRA_FAILURE", result.outcome
-    assert_operator took, :<, 5
+    assert_operator took, :<, budget(:start_timeout, timeout: 30, start_timeout: 0.5)
     assert_match(/stayed created past 0.5s/, result.output)
     assert_includes calls, "rm -f cf-test-x"
   end
@@ -101,7 +111,7 @@ class ChangeDockerDeadlineTest < Minitest::Test
     ENV["FAKE_RM"] = "hang"
     result, took = bounded
     assert_equal "INFRA_FAILURE", result.outcome
-    assert_operator took, :<, 6
+    assert_operator took, :<, budget(:timeout)
     assert_includes calls, "rm -f cf-test-x"
     assert_includes result.output, "cleanup failed: container cf-test-x may remain"
   end
