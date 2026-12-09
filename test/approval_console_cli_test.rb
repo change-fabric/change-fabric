@@ -658,13 +658,27 @@ class ApprovalConsoleRecordVerbTest < Minitest::Test
     seen = []
     healthy_host do
       status, out, err = cli([ "request", "--type", "carve-out", "--summary", "merge", "--pr-url", PR, "--repo", grant_checkout, "--no-wait" ],
-                             io: { ready_bar: ready_stub([ "merge state is not CLEAN", "2 unresolved review thread(s)" ], seen) })
+                             io: { gh: ->(*_args) { head_json(SHA) }, ready_bar: ready_stub([ "merge state is not CLEAN", "2 unresolved review thread(s)" ], seen) })
       assert_equal 2, status
       assert_empty out
       assert_includes err, "not at the ready bar: merge state is not CLEAN; 2 unresolved review thread(s). Fix them and request again, " \
                            "or pass --no-ready-check --reason TEXT."
-      assert_equal [ "carve-out", PR, nil ], seen.first.values_at(:type, :pr_url, :sha)
+      assert_equal [ "carve-out", PR, SHA ], seen.first.values_at(:type, :pr_url, :sha)
       assert_equal [ "refused", "carve-out" ], tap_rows.last.values_at("event", "type")
+    end
+  end
+
+  def test_a_carve_out_never_signs_a_head_the_ready_check_did_not_see
+    seen = []
+    heads = [ SHA, "c" * 40 ]
+    gh = ->(*_args) { head_json(heads.size > 1 ? heads.shift : heads.first) }
+    healthy_host do
+      status, out, err = cli([ "request", "--type", "carve-out", "--summary", "merge", "--pr-url", PR, "--repo", grant_checkout, "--no-wait" ],
+                             io: { gh: gh, ready_bar: ready_stub([], seen) })
+      assert_equal 2, status
+      assert_empty out
+      assert_equal SHA, seen.first[:sha]
+      assert_includes err, "the PR head moved from #{SHA} to #{'c' * 40} after the ready check; request again"
     end
   end
 

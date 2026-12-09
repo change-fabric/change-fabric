@@ -65,6 +65,15 @@ class TriageGhLiveContractTest < Minitest::Test
     assert_equal 2, facts.unresolved_threads
   end
 
+  def test_an_enterprise_repo_queries_threads_on_its_own_host
+    runner, gh = live(ok(view), ok(page([ false ])))
+    gh.pr("ghe.example.com/acme/api", 12)
+    argv = runner.calls.last.first
+    assert_equal [ "gh", "api", "graphql", "--hostname", "ghe.example.com" ], argv.first(5)
+    assert_includes argv, "owner=acme"
+    assert_includes argv, "name=api"
+  end
+
   def test_review_threads_are_paginated_until_no_next_page
     runner, gh = live(ok(view), ok(page([ false, true ], next_cursor: "C1")), ok(page([ false ], next_cursor: "C2")),
                       ok(page([ false, false ])))

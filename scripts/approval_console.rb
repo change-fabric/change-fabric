@@ -248,11 +248,20 @@ module ApprovalConsoleCli
     root = File.expand_path(opts[:repo] || Dir.pwd)
     return skip_ready_check(opts, ctx, root) if opts[:no_ready_check]
 
-    sha = opts[:type] == 'release' ? opts[:sha] || git_head(root) : opts[:sha]
+    sha = opts[:sha] ||= checked_head(opts, ctx, root)
     unmet = (ctx.io[:ready_bar] || ReadyBar.method(:check)).call(root, type: opts[:type], sha: sha, pr_url: opts[:pr_url], tag: opts[:tag])
     return if unmet.empty?
 
     "not at the ready bar: #{unmet.join('; ')}. Fix them and request again, or pass --no-ready-check --reason TEXT"
+  end
+
+  # The sha the ready check verifies is the one the request then signs: kept
+  # in opts[:sha], so carve_out_attrs refuses if the PR head moved since.
+  def checked_head(opts, ctx, root)
+    return git_head(root) if opts[:type] == 'release'
+
+    opts[:head_checked] = true
+    ChangePrFacts.head(opts[:pr_url], runner: ctx.io[:gh] || ChangePrFacts.method(:gh))[:sha]
   end
 
   def skip_ready_check(opts, ctx, root)
@@ -598,7 +607,11 @@ module ApprovalConsoleCli
   # test seam.
   def carve_out_attrs(opts, gh, fetch_url = nil)
     head = ChangePrFacts.head(opts[:pr_url], runner: gh)
-    raise RequestRefused, "--sha #{opts[:sha]} is not the PR head #{head[:sha]}" if opts[:sha] && opts[:sha] != head[:sha]
+    if opts[:sha] && opts[:sha] != head[:sha]
+      raise RequestRefused, "the PR head moved from #{opts[:sha]} to #{head[:sha]} after the ready check; request again" if opts[:head_checked]
+
+      raise RequestRefused, "--sha #{opts[:sha]} is not the PR head #{head[:sha]}"
+    end
 
     change = carve_out_change(opts, head, gh, fetch_url)
     # A push, rebase or retarget between the two reads would pair this sha with
