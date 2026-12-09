@@ -1,0 +1,171 @@
+# frozen_string_literal: true
+
+require "minitest/autorun"
+require "tmpdir"
+require "fileutils"
+require "stringio"
+require "yaml"
+require_relative "../scripts/test_run"
+require_relative "../scripts/test_shards"
+
+class TestRunTest < Minitest::Test
+  REPO = File.expand_path("..", __dir__)
+
+  def entry(lane, resources = [ "pure" ], covers = [])
+    { "system" => "shared", "resources" => resources, "lane" => lane, "weight_s" => 1, "covers" => covers }
+  end
+
+  def with_repo(entries, files = entries.keys)
+    Dir.mktmpdir do |root|
+      FileUtils.mkdir_p(File.join(root, "test"))
+      files.each { |name| File.write(File.join(root, "test", name), "") }
+      File.write(File.join(root, "test", "manifest.yml"), entries.to_yaml)
+      yield root
+    end
+  end
+
+  # A runner that records the lanes it was handed and answers with `summary`.
+  def fake_runner(calls, ok: true, summary: [ 2, 3, 0, 0, 0 ])
+    ->(files, _root, _out) { calls << files; [ ok, summary ] }
+  end
+
+  def run_cli(argv, root, runner)
+    out = StringIO.new
+    err = StringIO.new
+    code = TestRun.run(argv, root: root, out: out, err: err, runner: runner)
+    [ code, out.string, err.string ]
+  end
+
+  def test_the_full_plan_holds_every_test_file_once
+    manifest = TestManifest.load(REPO)
+    expected = Dir.chdir(REPO) { Dir["test/*_test.rb"].sort }
+    plan = TestRun.full_plan(manifest)
+    assert_equal [], TestRun.coverage_problems(plan, expected)
+    assert_equal expected, plan.flat_map(&:last).sort
+  end
+
+  def test_full_runs_each_lane_in_order_and_totals_them
+    calls = []
+    with_repo("a_test.rb" => entry("parallel"), "b_test.rb" => entry("serial"), "c_test.rb" => entry("container", [ "docker" ])) do |root|
+      code, out, = run_cli([], root, fake_runner(calls))
+      assert_equal 0, code, out
+      assert_equal [ [ "test/a_test.rb" ], [ "test/b_test.rb" ], [ "test/c_test.rb" ] ], calls
+      assert_equal "6 runs, 9 assertions, 0 failures, 0 errors, 0 skips (all lanes)", out.lines.last.chomp
+      assert_equal 6, TestShards.runs_in(out)
+    end
+  end
+
+  def test_a_file_missing_from_the_manifest_fails_before_anything_runs
+    calls = []
+    with_repo({ "a_test.rb" => entry("parallel") }, [ "a_test.rb", "new_thing_test.rb" ]) do |root|
+      code, _, err = run_cli([ "--full" ], root, fake_runner(calls))
+      assert_equal 1, code
+      assert_includes err, "test/new_thing_test.rb is in no lane"
+      assert_empty calls
+    end
+  end
+
+  def test_a_file_in_two_lanes_or_not_on_disk_is_a_problem
+    plan = [ [ "parallel", [ "test/a_test.rb" ] ], [ "serial", [ "test/a_test.rb", "test/gone_test.rb" ] ], [ "container", [] ] ]
+    problems = TestRun.coverage_problems(plan, [ "test/a_test.rb" ])
+    assert_includes problems, "test/a_test.rb is in more than one lane"
+    assert_includes problems, "test/gone_test.rb is planned but not a test file"
+  end
+
+  def test_a_lane_with_no_files_is_reported
+    calls = []
+    with_repo("a_test.rb" => entry("parallel")) do |root|
+      code, out, = run_cli([ "--full" ], root, fake_runner(calls))
+      assert_equal 0, code
+      assert_includes out, "lane serial: 0 file(s), nothing to run"
+      assert_includes out, "lane container: 0 file(s), nothing to run"
+      assert_equal 1, calls.size
+    end
+  end
+
+  def test_an_empty_selection_never_passes
+    with_repo("a_test.rb" => entry("parallel")) do |root|
+      code, _, err = run_cli([ "--lane", "container" ], root, fake_runner([]))
+      assert_equal 1, code
+      assert_includes err, "nothing ran, which is not a pass"
+    end
+  end
+
+  def test_a_failed_lane_or_one_with_no_summary_fails_the_run
+    with_repo("a_test.rb" => entry("parallel")) do |root|
+      assert_equal 1, run_cli([], root, fake_runner([], ok: false)).first
+      code, _, err = run_cli([], root, fake_runner([], summary: nil))
+      assert_equal 1, code
+      assert_includes err, "lane parallel printed no minitest summary"
+    end
+  end
+
+  def test_dry_run_plans_without_running
+    calls = []
+    with_repo("a_test.rb" => entry("parallel")) do |root|
+      code, out, = run_cli([ "--dry-run" ], root, fake_runner(calls))
+      assert_equal 0, code
+      assert_includes out, "lane parallel: 1 file(s)"
+      assert_empty calls
+    end
+  end
+
+  def test_files_and_system_select_and_group_by_lane
+    entries = { "a_test.rb" => entry("parallel"), "b_test.rb" => entry("serial").merge("system" => "guards") }
+    with_repo(entries) do |root|
+      calls = []
+      run_cli([ "--files", "a_test.rb,test/b_test.rb" ], root, fake_runner(calls))
+      assert_equal [ [ "test/a_test.rb" ], [ "test/b_test.rb" ] ], calls
+      calls.clear
+      run_cli([ "--system", "guards" ], root, fake_runner(calls))
+      assert_equal [ [ "test/b_test.rb" ] ], calls
+    end
+  end
+
+  def test_changed_maps_test_files_basenames_and_covers
+    entries = { "a_test.rb" => entry("parallel", [ "pure" ], [ "lib/a/**" ]), "b_test.rb" => entry("parallel"), "c_test.rb" => entry("parallel") }
+    with_repo(entries) do |root|
+      manifest = TestManifest.load(root)
+      assert_equal [ "test/a_test.rb" ], TestRun.changed(root, [ "lib/a/deep/x.json" ], manifest)
+      assert_equal [ "test/b_test.rb" ], TestRun.changed(root, [ "scripts/b.rb" ], manifest)
+      assert_equal [ "test/c_test.rb" ], TestRun.changed(root, [ "test/c_test.rb" ], manifest)
+      assert_equal [], TestRun.changed(root, [ "README.md" ], manifest)
+    end
+  end
+
+  def test_the_rakefile_shard_task_preloads_what_the_runner_does
+    rakefile = File.read(File.join(REPO, "Rakefile"))
+    opts = rakefile[/t\.ruby_opts = %w\[([^\]]*)\]/, 1].split
+    assert_equal TestRun::RUBY_OPTS - [ "-w" ], opts
+    assert_match(/t\.warning = true/, rakefile)
+  end
+
+  # End to end: a fixture declared pure that reaches a container call fails
+  # with UndeclaredResource before any docker client starts.
+  def test_a_pure_file_that_starts_a_container_fails_at_run_time
+    Dir.mktmpdir do |root|
+      FileUtils.mkdir_p([ File.join(root, "test"), File.join(root, "scripts") ])
+      %w[git_fixture.rb home_fixture.rb hang_watchdog.rb test_caps.rb].each do |f|
+        FileUtils.cp(File.join(REPO, "test", f), File.join(root, "test", f))
+      end
+      FileUtils.cp(File.join(REPO, "scripts", "test_manifest.rb"), File.join(root, "scripts"))
+      File.write(File.join(root, "test", "manifest.yml"), { "sneaky_test.rb" => entry("parallel") }.to_yaml)
+      File.write(File.join(root, "test", "sneaky_test.rb"), <<~RUBY)
+        require "minitest/autorun"
+        require #{File.join(REPO, 'scripts', 'change_docker').inspect}
+        class SneakyTest < Minitest::Test
+          def test_starts_a_container
+            assert_equal "pure", ENV["CF_TEST_CAPS"]
+            ChangeDocker.bounded([ "docker", "run", "--rm", "alpine", "true" ], name: "cf-never")
+          end
+        end
+      RUBY
+      out = StringIO.new
+      ok, summary = TestRun.run_lane([ "test/sneaky_test.rb" ], root, out)
+      refute ok, out.string
+      assert_equal [ 1, 1, 0, 1, 0 ], summary
+      assert_includes out.string, "ChangeDocker::UndeclaredResource"
+      assert_includes out.string, "lack docker"
+    end
+  end
+end

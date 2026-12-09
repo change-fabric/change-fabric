@@ -25,9 +25,15 @@ class TestShardsTest < Minitest::Test
   end
 
   def test_the_heaviest_files_sit_on_separate_shards
-    heavy = TestShards::WEIGHTS.sort_by { |_, w| -w }.first(3).map(&:first)
+    heavy = TestManifest.weights.sort_by { |_, w| -w }.first(3).map(&:first)
     shards = TestShards.split(all, 4)
     assert_equal 3, heavy.map { |f| shards.index { |s| s.include?(f) } }.uniq.size
+  end
+
+  def test_weights_come_from_the_manifest
+    name, entry = TestManifest.load.max_by { |_, e| e["weight_s"] }
+    assert_equal entry["weight_s"], TestShards.weight("test/#{name}")
+    assert_equal TestManifest::UNMEASURED, TestShards.weight("test/zz_brand_new_test.rb")
   end
 
   def test_an_unlisted_new_file_lands_in_a_shard
