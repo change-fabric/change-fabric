@@ -8,7 +8,9 @@ require_relative "../scripts/change_docker"
 # start containers is an infrastructure failure and the test fails. Locally
 # the test skips, and the skip text says which: LOCAL_SKIPS holds exactly
 # the two texts it may use. :unverified (local, no probe image present, never
-# pulled) counts as usable; container_start_status prints that once.
+# pulled) counts as usable; container_start_status prints a one-time notice
+# to stderr naming the image to pull. A Docker test that fails after that
+# notice is the expected local signal of a daemon that cannot start containers.
 module RequireDocker
   LOCAL_SKIPS = {
     no_daemon: "docker not available",

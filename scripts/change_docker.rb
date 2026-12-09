@@ -160,8 +160,10 @@ module ChangeDocker
 
     image = PROBE_IMAGES.call.find { |img| probe('docker', 'image', 'inspect', img, stderr: false).last }
     if image.nil? && !ci
-      warn '[cf] no probe image is present locally and a local run never pulls; ' \
-           'Docker is unverified (docker info answered)'
+      # A Docker test that then fails is the expected local signal of a daemon
+      # that answers but cannot start containers; this notice names the fix.
+      warn "[cf] Docker is unverified: no probe image present; pull #{PROBE_IMAGES.call.first} " \
+           'to verify container starts (docker info answered; a local run never pulls)'
       return :unverified
     end
     image ||= pull_probe_image(pull_timeout)
@@ -200,6 +202,7 @@ module ChangeDocker
   def start_detached(argv, name:, env: {}, size: :moderate, timeout: nil, start_timeout: START_TIMEOUT,
                      cleanup_timeout: CLEANUP_TIMEOUT, grace: ChangeProcess::KILL_GRACE_SECONDS)
     timeout ||= size_seconds(size)
+    extend_test_limit(timeout + grace + start_timeout + cleanup_timeout)
     result = ChangeProcess.run(Shellwords.join(with_labels(argv)), env: ENV.to_h.merge(env), chdir: Dir.pwd,
                                                                    timeout: timeout, grace: grace)
     detached_failure!(name, "deadline #{format('%g', timeout)}s (size #{size}) passed", result,
