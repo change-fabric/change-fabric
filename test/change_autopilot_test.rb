@@ -252,7 +252,7 @@ class ChangeAutopilotTest < Minitest::Test
     id = record
     assert_equal id, autopilot.waive!("review", guard: "review_gate")
     File.delete(File.join(autopilot_dir, "#{id}.jsonl"))
-    assert_output(nil, /review not waived, the waiver ledger refused the row: .*checkpoint mismatch/) do
+    assert_output(nil, /autopilot #{id} does not cover review: its waiver ledger does not verify \(checkpoint mismatch/) do
       assert_nil autopilot.waive!("review", guard: "review_gate")
     end
     refute File.exist?(File.join(autopilot_dir, "#{id}.jsonl"))
@@ -675,6 +675,57 @@ class ChangeAutopilotTest < Minitest::Test
     row = taps.last
     assert_equal event, row["event"]
     window_id.nil? ? assert_nil(row["window_id"]) : assert_equal(window_id, row["window_id"])
+  end
+
+  # A release window with two logged waivers; returns [id, ledger path].
+  def release_window_with_ledger
+    id = record(attrs(scope: %w[release]))
+    2.times { |n| ChangeAutopilotStore.new.append_ledger(id, "gate" => "release", "guard" => "tag_guard", "n" => n) }
+    [ id, File.join(autopilot_dir, "#{id}.jsonl") ]
+  end
+
+  # [status, CLI stderr, process stderr] for a skills tag request.
+  def ask_release
+    result = nil
+    _, warned = capture_io { result = ask("release", "--tag", "skills/v1.0.0") }
+    result + [ warned ]
+  end
+
+  def test_a_covered_release_request_with_an_edited_ledger_goes_to_the_phone
+    id, file = release_window_with_ledger
+    File.write(file, File.read(file).sub('"n":0', '"n":9'))
+    status, err, warned = ask_release
+    assert_equal 0, status, err
+    assert_includes warned, "autopilot #{id} does not cover release: its waiver ledger does not verify (line 1: row_sha256 does not match the row)"
+    assert_tap "requested", nil
+  end
+
+  def test_a_covered_release_request_with_its_ledger_deleted_under_a_checkpoint_goes_to_the_phone
+    id, file = release_window_with_ledger
+    File.delete(file)
+    status, err, warned = ask_release
+    assert_equal 0, status, err
+    assert_includes warned, "autopilot #{id} does not cover release: its waiver ledger does not verify " \
+                            "(checkpoint mismatch: 0 rows, the checkpoint expects at least 2)"
+    assert_tap "requested", nil
+  end
+
+  def test_a_covered_release_request_with_a_torn_tail_past_the_checkpoint_is_still_refused_as_covered
+    id, file = release_window_with_ledger
+    File.open(file, "a") { |out| out.write("{\"gate\":\"rel") }
+    status, err, = ask_release
+    assert_equal 2, status
+    assert_includes err, "already covered by autopilot #{id[0, 12]} (release)"
+    assert_tap "covered", id
+  end
+
+  def test_a_covered_release_request_with_an_intact_ledger_is_still_refused_as_covered
+    id, = release_window_with_ledger
+    status, err, warned = ask_release
+    assert_equal 2, status
+    assert_includes err, "already covered by autopilot #{id[0, 12]} (release)"
+    refute_includes warned, "does not verify"
+    assert_tap "covered", id
   end
 
   def test_a_release_request_outside_the_window_families_is_posted

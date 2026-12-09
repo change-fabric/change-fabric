@@ -130,7 +130,9 @@ class ChangeAutopilot
   # active window that lists the gate and admits `match` (for the release
   # gate, `release_tag: family`). With several, any one that admits is enough.
   def covering(gate, **match)
-    active.find { |autopilot| autopilot.scope_list.include?(gate.to_s) && autopilot.admits?(gate, match) }
+    active.find do |autopilot|
+      autopilot.scope_list.include?(gate.to_s) && autopilot.admits?(gate, match) && ledger_sound?(autopilot.id, gate)
+    end
   end
 
   # One entry per active window, judged on its own: a window is covered when
@@ -235,6 +237,18 @@ class ChangeAutopilot
   end
 
   def project_id = @project_id ||= CfProjectIdentity.for(@project).id
+
+  # A window whose waiver ledger does not verify covers nothing, so the
+  # action goes to the phone. A torn tail past the checkpoint still covers:
+  # the next append trims it.
+  def ledger_sound?(autopilot_id, gate)
+    verdict = verify_ledger(autopilot_id)
+    return true if verdict.ok || verdict.reason == ChangeAutopilotStore::TORN_TAIL
+
+    where = verdict.broken_line ? "line #{verdict.broken_line}: " : ''
+    warn "change_autopilot: autopilot #{autopilot_id} does not cover #{gate}: its waiver ledger does not verify (#{where}#{verdict.reason})"
+    false
+  end
 
   # The signed body of this repo's receipt whose body hash is the id, verified
   # or not: a report reads what the store holds, as the tap ledger does.
