@@ -32,14 +32,11 @@ module ReadyBar
                 }, ancestor: method(:trunk_ancestor?))
   end
 
+  # `type` is carve-out or release (the CLI gates which types reach here).
   # `sha` is the sha the request will sign; for a carve-out nil means the PR
   # head GitHub reports.
   def check(root, type:, sha:, pr_url: nil, tag: nil, via: sources)
-    case type
-    when 'carve-out' then carve_out(root, pr_url, sha, via)
-    when 'release' then release(root, tag, sha, via)
-    else []
-    end
+    type == 'carve-out' ? carve_out(root, pr_url, sha, via) : release(root, tag, sha, via)
   end
 
   def carve_out(root, pr_url, sha, via)
@@ -50,7 +47,7 @@ module ReadyBar
       ("PR head #{short(facts[:head])} is not the signed sha #{short(sha)}" unless facts[:head] == sha),
       ci_item(facts[:ci], sha, via),
       ('merge state is not CLEAN' unless facts[:clean] == true),
-      ("#{facts[:unresolved_threads]} unresolved review thread(s)" unless facts[:unresolved_threads] == 0),
+      threads_item(facts[:unresolved_threads]),
       change_item(root, sha, policy&.profile_for(facts[:base]), policy&.apps_for(facts[:base]), via) ].compact
   rescue Triage::GhLive::Unavailable, Triage::GhLive::QueryError, ChangePrFacts::Unreadable => e
     [ "GitHub facts for the PR are unreadable (#{e.message})" ]
@@ -73,6 +70,14 @@ module ReadyBar
     when false then "commit #{short(sha)} is not an ancestor of #{branch}"
     else "trunk #{branch} cannot be resolved to check that #{short(sha)} is on it"
     end
+  end
+
+  # An unknown count is unmet, never read as zero.
+  def threads_item(count)
+    return if count == 0
+    return 'unresolved review thread count is unknown' unless count.is_a?(Integer)
+
+    "#{count} unresolved review thread(s)"
   end
 
   def ci_item(ci, sha, via)
@@ -99,8 +104,8 @@ module ReadyBar
   end
 
   # The aggregate of GitHub check runs on one commit of the repo at `root`.
-  def live_commit_ci(root, sha)
-    out, status = Open3.capture2e('gh', 'api', "repos/{owner}/{repo}/commits/#{sha}/check-runs?per_page=100", chdir: root)
+  def live_commit_ci(root, sha, runner: ->(argv, dir) { Open3.capture2e(*argv, chdir: dir) })
+    out, status = runner.call([ 'gh', 'api', "repos/{owner}/{repo}/commits/#{sha}/check-runs?per_page=100" ], root)
     return 'unknown' unless status.success?
 
     runs = JSON.parse(out).fetch('check_runs', []).map { |run| { 'conclusion' => run['conclusion'], 'state' => run['status'] == 'completed' ? '' : 'PENDING' } }

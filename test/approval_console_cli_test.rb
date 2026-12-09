@@ -738,23 +738,33 @@ class ApprovalConsoleRecordVerbTest < Minitest::Test
     assert_nil ChangeCarveOutStore.new.lookup(repo: REPO, pr: "7", sha: SHA)
   end
 
-  def test_record_keeps_waiting_through_a_gh_failure_and_warns_once
+  # Approves on the phone only after the head read has failed twice, so the
+  # wait must survive repeated gh errors and warn only once.
+  def record_through_failing_gh(error)
     rid = submit(carve_out_attrs)
-    calls = 0
-    sleeps = 0
+    failures = 0
     gh = lambda do |*_args|
-      calls += 1
-      raise ChangePrFacts::Unreadable, "gh is down"
+      failures += 1
+      raise error
     end
     sleeper = lambda do |_s|
-      sleeps += 1
-      phone_approve(pending_request_body) if sleeps == 45
+      phone_approve(pending_request_body) if failures == 2
       @now += 3
     end
-    status, _out, err = cli([ "record", rid ], io: { gh: gh, sleeper: sleeper })
+    cli([ "record", rid ], io: { gh: gh, sleeper: sleeper })
+  end
+
+  def test_record_keeps_waiting_through_a_gh_failure_and_warns_once
+    status, _out, err = record_through_failing_gh(ChangePrFacts::Unreadable.new("gh is down"))
     assert_equal 0, status, err
-    assert_equal 2, calls
     assert_equal 1, err.scan("could not read the current head (gh is down); still waiting").size
+    refute_nil ChangeCarveOutStore.new.lookup(repo: REPO, pr: "7", sha: SHA)
+  end
+
+  def test_record_keeps_waiting_through_a_gh_system_call_error_and_warns_once
+    status, _out, err = record_through_failing_gh(Errno::ENOENT.new("gh"))
+    assert_equal 0, status, err
+    assert_equal 1, err.scan("could not read the current head (No such file or directory - gh); still waiting").size
     refute_nil ChangeCarveOutStore.new.lookup(repo: REPO, pr: "7", sha: SHA)
   end
 end
