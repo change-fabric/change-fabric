@@ -575,9 +575,9 @@ module Install
     def self.of(repo)
       if File.exist?(File.join(repo, '.git'))
         { 'source_version' => git(repo, 'describe', '--tags', '--match', 'skills/v*'),
-          'source_sha' => git(repo, 'rev-parse', 'HEAD') }
+          'source_sha' => git(repo, 'rev-parse', 'HEAD'), 'source_channel' => 'checkout' }
       elsif (version = repo[CELLAR, 1])
-        { 'source_version' => version, 'source_sha' => nil }
+        { 'source_version' => version, 'source_sha' => nil, 'source_channel' => 'brew' }
       else
         {}
       end

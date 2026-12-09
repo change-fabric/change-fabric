@@ -235,4 +235,30 @@ class CfHostHookTest < Minitest::Test
     assert_equal({}, JSON.parse(out))
     assert_includes err, "[cf] adapter error"
   end
+
+  BEHIND = "[cf] cf install is skills/v1.2.0, latest is skills/v1.3.0: brew upgrade change-fabric && change-fabric-install, " \
+           "or git pull && ruby install.rb"
+
+  def write_version_state(installed, latest)
+    { CfVersionCheck.manifest_path(@home) => { "source_version" => installed },
+      CfVersionCheck.cache_path(@home) => { "latest" => latest, "checked_at" => "2026-12-09T00:00:00Z" } }.each do |path, data|
+      FileUtils.mkdir_p(File.dirname(path))
+      File.write(path, JSON.generate(data))
+    end
+  end
+
+  def test_session_start_names_the_upgrade_when_the_cache_says_behind
+    write_version_state("skills/v1.2.0", "skills/v1.3.0")
+    assert_includes hook("codex", "SessionStart").dig("hookSpecificOutput", "additionalContext"), BEHIND
+  end
+
+  def test_session_start_says_nothing_when_the_install_is_current
+    write_version_state("skills/v1.3.0-2-gabcdef0", "skills/v1.3.0")
+    refute_includes hook("codex", "SessionStart").dig("hookSpecificOutput", "additionalContext"), "cf install is"
+  end
+
+  def test_the_behind_line_is_for_session_start_only
+    write_version_state("skills/v1.2.0", "skills/v1.3.0")
+    refute_includes hook("codex", "UserPromptSubmit", "prompt" => "hi").to_s, "cf install is"
+  end
 end

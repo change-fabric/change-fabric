@@ -19,6 +19,7 @@ require_relative 'slop_remind'
 require_relative 'key_paste_guard'
 require_relative 'prod_approval_guard'
 require_relative 'secrets_read_guard'
+require_relative 'cf_version_check'
 
 # Native wire-format adapter. No host-specific mode policy belongs here.
 class CfHostHook
@@ -68,7 +69,7 @@ class CfHostHook
     result = record_choice(request) || result if @event == 'PostToolUse'
     restate = CONTEXT_EVENTS.include?(@event) || result['decision'] == 'deny'
     persist = persist_hint(result) if restate
-    contexts = [ @confirmation, (result.fetch('context') if restate), persist, plan_refusal(result) ].compact
+    contexts = [ @confirmation, (result.fetch('context') if restate), persist, plan_refusal(result), version_notice ].compact
     @rubrics = rubric_contexts
     contexts.concat(@rubrics)
     review = review_result
@@ -128,6 +129,12 @@ class CfHostHook
     "[cf] To persist a mode selected implicitly, run #{identity} SELECTED_MODE. Use this session identity; never infer another session from cwd."
   rescue CfRubyPath::UnstableInterpreter => e
     "[cf] Mode-persist hint omitted: #{e.message}"
+  end
+
+  # One line at SessionStart when the version cache says this install is
+  # behind. It reads the cache only; the hook never calls the network.
+  def version_notice
+    CfVersionCheck.behind_notice(@home) if @event == 'SessionStart'
   end
 
   def plan_refusal(result)

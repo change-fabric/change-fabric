@@ -50,7 +50,7 @@ class ApprovalConsoleMultiConsoleTest < Minitest::Test
     err = StringIO.new
     status = ApprovalConsoleCli.run(argv, stdin: NoTty.new(false), stdout: out, stderr: err, env: { "CLAUDECODE" => "1" },
                                           store: ApprovalConsole::LocalStore.new, tty_open: -> { }, parents: -> { [ "claude" ] },
-                                          io: { authority: auth, client: client, ready_bar: ->(*, **) { [] } })
+                                          io: { authority: auth, client: client, ready_bar: ->(*, **) { [] }, ls_remote: -> { } })
     [ status, out.string, err.string ]
   end
 

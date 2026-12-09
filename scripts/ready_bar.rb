@@ -19,7 +19,8 @@ module ReadyBar
   #   pr:          url -> { state:, ci:, clean:, unresolved_threads:, head:, base: }
   #   commit_ci:   (root, sha) -> 'passed' | 'failed' | 'pending' | 'none'
   #   ci_local:    sha -> true when a ci_local PASS receipt exists for it
-  #   change_pass: (root, sha, profile, apps) -> true when cf:change passed at sha
+  #   change_pass: (root, sha, profile, apps, policy) -> true when cf:change passed at sha, judged as the
+  #                guard does: proofs at the policy's level against its approval_pins
   #   ancestor:    (root, sha, branch) -> true, false, or nil when unresolvable
   #   base_policy: (url, base, head) -> the ChangePolicy on the PR's base branch, or nil
   Sources = Struct.new(:pr, :commit_ci, :ci_local, :change_pass, :ancestor, :base_policy, keyword_init: true)
@@ -28,8 +29,9 @@ module ReadyBar
 
   def sources
     Sources.new(pr: method(:live_pr), commit_ci: method(:live_commit_ci), ci_local: ->(sha) { CiLocal.pass_at?(sha) },
-                change_pass: lambda { |root, sha, profile, apps|
-                  ChangeGateCheck.new(sha: sha, profile: profile, apps: apps, root: root).satisfied?
+                change_pass: lambda { |root, sha, profile, apps, policy|
+                  ChangeGateCheck.new(sha: sha, profile: profile, apps: apps, root: root, proof_level: policy&.require_approval_proof,
+                                      proof_pins: policy&.approval_pins).satisfied?
                 }, ancestor: method(:trunk_ancestor?), base_policy: method(:live_base_policy))
   end
 
@@ -51,7 +53,7 @@ module ReadyBar
       ci_item(facts[:ci], sha, via),
       ('merge state is not CLEAN' unless facts[:clean] == true),
       threads_item(facts[:unresolved_threads]),
-      change_item(root, sha, policy&.profile_for(facts[:base]), policy&.apps_for(facts[:base]), via) ].compact
+      change_item(root, sha, policy, policy&.profile_for(facts[:base]), policy&.apps_for(facts[:base]), via) ].compact
   rescue Triage::GhLive::Unavailable, Triage::GhLive::QueryError, ChangePrFacts::Unreadable => e
     [ "GitHub facts for the PR are unreadable (#{e.message})" ]
   end
@@ -72,11 +74,12 @@ module ReadyBar
   end
 
   def release(root, tag, sha, via)
-    rules = ChangePolicy.for_repo(root)&.then { |policy| policy.tag_rules_for(tag).map { |_pattern, rule| [ policy, rule ] } } || []
-    items = rules.filter_map { |policy, rule| ancestor_item(root, sha, policy.require_trunk_ancestor_for_rule(rule), via) }
+    policy = ChangePolicy.for_repo(root)
+    rules = policy ? policy.tag_rules_for(tag).map { |_pattern, rule| rule } : []
+    items = rules.filter_map { |rule| ancestor_item(root, sha, policy.require_trunk_ancestor_for_rule(rule), via) }
     items << ci_item(via.commit_ci.call(root, sha), sha, via)
-    gates = rules.empty? ? [ [ nil, nil ] ] : rules.map { |policy, rule| [ policy.profile_for_rule(rule), policy.apps_for_rule(rule) ] }
-    gates.uniq.each { |profile, apps| items << change_item(root, sha, profile, apps, via) }
+    gates = rules.empty? ? [ [ nil, nil ] ] : rules.map { |rule| [ policy.profile_for_rule(rule), policy.apps_for_rule(rule) ] }
+    gates.uniq.each { |profile, apps| items << change_item(root, sha, policy, profile, apps, via) }
     items.compact
   end
 
@@ -104,8 +107,8 @@ module ReadyBar
     "CI is #{ci} at #{short(sha)} and no ci_local PASS is recorded for it"
   end
 
-  def change_item(root, sha, profile, apps, via)
-    return if via.change_pass.call(root, sha, profile, ChangeGateCheck.required_apps(root, apps))
+  def change_item(root, sha, policy, profile, apps, via)
+    return if via.change_pass.call(root, sha, profile, ChangeGateCheck.required_apps(root, apps), policy)
 
     "no cf:change pass recorded at #{short(sha)}"
   end
@@ -121,10 +124,12 @@ module ReadyBar
     { state: facts.state, ci: facts.ci, clean: facts.clean, unresolved_threads: facts.unresolved_threads, head: head[:sha], base: head[:base] }
   end
 
-  # The aggregate of every GitHub check run (all pages) and every commit
-  # status on one commit of the repo at `root`: any failure fails, any pending
-  # is pending, and passed needs at least one passing signal. Any read that
-  # fails makes it 'unknown'.
+  # The aggregate of every GitHub check run (all pages) and the commit
+  # statuses on one commit of the repo at `root`: any failure fails, any
+  # pending is pending, and passed needs at least one passing signal. The
+  # statuses count through the combined status's top-level state, which covers
+  # every context, not the first page of its contexts list. Any read that fails
+  # makes it 'unknown'.
   def live_commit_ci(root, sha, runner: ->(argv, dir) { Open3.capture2e(*argv, chdir: dir) })
     pages = gh_json(runner, root, [ 'gh', 'api', '--paginate', '--slurp', "repos/{owner}/{repo}/commits/#{sha}/check-runs?per_page=100" ])
     combined = gh_json(runner, root, [ 'gh', 'api', "repos/{owner}/{repo}/commits/#{sha}/status" ])
@@ -132,7 +137,7 @@ module ReadyBar
 
     runs = pages.flat_map { |page| page.fetch('check_runs') }
                 .map { |run| { 'conclusion' => run['conclusion'], 'state' => run['status'] == 'completed' ? '' : 'PENDING' } }
-    statuses = combined.fetch('statuses').map { |status| { 'state' => status['state'].to_s } }
+    statuses = combined.fetch('total_count').zero? ? [] : [ { 'state' => combined.fetch('state').to_s } ]
     Triage::GhLive.aggregate(runs + statuses)
   rescue JSON::ParserError, SystemCallError, KeyError, NoMethodError, TypeError
     'unknown'
