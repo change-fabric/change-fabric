@@ -552,7 +552,7 @@ class RoastTest < Minitest::Test
 
   def ev_round(round, priority, evidence, response: nil)
     issue = { "priority" => priority, "where" => "scripts/gate.rb:2", "problem" => "p", "fix" => "f", "evidence" => evidence }
-    { round: round, critic: { "score" => 4, "issues" => [ issue ] }, response: response }
+    { round: round, critic: { "score" => 4, "issues" => [ issue ] }, response: response, checkable: true }
   end
 
   def test_an_unsupported_p1_does_not_block_and_becomes_an_advisory_followup
@@ -614,7 +614,7 @@ class RoastTest < Minitest::Test
   end
 
   def test_a_round_logged_before_the_evidence_field_is_advisory_under_the_bar
-    d = Roast.decide([ hist(1, 5, %w[P0]) ], reader: READER)
+    d = Roast.decide([ hist(1, 5, %w[P0]).merge(checkable: true) ], reader: READER)
     assert_equal [ true, 0, [ "P0" ] ], [ d[:stop], d[:p0_open], d[:advisory].map { |a| a["priority"] } ]
   end
 
@@ -717,10 +717,83 @@ class RoastTest < Minitest::Test
     assert_equal [ 0, 1 ], [ d[:p1_open], d[:advisory].size ]
   end
 
+  # -- which rounds the bar covers ----------------------------------------------
+
+  def unverified(priority) = CRITIC.merge("issues" => [ CRITIC["issues"][0].merge("priority" => priority, "evidence" => NO_EVIDENCE) ])
+
+  def text_round(text, critic)
+    args = [ "--brief", @brief, "--text", text, "--repo", @dir, "--cache", @cache, "--out-dir", @roast, "--audience", "a", "--purpose", "p", "--kind", "code" ]
+    assert_equal 0, Roast::Cli.run(args, out: @out, http: RoastHttp.new(critic)), @out.string
+  end
+
+  def decide_line
+    out = StringIO.new
+    Roast::Cli.run([ "decide", "--repo", @dir, "--out-dir", @roast ], out: out)
+    out.string.lines.first.chomp
+  end
+
+  def repo_text
+    path = File.join(@dir, "change.diff")
+    File.write(path, "+ x = 1\n")
+    path
+  end
+
+  def test_a_screenshot_round_with_an_unverified_p1_still_blocks_through_decide
+    code, = run_cli(http: RoastHttp.new(unverified("P1")))
+    assert_equal 0, code
+    assert_equal "roast decision: continue: open P0 0, P1 1", decide_line
+  end
+
+  def test_a_plan_document_outside_the_repo_with_an_unverified_p0_still_blocks
+    Dir.mktmpdir do |elsewhere|
+      plan = File.join(elsewhere, "plan.md")
+      File.write(plan, "# Plan\n")
+      text_round(plan, unverified("P0"))
+    end
+    assert_equal "roast decision: continue: open P0 1, P1 0", decide_line
+  end
+
+  def test_a_repo_text_round_with_an_unverified_p1_is_advisory
+    text_round(repo_text, unverified("P1"))
+    assert_equal "roast decision: stop: no open P0/P1", decide_line
+  end
+
+  def test_a_repo_text_round_with_a_verified_p1_blocks
+    text_round(repo_text, CRITIC)
+    assert_equal "roast decision: continue: open P0 0, P1 1", decide_line
+  end
+
+  def test_a_mixed_history_is_judged_round_by_round
+    image = ev_round(1, "P1", NO_EVIDENCE).merge(checkable: false)
+    code = ev_round(2, "P1", NO_EVIDENCE)
+    assert_equal [ 1, 0 ], [ image, code ].map { |h| Roast.blocking_count(h, READER) }
+    assert_equal 0, Roast.decide([ image, code ], reader: READER)[:p1_open]
+    assert_equal 1, Roast.decide([ code, image.merge(round: 3) ], reader: READER)[:p1_open]
+  end
+
+  def checked_round(round, verified)
+    policy = { "kind" => "policy", "quote" => POLICY, "ref" => "PRINCIPLES.md" }
+    issues = Array.new(3) do |i|
+      { "priority" => "P1", "where" => "w#{i}", "problem" => "p#{i}", "fix" => "f", "evidence" => i < verified ? policy : NO_EVIDENCE }
+    end
+    { round: round, critic: { "score" => 4, "issues" => issues }, response: nil, checkable: true }
+  end
+
+  def test_repo_text_rounds_whose_verified_count_drops_are_not_a_stall
+    history = [ checked_round(1, 3), checked_round(2, 2), checked_round(3, 1) ]
+    refute Roast.stalled?(history, reader: READER)
+    assert_equal "open P0 0, P1 1", Roast.decide(history, reader: READER)[:reason]
+  end
+
+  def test_image_rounds_flat_at_three_are_a_stall_even_with_a_reader
+    assert Roast.stalled?(counts_history(3, 3, 3), reader: READER)
+  end
+
   def test_decide_cli_records_advisory_followups_in_the_round_response
     FileUtils.mkdir_p(@roast)
     critic = CRITIC.merge("issues" => [ CRITIC["issues"][0].merge("evidence" => NO_EVIDENCE) ])
     Roast.write_round(@roast, 1, critic)
+    Roast.write_inputs(@roast, 1, [ File.join(@dir, "DESIGN.md") ], evidence_checkable: true)
     out = StringIO.new
     assert_equal 0, Roast::Cli.run([ "decide", "--repo", @dir, "--out-dir", @roast ], out: out)
     assert_includes out.string, "roast decision: stop: no open P0/P1"

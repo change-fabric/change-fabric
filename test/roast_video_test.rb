@@ -256,9 +256,17 @@ class RoastVideoTest < Minitest::Test
   def test_video_medium_effort_keeps_the_pre_effort_cache_key
     args = { brief: "b", video_sha: "abc", transcript: nil, history: [], round: 1, fps: 1.5, width: 1280 }
     legacy = WalkthroughCache.key({ mode: "video", model: "gpt-6.1-sol", **args.slice(:brief), video: "abc", transcript: nil,
-                                    history: [], round: 1, fps: 1.5, width: 1280, craft: RoastVideo::CRAFT_VERSION })
+                                    history: [], round: 1, fps: 1.5, width: 1280, craft: RoastVideo::CRAFT_VERSION, schema: RoastVideo::SCHEMA_DIGEST })
     assert_equal legacy, RoastVideo.request_key(**args, model: "gpt-6.1-sol")
     refute_equal legacy, RoastVideo.request_key(**args, model: "gpt-6.1-sol", effort: "high")
+  end
+
+  def test_the_video_cache_key_changes_when_the_answer_schema_changes
+    args = { brief: "b", video_sha: "abc", transcript: nil, history: [], round: 1, fps: 1.5, width: 1280, model: "gpt-6.1-sol" }
+    before_evidence = WalkthroughCache.key({ mode: "video", model: "gpt-6.1-sol", brief: "b", video: "abc", transcript: nil,
+                                             history: [], round: 1, fps: 1.5, width: 1280, craft: RoastVideo::CRAFT_VERSION })
+    refute_equal before_evidence, RoastVideo.request_key(**args)
+    assert_equal Digest::SHA256.hexdigest(JSON.generate(RoastVideo::SCHEMA))[0, 16], RoastVideo::SCHEMA_DIGEST
   end
 
   def with_skills

@@ -246,7 +246,7 @@ module Roast
 
       response = File.join(dir, "round-#{n}.response.json")
       { round: n.to_i, critic: JSON.parse(File.read(path)),
-        response: File.file?(response) ? JSON.parse(File.read(response)) : nil }
+        response: File.file?(response) ? JSON.parse(File.read(response)) : nil, checkable: evidence_checkable?(dir, n) }
     end.sort_by { |h| h[:round] }
   end
 
@@ -887,6 +887,8 @@ module Roast
   # The round's open (not rebutted) P0 and P1 issues.
   def open_blockers(entry, priorities: BLOCKING) = standing(entry, priorities).map(&:first)
 
+  def blocking_count(entry, reader) = evidence_split(entry, reader).first.size
+
   # The round's standing (not rebutted) P2s, each with its `index` in the round.
   # An issue with neither priority nor severity counts as a P2, with a warning.
   def standing_p2s(entry)
@@ -902,8 +904,10 @@ module Roast
 
   # chronological history entries: true once the open P0+P1 count has not
   # dropped across NO_PROGRESS_WINDOW consecutive rounds. Earliest: round 3.
-  def no_progress?(history)
-    counts = history.map { |h| open_blockers(h).size }
+  # With a reader the count is of evidence-verified blockers, the same ones
+  # decide blocks on, so advisory findings never read as a stall.
+  def no_progress?(history, reader: nil)
+    counts = history.map { |h| blocking_count(h, reader) }
     return false if counts.size < NO_PROGRESS_WINDOW + 1
 
     a, b, c = counts.last(3)
@@ -923,6 +927,13 @@ module Roast
       state = stored.find { |s| s['id'] == followup['id'] }
       state ? followup.merge(state.slice(*RoastFollowups::STATE_KEYS)) : followup
     end
+  end
+
+  # Whether round n in dir recorded itself evidence-checkable at critique time
+  # (repo text only: see Cli.critique). A round with no record is not.
+  def evidence_checkable?(dir, round)
+    path = inputs_path(dir, round)
+    File.file?(path) && JSON.parse(File.read(path))['evidence_checkable'] == true
   end
 
   # The single stop rule over the latest logged round, findings only; the score
@@ -947,7 +958,7 @@ module Roast
              round: last[:round], cap: cap, advisory: advisory }
     return base.merge(stop_verdict(true, 'no open P0/P1')) if blockers.empty?
 
-    ending = stop_reason(history, cap)
+    ending = stop_reason(history, cap, reader: reader)
     return base.merge(stop_verdict(false, "open P0 #{p0}, P1 #{p1}")) unless ending
     return base.merge(stop_verdict(true, "#{ending}; open P0 blocks", blocking: true)) if p0.positive?
 
@@ -965,7 +976,7 @@ module Roast
   # own id; a row at the same position or with no id never vouches for it.
   def evidence_split(entry, reader)
     open = standing(entry, BLOCKING)
-    return [ open.map(&:first), [] ] unless reader
+    return [ open.map(&:first), [] ] unless reader && entry[:checkable]
 
     responses = response_entries(entry[:response])
     verified, unverified = open.partition { |issue, _| evidence_verified?(issue, responses.find { |r| r['id'] == issue['id'] }, reader) }
@@ -1035,18 +1046,20 @@ module Roast
   end
 
   # Why the loop must stop though findings are open, or nil to continue.
-  def stop_reason(history, cap)
+  def stop_reason(history, cap, reader: nil)
     return "round cap #{cap} reached" if history.last[:round] >= cap
-    return unless no_progress?(history)
+    return unless no_progress?(history, reader: reader)
 
-    counts = history.last(3).map { |h| open_blockers(h).size }
+    counts = history.last(3).map { |h| blocking_count(h, reader) }
     "no progress: open P0/P1 #{counts.join(', ')} over rounds #{history.last[:round] - 2}-#{history.last[:round]}"
   end
 
   # A stall is the no-progress stop: two consecutive rounds with no drop in the
   # open P0+P1 count. Paid rounds end there for good; the session hands the
   # artifact and open findings to a background adversarial review agent.
-  def stalled?(history) = !history.empty? && !open_blockers(history.last).empty? && no_progress?(history)
+  def stalled?(history, reader: nil)
+    !history.empty? && blocking_count(history.last, reader).positive? && no_progress?(history, reader: reader)
+  end
 
   def handoff_path(dir) = File.join(dir.to_s, HANDOFF_FILE)
   def resume_path(dir) = File.join(dir.to_s, RESUME_FILE)
@@ -1086,9 +1099,12 @@ module Roast
   # by decide (which never sees the artifact) can name it.
   def inputs_path(dir, round, kind: nil) = File.join(dir.to_s, "round-#{round}#{".#{kind}" if kind}.inputs.json")
 
-  def write_inputs(dir, round, artifact, kind: nil)
+  # evidence_checkable records whether the round reviewed repo text and
+  # nothing else; only such a round is held to the evidence bar.
+  def write_inputs(dir, round, artifact, kind: nil, evidence_checkable: false)
     FileUtils.mkdir_p(dir)
-    File.write(inputs_path(dir, round, kind: kind), "#{JSON.pretty_generate('artifact' => artifact.map(&:to_s))}\n")
+    record = { 'artifact' => artifact.map(&:to_s), 'evidence_checkable' => evidence_checkable }
+    File.write(inputs_path(dir, round, kind: kind), "#{JSON.pretty_generate(record)}\n")
   end
 
   # The newest round's recorded artifact paths, or [] when none were kept.
@@ -1291,7 +1307,7 @@ module Roast
       raise UsageError, 'give at least one --shot or --text' if opts[:shots].empty? && opts[:texts].empty?
       raise UsageError, "unknown effort #{opts[:effort].inspect}; use one of #{EFFORTS.join(', ')}" unless EFFORTS.include?(opts[:effort])
 
-      opts.merge(lenses: RoastLens.resolve(opts[:lens_names]), cache: opts[:cache] || store_cache(repo))
+      opts.merge(repo: repo, lenses: RoastLens.resolve(opts[:lens_names]), cache: opts[:cache] || store_cache(repo))
     end
 
     def store_cache(repo)
@@ -1456,7 +1472,8 @@ module Roast
 
     def decide(opts, out)
       history = Roast.since_resume(Roast.load_history(opts[:out_dir]), opts[:out_dir])
-      d = Roast.decide(history, cap: opts[:cap], reader: Roast.evidence_reader(opts[:repo], ref: opts[:ref]))
+      reader = Roast.evidence_reader(opts[:repo], ref: opts[:ref])
+      d = Roast.decide(history, cap: opts[:cap], reader: reader)
       out.puts("roast decision: #{d[:stop] ? 'stop' : 'continue'}: #{d[:reason]}")
       record_advisory(opts[:out_dir], d[:advisory], out)
       out.puts("p2: #{d[:p2_count] || 0} logged to #{RoastLedger.path(opts[:out_dir])}")
@@ -1464,7 +1481,7 @@ module Roast
       out.puts("followups: #{d[:followups].empty? ? 'none' : d[:followups].map { |e| e['id'] }.join(', ')}")
       record_followups(opts[:out_dir], d, out)
       stall = Roast.since_resume(Roast.stall_history(opts[:out_dir]), opts[:out_dir])
-      out.puts(*Roast.handoff_lines(Roast.write_handoff(stall, dir: opts[:out_dir]))) if Roast.stalled?(stall)
+      out.puts(*Roast.handoff_lines(Roast.write_handoff(stall, dir: opts[:out_dir]))) if Roast.stalled?(stall, reader: reader)
       0
     end
 
@@ -1508,8 +1525,14 @@ module Roast
                                         docker: docker, max_usd: opts[:max_usd], backend: effective == 'codex' ? opts[:backend] : 'api',
                                         pin: opts[:pin] || {}, codex_runner: codex_runner, probed: true)
       Roast.write_round(opts[:out_dir], inputs[:round], critic)
-      Roast.write_inputs(opts[:out_dir], inputs[:round], [ *opts[:shots], *opts[:texts] ])
+      Roast.write_inputs(opts[:out_dir], inputs[:round], [ *opts[:shots], *opts[:texts] ], evidence_checkable: repo_text_only?(opts))
       out.puts("roast: #{File.join(opts[:out_dir], "round-#{inputs[:round]}.json")} score #{critic['score']}/10")
+    end
+
+    # A code review: no image, and every text file inside the --repo checkout.
+    # Screenshots, video, and documents from outside the repo keep the plain rule.
+    def repo_text_only?(opts)
+      opts[:shots].empty? && !opts[:texts].empty? && opts[:texts].all? { |t| PathCanon.within?(File.expand_path(t), opts[:repo]) }
     end
 
     SUBCOMMANDS = %w[decide resume infer settings respond].freeze
@@ -1522,7 +1545,9 @@ module Roast
 
       dir = stall_dir(args)
       history = Roast.since_resume(Roast.stall_history(dir), dir)
-      return true unless File.exist?(Roast.handoff_path(dir)) || Roast.stalled?(history)
+      # The same evidence bar decide applies, read from the working tree.
+      reader = Roast.evidence_reader(peek_option(args, '--repo') || Dir.pwd)
+      return true unless File.exist?(Roast.handoff_path(dir)) || Roast.stalled?(history, reader: reader)
 
       out.puts(*Roast.handoff_lines(Roast.write_handoff(history, dir: dir)))
       out.puts("error: roast stalled; handoff at #{Roast.handoff_path(dir)}")

@@ -157,14 +157,16 @@ No progress means the open P0 plus P1 count did not drop across two consecutive 
 
 ## Evidence bar
 
-Every critic issue carries `evidence: { kind, quote, ref }`, kind one of `test`, `invariant`, `policy`, `none`. An answer without it, or with a bad kind, is malformed: the round fails (exit 1, no round file) and is retried, never passed. `roast.rb decide` (always given `--repo`, default the working directory, and `--ref <sha>` to read files at the reviewed commit) counts an open P0 or P1 as open only when its evidence verifies:
+Every critic issue carries `evidence: { kind, quote, ref }`, kind one of `test`, `invariant`, `policy`, `none`. An answer without it, or with a bad kind, is malformed: the round fails (exit 1, no round file) and is retried, never passed.
+
+The bar covers code reviews only: a round whose inputs were text files inside the `--repo` checkout (source, a diff) and nothing else. The round records this as `evidence_checkable` in `round-N.inputs.json` when it runs. Screenshot, video, and audio rounds, plan or other documents from outside the repo, and rounds with no record keep the plain rule: every open P0 and P1 blocks. Rounds in one history are judged one by one. For a code round, `roast.rb decide` (always given `--repo`, default the working directory, and `--ref <sha>` to read files at the reviewed commit) counts an open P0 or P1 as open only when its evidence verifies:
 
 - `test`: run the cited test with `scripts/fail_before_fix.rb`; when it fails on the base and the finding reproduces, set `"reproduced": true` on the row carrying that issue's id in `round-N.response.json` (or in the `--verdicts` entry).
 - `policy`: the quote is in the cited file verbatim.
 - `invariant`: `ref` is `path:line` and the quote, line by line, starts at that line. An unresolvable `--ref` is refused.
 - `none`, an empty quote, or a quote not found: advisory.
 
-Unverified P0s and P1s print as `advisory (no verified evidence): <ids>`, go into `followups` marked `"advisory": true` for the local pass, and never block. The stills and fidelity loops review images and keep the plain rule. The evidence prompt changed the critic request, so every cached roast round re-runs once.
+Unverified P0s and P1s print as `advisory (no verified evidence): <ids>`, go into `followups` marked `"advisory": true` for the local pass, and never block. The no-progress stall counts the same blockers. The evidence prompt and schema changed the critic request, so every cached stills and video round re-runs once.
 
 ## Stall handoff
 
