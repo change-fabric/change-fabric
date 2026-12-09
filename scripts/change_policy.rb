@@ -170,6 +170,16 @@ class ChangePolicy
   # Any parse failure (Psych::DisallowedClass for an unquoted date,
   # Psych::AliasesNotEnabled, a syntax error) becomes Unreadable so gating
   # callers fail closed instead of a stray exception being swallowed.
+  # The policy as CHANGE.md stands on a PR's base branch, read through a
+  # ChangePrFacts::Session (`facts`), so a PR cannot loosen the rule it is
+  # judged by. nil for an ungoverned base. Raises ChangePrFacts::Unreadable or
+  # Unreadable when it cannot be read. Shared by the merge guard and the
+  # ready bar.
+  def self.for_pr_base(facts, base)
+    text = facts.change_md
+    text && parse_ref_policy(text, "#{base}:CHANGE.md")
+  end
+
   def self.parse_ref_policy(out, ref)
     front = ChangeFrontmatter.parse(out)
     new(front['change_policy'], "#{ref}:CHANGE.md", app_configs: registered_app_configs(front['change_config']))

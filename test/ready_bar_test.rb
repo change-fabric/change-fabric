@@ -22,12 +22,12 @@ class ReadyBarTest < Minitest::Test
     FileUtils.remove_entry(@root)
   end
 
-  def via(pr: {}, commit_ci: "passed", ci_local: false, change_pass: true, ancestor: true, seen: [])
+  def via(pr: {}, commit_ci: "passed", ci_local: false, change_pass: true, ancestor: true, seen: [], base_policy: ->(_url, _base, _head) { nil })
     ReadyBar::Sources.new(pr: ->(_url) { READY_PR.merge(pr) }, commit_ci: ->(_root, _sha) { commit_ci }, ci_local: ->(_sha) { ci_local },
                           change_pass: lambda { |_root, sha, profile, apps|
                             seen << [ sha, profile, apps ]
                             change_pass
-                          }, ancestor: ->(_root, _sha, _branch) { ancestor })
+                          }, ancestor: ->(_root, _sha, _branch) { ancestor }, base_policy: base_policy)
   end
 
   def carve_out(sha: HEAD, **facts) = ReadyBar.check(@root, type: "carve-out", pr_url: PR, sha: sha, via: via(**facts))
@@ -174,34 +174,89 @@ class ReadyBarTest < Minitest::Test
 
   # --- live_commit_ci over a stub gh ---
 
-  Status = Struct.new(:success?)
+  # --- the governing policy is the base branch's ---
 
-  def commit_ci(runs, ok: true)
+  def policy_text(profile) = "---\nchange_policy:\n  promotion:\n    main: { profile: #{profile} }\n---\n\nbody\n"
+
+  def test_a_carve_out_is_judged_under_the_base_branch_profile_not_its_own
+    File.write(File.join(@root, "CHANGE.md"), policy_text("loose"))
+    asked = []
+    base = lambda do |url, branch, head|
+      asked << [ url, branch, head ]
+      ChangePolicy.parse_ref_policy(policy_text("strict"), "main:CHANGE.md")
+    end
     seen = []
+    assert_empty ReadyBar.check(@root, type: "carve-out", pr_url: PR, sha: HEAD, via: via(seen: seen, base_policy: base))
+    assert_equal [ [ PR, "main", HEAD ] ], asked
+    assert_equal [ [ HEAD, "strict", nil ] ], seen
+  end
+
+  def test_an_unreadable_base_policy_is_one_unmet_item
+    broken = ->(_url, _base, _head) { raise ChangePolicy::Unreadable, "no such ref" }
+    assert_equal [ "the governing CHANGE.md on main is unreadable (no such ref)" ],
+                 ReadyBar.check(@root, type: "carve-out", pr_url: PR, sha: HEAD, via: via(base_policy: broken))
+  end
+
+  # --- live_commit_ci over a stub gh: every check-run page plus commit statuses ---
+
+  Status = Struct.new(:success?)
+  RUNS_ARGV = [ "gh", "api", "--paginate", "--slurp", "repos/{owner}/{repo}/commits/#{HEAD}/check-runs?per_page=100" ].freeze
+  STATUS_ARGV = [ "gh", "api", "repos/{owner}/{repo}/commits/#{HEAD}/status" ].freeze
+
+  # `pages` is a list of check-run lists, one per page; `statuses` the commit
+  # status states. A nil makes that gh call fail.
+  def commit_ci(pages: [ [] ], statuses: [], seen: [])
     runner = lambda do |argv, dir|
       seen << [ argv, dir ]
-      [ JSON.generate("check_runs" => runs), Status.new(ok) ]
+      body = argv == RUNS_ARGV ? pages&.map { |runs| { "check_runs" => runs } } : statuses&.then { |list| { "statuses" => list.map { |state| { "state" => state } } } }
+      [ JSON.generate(body), Status.new(!body.nil?) ]
     end
-    [ ReadyBar.live_commit_ci(@root, HEAD, runner: runner), seen ]
+    ReadyBar.live_commit_ci(@root, HEAD, runner: runner)
   end
 
   def run_of(status, conclusion = nil) = { "status" => status, "conclusion" => conclusion }
 
+  PASSED = { "status" => "completed", "conclusion" => "success" }.freeze
+
   def test_commit_ci_passes_when_every_run_passed
-    result, seen = commit_ci([ run_of("completed", "success"), run_of("completed", "success") ])
-    assert_equal "passed", result
-    assert_equal [ [ [ "gh", "api", "repos/{owner}/{repo}/commits/#{HEAD}/check-runs?per_page=100" ], @root ] ], seen
+    seen = []
+    assert_equal "passed", commit_ci(pages: [ [ PASSED, PASSED ] ], seen: seen)
+    assert_equal [ [ RUNS_ARGV, @root ], [ STATUS_ARGV, @root ] ], seen
   end
 
   def test_commit_ci_fails_when_one_run_failed
-    assert_equal "failed", commit_ci([ run_of("completed", "success"), run_of("completed", "failure") ]).first
+    assert_equal "failed", commit_ci(pages: [ [ PASSED, run_of("completed", "failure") ] ])
   end
 
   def test_commit_ci_is_pending_when_one_run_is_in_progress
-    assert_equal "pending", commit_ci([ run_of("completed", "success"), run_of("in_progress") ]).first
+    assert_equal "pending", commit_ci(pages: [ [ PASSED, run_of("in_progress") ] ])
   end
 
-  def test_commit_ci_is_unknown_when_gh_fails
-    assert_equal "unknown", commit_ci([], ok: false).first
+  def test_commit_ci_is_unknown_when_the_check_runs_cannot_be_read
+    assert_equal "unknown", commit_ci(pages: nil)
+  end
+
+  def test_commit_ci_is_unknown_when_the_statuses_cannot_be_read
+    assert_equal "unknown", commit_ci(pages: [ [ PASSED ] ], statuses: nil)
+  end
+
+  def test_a_failed_run_on_a_later_page_fails_the_commit
+    assert_equal "failed", commit_ci(pages: [ Array.new(100) { PASSED }, [ run_of("completed", "failure") ] ])
+  end
+
+  def test_a_failed_status_beside_green_runs_fails_the_commit
+    assert_equal "failed", commit_ci(pages: [ [ PASSED ] ], statuses: %w[success failure])
+  end
+
+  def test_a_pending_status_beside_green_runs_is_pending
+    assert_equal "pending", commit_ci(pages: [ [ PASSED ] ], statuses: %w[pending])
+  end
+
+  def test_a_repo_with_only_passing_statuses_passes
+    assert_equal "passed", commit_ci(pages: [ [] ], statuses: %w[success])
+  end
+
+  def test_a_commit_with_no_runs_and_no_statuses_is_not_passed
+    assert_equal "none", commit_ci
   end
 end
