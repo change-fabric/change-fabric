@@ -143,6 +143,28 @@ class ColorCheckTest < Minitest::Test
     def probe(_css) = raise(@error)
   end
 
+  # An infrastructure failure must raise, never come back as a report with
+  # no contrast rows (the CI flake in run 48409766108: a browser step failed,
+  # run returned "could not audit" with contrast [], and the integration test
+  # read a nil pair).
+  def test_infra_failure_raises_instead_of_an_empty_report
+    with_dir do |dir|
+      write(dir, "tokens.css", ":root{--background:#fff;--page-text:#000}")
+      error = ChangeDocker::InfraFailure.new("INFRA_FAILURE: deadline passed")
+      assert_raises(ChangeDocker::InfraFailure) { ColorCheck.run(dir, probe: RaisingProbe.new(error)) }
+    end
+  end
+
+  def test_browser_session_failure_surfaces_as_infra_failure
+    session = Object.new
+    def session.run_function(_code) = raise(ChangeDocker::Browserless::TimedOut, "408 Request has timed out")
+    original = ChangeDocker.method(:with_browserless)
+    ChangeDocker.define_singleton_method(:with_browserless) { |**_kw, &blk| blk.call(session) }
+    assert_raises(ChangeDocker::InfraFailure) { ColorBrowser.probe(":root{}") }
+  ensure
+    ChangeDocker.define_singleton_method(:with_browserless, original) if original
+  end
+
   def test_run_never_raises
     rows = [
       [ "a missing --tokens file", "no such file",
@@ -558,6 +580,7 @@ class ColorCheckIntegrationTest < Minitest::Test
   def test_oklch_and_color_mix_resolve_to_real_colors
     report = run_css(":root{--background:oklch(1 0 0);--page-text:color-mix(in srgb, black 100%, white 0%)}")
     pair = report.contrast.find { |c| c.fg == "--page-text" }
+    refute_nil pair, "no --page-text pair; token_errors: #{report.token_errors.inspect}"
     assert pair.resolved?
     assert_in_delta 21.0, pair.ratio, 0.01
   end

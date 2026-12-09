@@ -27,9 +27,21 @@ module ColorBrowser
     ChangeDocker.available?
   end
 
+  # Any failure starting the container or talking to the browser (a start
+  # deadline, a 408 or 429, a refused connection, a browser that never came
+  # ready) is infrastructure, not an answer about the CSS, so it surfaces as
+  # ChangeDocker::InfraFailure. Only a reply that did arrive goes on to
+  # build_result.
   def probe(css)
-    raw = ChangeDocker.with_browserless(network: nil) { |session| session.run_function(js_module(css)) }
-    build_result(raw)
+    build_result(fetch(css))
+  end
+
+  def fetch(css)
+    ChangeDocker.with_browserless(network: nil) { |session| session.run_function(js_module(css)) }
+  rescue ChangeDocker::InfraFailure
+    raise
+  rescue StandardError => e
+    raise ChangeDocker::InfraFailure, "browser probe failed: #{e.class}: #{e.message.to_s.scrub}"
   end
 
   def build_result(raw)
