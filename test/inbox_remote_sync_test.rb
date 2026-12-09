@@ -741,6 +741,7 @@ class InboxRemoteSyncTest < Minitest::Test
     result = cli(%w[remote init --party alpha --endpoint https://inbox.example.test --trusted beta])
     assert_equal [ false, true ], result.values_at("trust_written", "trust_pending")
     assert_empty InboxRoster.trusted_parties(@root)
+    assert_match(/pending until `inbox_store.rb init --roles/, result["trust_notice"])
     InboxStore::CLI.run(%w[init --roles PLAN,QA], out: StringIO.new)
     assert_equal %w[beta], InboxRoster.trusted_parties(@root)
     refute File.exist?(InboxRoster.pending_trust_path(@root)), "applied once, then cleared"

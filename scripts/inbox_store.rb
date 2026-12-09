@@ -28,7 +28,7 @@ module InboxStore
   def self.root
     raw = InboxPaths.root
     File.realpath(raw)
-  rescue StandardError
+  rescue SystemCallError
     File.expand_path(raw)
   end
 

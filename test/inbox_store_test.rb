@@ -39,6 +39,17 @@ class InboxStoreTest < Minitest::Test
     assert_equal "no_roster", result["error"]
   end
 
+  def test_root_outside_a_project_raises_not_a_project
+    home = File.realpath(Dir.mktmpdir)
+    prev = { "HOME" => ENV["HOME"], "INBOX_ROOT" => ENV["INBOX_ROOT"] }
+    ENV["HOME"] = home
+    ENV.delete("INBOX_ROOT")
+    Dir.chdir(home) { assert_raises(InboxPaths::NotAProject) { InboxStore.root } }
+  ensure
+    prev.each { |k, v| v.nil? ? ENV.delete(k) : ENV[k] = v }
+    FileUtils.remove_entry(home)
+  end
+
   def test_init_creates_tree_and_roster
     result = run_cli([ "init", "--roles", "A,B,C" ])
     assert_equal %w[A B C], result["roles"]
