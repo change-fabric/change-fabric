@@ -530,6 +530,23 @@ class ChangeMergeGuardCarveOutTest < Minitest::Test
     assert_nil verdict("gh pr merge 612 --squash --match-head-commit #{HEAD}", files: [ "docs/a.md" ])
   end
 
+  # This repo's own carve_out_paths protect the test infrastructure: a PR
+  # touching any of these is a carve-out under the real CHANGE.md list.
+  def test_this_repos_carve_out_list_covers_the_test_infrastructure
+    front = File.read(File.expand_path("../CHANGE.md", __dir__)).split(/^---\s*$/)[1]
+    paths = YAML.safe_load(front).dig("change_policy", "admin_bypass", "carve_out_paths")
+    %w[Rakefile .githooks/pre-commit .github/workflows/ci.yml scripts/test_shards.rb scripts/suite_pass_cache.rb
+       scripts/ci_local.rb scripts/ready_bar.rb scripts/review_stage1.rb scripts/changed_tests.rb
+       scripts/change_remote_receipt.rb gate/infra/main.tf compute/infra/main.tf].each do |file|
+      event = { "tool_name" => "Bash", "tool_input" => { "command" => "gh pr merge 612 --squash --match-head-commit #{HEAD}" } }
+      io = StringIO.new
+      Guard.new(event, root: @root, pr: [ "main", HEAD, PR_URL ], base_policy: policy(paths: paths), files: [ file ],
+                       proof_store: @store).emit(io)
+      reason = io.string.empty? ? "" : JSON.parse(io.string).dig("hookSpecificOutput", "permissionDecisionReason")
+      assert_match(/carve-out \(#{Regexp.escape(file)}\): no phone-approved carve-out is recorded/, reason, file)
+    end
+  end
+
   def test_a_repo_without_a_carve_out_list_is_unaffected
     event = { "tool_name" => "Bash", "tool_input" => { "command" => "gh pr merge 612 --squash --match-head-commit #{HEAD}" } }
     io = StringIO.new

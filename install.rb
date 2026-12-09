@@ -633,9 +633,13 @@ module Install
     # default hook limit.
     TIMEOUTS = { 'review_gate.rb' => 9600 }.freeze
 
-    def initialize(paths:, ruby:)
+    # `hooks_repo` is the checkout whose shared git config gets core.hooksPath
+    # `.githooks`; nil (the default, and every test that installs from the live
+    # checkout) leaves git config alone.
+    def initialize(paths:, ruby:, hooks_repo: nil)
       @paths = paths
       @ruby = ruby
+      @hooks_repo = hooks_repo
     end
 
     def install
@@ -658,6 +662,7 @@ module Install
       settings = wire_settings
       wire_native_hooks
       place_launcher
+      place_githooks
       record_installation
       write_model_roles_snapshot
       report(settings)
@@ -910,6 +915,19 @@ module Install
       end
     end
 
+    # Points the checkout's shared config (every worktree reads it) at the
+    # relative `.githooks`. Git resolves a relative hooksPath against the
+    # committing worktree's top, so each worktree runs its own checkout's hook.
+    # Only for a git checkout that tracks .githooks/pre-commit: a Homebrew
+    # install has no hooks to run.
+    def place_githooks
+      repo = @hooks_repo
+      return unless repo && File.file?(File.join(repo, '.githooks', 'pre-commit'))
+      return unless system('git', '-C', repo, 'rev-parse', '--git-dir', out: File::NULL, err: File::NULL)
+
+      @hooks_path_set = system('git', '-C', repo, 'config', 'core.hooksPath', '.githooks', exception: true)
+    end
+
     def place_launcher
       # runtime_root is ~/.local/share/change-fabric; launcher is ~/.local/bin/cf.
       path = File.expand_path('../../bin/cf', @paths.runtime_root)
@@ -1030,6 +1048,7 @@ module Install
       puts "  codex hooks -> #{@paths.codex_hooks} (host trust/configuration still applies)"
       puts "  copilot hooks -> #{@paths.copilot_hooks} (CLI only)"
       puts "  settings -> #{@paths.settings} (backup at #{settings.backup_path})"
+      puts "  githooks -> core.hooksPath .githooks in #{@hooks_repo}" if @hooks_path_set
       puts "  #{SkillProviders.report(@required_providers)}"
     end
   end
@@ -1068,5 +1087,5 @@ if __FILE__ == $PROGRAM_NAME
     warn "cf install: #{e.message}"
     exit 1
   end
-  Install::Installer.new(paths: paths, ruby: ruby).install
+  Install::Installer.new(paths: paths, ruby: ruby, hooks_repo: __dir__).install
 end

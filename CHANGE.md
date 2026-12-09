@@ -196,6 +196,18 @@ change_policy:
       - scripts/approval_console*.rb
       - scripts/approval_console/**
       - scripts/change_prod_*.rb
+      - .githooks/**
+      - .github/workflows/ci.yml
+      - Rakefile
+      - scripts/test_shards.rb
+      - scripts/suite_pass_cache.rb
+      - scripts/ci_local.rb
+      - scripts/ready_bar.rb
+      - scripts/review_stage1.rb
+      - scripts/changed_tests.rb
+      - scripts/change_remote_receipt.rb
+      - gate/infra/**
+      - compute/infra/**
       - approval_console/**
       - inbox_remote/**
       - scripts/inbox_remote/**

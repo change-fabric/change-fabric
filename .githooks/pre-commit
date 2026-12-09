@@ -1,20 +1,27 @@
 #!/usr/bin/env bash
 # Pre-commit hook: catch locally what CI would otherwise catch first.
 #
-# Enable it in a fresh clone with:
-#   git config core.hooksPath .githooks
-# (or run `rake hooks:install`).
+# install.rb enables it: core.hooksPath is the relative .githooks, which git
+# resolves per worktree, so each worktree runs its own copy of this file.
 set -euo pipefail
 
 repo_root="$(git rev-parse --show-toplevel)"
 cd "$repo_root"
 
 if ! command -v ruby >/dev/null 2>&1; then
-  echo "[pre-commit] ruby not found; skipping local checks" >&2
-  exit 0
+  echo "[pre-commit] ruby not found; install Ruby (brew install ruby) so the local checks can run" >&2
+  exit 1
 fi
 
 staged="$(git diff --cached --name-only)"
+
+# Provenance: a file with both staged and unstaged changes is committed as the
+# staged copy, which is not what the working tree (and any test run on it)
+# shows. One warning line names them.
+diverged="$(comm -12 <(echo "$staged" | sort) <(git diff --name-only | sort) | tr '\n' ' ')"
+if [ -n "${diverged// /}" ]; then
+  echo "[pre-commit] warning: staged and working tree differ for: ${diverged% }" >&2
+fi
 
 # Git invokes a hook with GIT_DIR, GIT_INDEX_FILE and friends pointing at this
 # repo, and every child process inherits them. Those variables beat both
@@ -43,23 +50,26 @@ fi
 # The local quality gate: run what CI runs, via bundle exec
 # (not a bare `ruby`/`rake`), so a Gemfile/Gemfile.lock drift from the CI
 # runner's gem set (e.g. a default gem removed in a newer Ruby, like `csv` in
-# 3.4) fails here instead of only in CI. Only when a Ruby-affecting file is
-# staged, so a docs-only commit stays fast.
-if echo "$staged" | grep -qE '\.rb$|^(Gemfile|Gemfile\.lock)$'; then
+# 3.4) fails here instead of only in CI.
+if [ -n "$staged" ]; then
   if ! command -v bundle >/dev/null 2>&1; then
-    echo "[pre-commit] bundler not found; skipping rake test and rubocop" >&2
-    exit 0
+    echo "[pre-commit] bundler not found; install it (gem install bundler) and run bundle install" >&2
+    exit 1
   fi
 
-  # Only the tests for the staged files (scripts/changed_tests.rb): CI runs the
-  # full suite on every pull request, so repeating its 25 minutes on each
-  # commit bought nothing. Run `rake test:locked` by hand for a full local run.
+  # The tests for the staged files (scripts/changed_tests.rb): a docs-only
+  # commit runs the docs and schema tests, a mapped Ruby change its own tests,
+  # and anything no test maps to runs the full suite unless the suite-pass
+  # cache already holds a pass for the staged tree. Never zero tests.
   echo "[pre-commit] tests for the staged files..."
   if ! "${noenv[@]}" ruby scripts/changed_tests.rb staged >/tmp/cf-changed-tests-check.out 2>&1; then
     cat /tmp/cf-changed-tests-check.out >&2
     echo "[pre-commit] a test for the staged files failed; fix before committing (or bypass with 'git commit --no-verify')." >&2
     exit 1
   fi
+fi
+
+if echo "$staged" | grep -qE '\.rb$|^(Gemfile|Gemfile\.lock)$'; then
 
   echo "[pre-commit] rubocop..."
   if ! "${noenv[@]}" bundle exec rubocop >/tmp/cf-rubocop-check.out 2>&1; then
