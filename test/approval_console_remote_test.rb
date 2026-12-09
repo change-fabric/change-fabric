@@ -509,7 +509,7 @@ class ApprovalConsoleRemoteTest < Minitest::Test
     err = StringIO.new
     stdin = FakeStdin.new(tty)
     status = ApprovalConsoleCli.run(argv, stdin: stdin, stdout: out, stderr: err, env: env, store: @store, tty_open: -> { reveal },
-                                          parents: -> { [] }, io: { client: client, clock: -> { @now } }.merge(io))
+                                          parents: -> { [] }, io: { client: client, clock: -> { @now }, ready_bar: ->(*, **) { [] } }.merge(io))
     [ status, out.string, err.string ]
   end
 

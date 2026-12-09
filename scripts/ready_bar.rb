@@ -1,0 +1,119 @@
+# frozen_string_literal: true
+
+require 'json'
+require 'open3'
+require_relative 'change_gate_check'
+require_relative 'change_policy'
+require_relative 'change_pr_facts'
+require_relative 'ci_local'
+require_relative 'triage/command'
+require_relative 'triage/gh_live'
+
+# The ready bar a carve-out or release request must meet before it may reach
+# the phone, so no tap is spent on something that cannot merge or publish yet.
+# `check` returns the unmet items, one line each; empty means ready. It only
+# reads: GitHub through Triage::GhLive and ChangePrFacts, the ci_local receipt,
+# and the cf:change record through ChangeGateCheck.
+module ReadyBar
+  # The facts the bar reads, each a lambda so a test can supply them:
+  #   pr:          url -> { state:, ci:, clean:, unresolved_threads:, head:, base: }
+  #   commit_ci:   (root, sha) -> 'passed' | 'failed' | 'pending' | 'none'
+  #   ci_local:    sha -> true when a ci_local PASS receipt exists for it
+  #   change_pass: (root, sha, profile, apps) -> true when cf:change passed at sha
+  #   ancestor:    (root, sha, branch) -> true, false, or nil when unresolvable
+  Sources = Struct.new(:pr, :commit_ci, :ci_local, :change_pass, :ancestor, keyword_init: true)
+
+  module_function
+
+  def sources
+    Sources.new(pr: method(:live_pr), commit_ci: method(:live_commit_ci), ci_local: ->(sha) { CiLocal.pass_at?(sha) },
+                change_pass: lambda { |root, sha, profile, apps|
+                  ChangeGateCheck.new(sha: sha, profile: profile, apps: apps, root: root).satisfied?
+                }, ancestor: method(:trunk_ancestor?))
+  end
+
+  # `sha` is the sha the request will sign; for a carve-out nil means the PR
+  # head GitHub reports.
+  def check(root, type:, sha:, pr_url: nil, tag: nil, via: sources)
+    case type
+    when 'carve-out' then carve_out(root, pr_url, sha, via)
+    when 'release' then release(root, tag, sha, via)
+    else []
+    end
+  end
+
+  def carve_out(root, pr_url, sha, via)
+    facts = via.pr.call(pr_url)
+    sha ||= facts[:head]
+    policy = ChangePolicy.for_repo(root)
+    [ ("PR is #{facts[:state]}, not OPEN" unless facts[:state] == 'OPEN'),
+      ("PR head #{short(facts[:head])} is not the signed sha #{short(sha)}" unless facts[:head] == sha),
+      ci_item(facts[:ci], sha, via),
+      ('merge state is not CLEAN' unless facts[:clean] == true),
+      ("#{facts[:unresolved_threads]} unresolved review thread(s)" unless facts[:unresolved_threads] == 0),
+      change_item(root, sha, policy&.profile_for(facts[:base]), policy&.apps_for(facts[:base]), via) ].compact
+  rescue Triage::GhLive::Unavailable, Triage::GhLive::QueryError, ChangePrFacts::Unreadable => e
+    [ "GitHub facts for the PR are unreadable (#{e.message})" ]
+  end
+
+  def release(root, tag, sha, via)
+    rules = ChangePolicy.for_repo(root)&.then { |policy| policy.tag_rules_for(tag).map { |_pattern, rule| [ policy, rule ] } } || []
+    items = rules.filter_map { |policy, rule| ancestor_item(root, sha, policy.require_trunk_ancestor_for_rule(rule), via) }
+    items << ci_item(via.commit_ci.call(root, sha), sha, via)
+    gates = rules.empty? ? [ [ nil, nil ] ] : rules.map { |policy, rule| [ policy.profile_for_rule(rule), policy.apps_for_rule(rule) ] }
+    gates.uniq.each { |profile, apps| items << change_item(root, sha, profile, apps, via) }
+    items.compact
+  end
+
+  def ancestor_item(root, sha, branch, via)
+    return unless branch
+
+    case via.ancestor.call(root, sha, branch)
+    when true then nil
+    when false then "commit #{short(sha)} is not an ancestor of #{branch}"
+    else "trunk #{branch} cannot be resolved to check that #{short(sha)} is on it"
+    end
+  end
+
+  def ci_item(ci, sha, via)
+    return if ci == 'passed' || via.ci_local.call(sha)
+
+    "CI is #{ci} at #{short(sha)} and no ci_local PASS is recorded for it"
+  end
+
+  def change_item(root, sha, profile, apps, via)
+    return if via.change_pass.call(root, sha, profile, ChangeGateCheck.required_apps(root, apps))
+
+    "no cf:change pass recorded at #{short(sha)}"
+  end
+
+  def short(sha) = sha.to_s[0, 7]
+
+  def live_pr(url)
+    head = ChangePrFacts.head(url, runner: ChangePrFacts.method(:gh))
+    host, owner, name, number = ChangePrFacts.parse_url(url)
+    raise ChangePrFacts::Unreadable, "not a pull request URL: #{url}" unless number
+
+    facts = Triage::GhLive.new.pr(host == 'github.com' ? "#{owner}/#{name}" : "#{host}/#{owner}/#{name}", number)
+    { state: facts.state, ci: facts.ci, clean: facts.clean, unresolved_threads: facts.unresolved_threads, head: head[:sha], base: head[:base] }
+  end
+
+  # The aggregate of GitHub check runs on one commit of the repo at `root`.
+  def live_commit_ci(root, sha)
+    out, status = Open3.capture2e('gh', 'api', "repos/{owner}/{repo}/commits/#{sha}/check-runs?per_page=100", chdir: root)
+    return 'unknown' unless status.success?
+
+    runs = JSON.parse(out).fetch('check_runs', []).map { |run| { 'conclusion' => run['conclusion'], 'state' => run['status'] == 'completed' ? '' : 'PENDING' } }
+    Triage::GhLive.aggregate(runs)
+  rescue JSON::ParserError, SystemCallError
+    'unknown'
+  end
+
+  def trunk_ancestor?(root, sha, branch)
+    ref = [ "origin/#{branch}", branch ].find { |name| system('git', '-C', root, 'rev-parse', '--verify', '--quiet', name, out: File::NULL, err: File::NULL) }
+    return nil unless ref
+
+    _out, status = Open3.capture2e('git', '-C', root, 'merge-base', '--is-ancestor', sha, ref)
+    [ 0, 1 ].include?(status.exitstatus) ? status.success? : nil
+  end
+end

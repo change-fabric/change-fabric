@@ -24,6 +24,7 @@ require_relative 'change_pr_facts'
 require_relative 'cf_run_approved'
 require_relative 'change_prod_autopilot_ref'
 require_relative 'cf_project_identity'
+require_relative 'ready_bar'
 require_relative 'tap_ledger'
 
 # The approval console CLI.
@@ -105,7 +106,7 @@ module ApprovalConsoleCli
   def usage(stderr)
     stderr.puts 'usage: approval_console.rb totp-enroll | enroll --url URL --profile NAME | ' \
                 'request --type carve-out|release|override|run-script|grant|autopilot [--summary TEXT] [--expires 8h|ISO --scope a,b (grant, autopilot) [--release-tags skills,spec (autopilot with release)] | --renew AUTOPILOT_ID (autopilot)] [--script PATH --title TEXT [--account ID]] [--pr-url URL [--bind-patch]] [--tag TAG] ' \
-                '[--reason TEXT] [--scope merge|tag] [--profile NAME] [--sha SHA] [--no-wait] [-- argv...] | ' \
+                '[--reason TEXT] [--no-ready-check --reason TEXT (carve-out, release)] [--scope merge|tag] [--profile NAME] [--sha SHA] [--no-wait] [-- argv...] | ' \
                 'wait <request_id> [--repo PATH] | record <request_id> [--repo PATH] | sync [--repo PATH] | ' \
                 'verify <sha> [--repo PATH] [--profile NAME] | status [--repo PATH] | migrate | unlock'
     1
@@ -118,9 +119,11 @@ module ApprovalConsoleCli
   # HEAD and the exact argv or PR URL. Prints the verified proof as one line of
   # JSON on stdout and exits 0 only when the console approved it.
   # Exit codes of `request`, `wait` and `record`: 0 approved (and recorded),
-  # 2 refused or failed, 3 the phone denied it, 4 it expired or timed out.
+  # 2 refused or failed, 3 the phone denied it, 4 it expired or timed out,
+  # 5 (record only) obsolete: the PR head or tag commit moved while waiting.
   EXIT_DENIED = 3
   EXIT_EXPIRED = 4
+  EXIT_OBSOLETE = 5
 
   def request(args, ctx)
     opts = parse_request(args, ctx.stderr) or return 1
@@ -203,6 +206,7 @@ module ApprovalConsoleCli
       o.on('--ttl SECONDS', Integer) { |value| opts[:ttl] = value }
       o.on('--bind-patch') { opts[:bind_patch] = true }
       o.on('--no-wait') { opts[:no_wait] = true }
+      o.on('--no-ready-check') { opts[:no_ready_check] = true }
     end.parse!(split ? args[0...split] : args.dup)
     opts[:ttl] ||= ApprovalConsole::Remote.default_ttl('type' => opts[:type])
     return opts if REQUEST_TYPES.include?(opts[:type]) && scope_ok?(opts) && (!SUMMARY_TYPES.include?(opts[:type]) || opts[:renew] || !opts[:summary].to_s.strip.empty?)
@@ -230,7 +234,34 @@ module ApprovalConsoleCli
     health = ApprovalConsole::HostHealth.refusal(opts[:type], ApprovalConsole::HostHealth.check(store: ctx.store))
     return health if health
 
-    coverage_refusal(opts, ctx) || typed_refusal(opts)
+    coverage_refusal(opts, ctx) || typed_refusal(opts) || ready_refusal(opts, ctx)
+  end
+
+  READY_TYPES = %w[carve-out release].freeze
+
+  # Refuses a carve-out or release that is not at the ready bar, so no tap is
+  # spent on something that cannot merge or publish yet. Other types are not
+  # checked. `--no-ready-check --reason TEXT` skips it and logs the reason.
+  def ready_refusal(opts, ctx)
+    return unless READY_TYPES.include?(opts[:type])
+
+    root = File.expand_path(opts[:repo] || Dir.pwd)
+    return skip_ready_check(opts, ctx, root) if opts[:no_ready_check]
+
+    sha = opts[:type] == 'release' ? opts[:sha] || git_head(root) : opts[:sha]
+    unmet = (ctx.io[:ready_bar] || ReadyBar.method(:check)).call(root, type: opts[:type], sha: sha, pr_url: opts[:pr_url], tag: opts[:tag])
+    return if unmet.empty?
+
+    "not at the ready bar: #{unmet.join('; ')}. Fix them and request again, or pass --no-ready-check --reason TEXT"
+  end
+
+  def skip_ready_check(opts, ctx, root)
+    reason = opts[:reason].to_s.strip
+    return '--no-ready-check needs --reason TEXT' if reason.empty?
+
+    ctx.stderr.puts "[approval_console] ready check skipped: #{reason}"
+    ledger_row(ctx, repo_id: CfProjectIdentity.for(root).id, event: 'ready_check_skipped', type: opts[:type], sha: opts[:sha], detail: reason)
+    nil
   end
 
   # Types a window never covers: never waived, or not a window gate.
@@ -332,6 +363,7 @@ module ApprovalConsoleCli
 
     return '--release-tags belongs to --type autopilot' if opts[:release_tags] && type != 'autopilot'
     return '--bind-patch belongs to --type carve-out' if opts[:bind_patch] && type != 'carve-out'
+    return '--no-ready-check belongs to --type carve-out or release' if opts[:no_ready_check] && !READY_TYPES.include?(type)
 
     ceiling = ttl_ceiling(type)
     return if opts[:ttl].between?(60, ceiling)
@@ -616,7 +648,7 @@ module ApprovalConsoleCli
   def record(args, ctx)
     seen = {}
     code = record_flow(args, ctx, seen)
-    outcome = { EXIT_DENIED => 'denied', EXIT_EXPIRED => 'expired', 0 => 'approved' }[code]
+    outcome = { EXIT_DENIED => 'denied', EXIT_EXPIRED => 'expired', EXIT_OBSOLETE => 'obsolete', 0 => 'approved' }[code]
     ledger_body(ctx, seen[:body], outcome, approved_at: seen[:proof] && signed_approval_time(seen[:proof])) if outcome && seen[:body]
     code
   end
@@ -662,7 +694,7 @@ module ApprovalConsoleCli
 
     expected = ApprovalConsole::Remote.expected_from_body(body)
     waited = ApprovalConsole::Remote.wait(body, expected: expected, store: ctx.store, client: ctx.client,
-                                                sleeper: ctx.sleeper, clock: ctx.clock)
+                                                sleeper: head_watch(body, root, ctx), clock: ctx.clock)
     return refuse(ctx.stderr, 'record', waited.error, code: wait_code(waited)) unless waited.ok?
 
     seen[:proof] = waited.proof
@@ -673,10 +705,52 @@ module ApprovalConsoleCli
 
     ctx.stdout.puts "[approval_console] recorded #{result.summary}."
     0
+  rescue HeadMoved => e
+    refuse(ctx.stderr, 'record', e.message, code: EXIT_OBSOLETE)
   rescue ChangePolicy::Unreadable => e
     refuse(ctx.stderr, 'record', "cannot read the authoritative approval policy (#{e.message})")
   rescue OptionParser::ParseError
     usage(ctx.stderr)
+  end
+
+  HeadMoved = Class.new(StandardError)
+  HEAD_CHECK_EVERY = 60
+
+  # The wait's sleeper, which also compares the PR head (carve-out) or the
+  # tag's commit (release, when the tag exists here) with the signed sha every
+  # HEAD_CHECK_EVERY seconds and raises HeadMoved when it moved. A read error
+  # never stops the wait; it warns once.
+  def head_watch(body, root, ctx)
+    parsed = ApprovalConsole::Canonical.parse(body)
+    current = head_reader(parsed, root, ctx) or return ctx.sleeper
+    signed = parsed['type'] == 'release' ? parsed['commit'] : parsed['sha']
+    waited = 0
+    warned = false
+    lambda do |seconds|
+      ctx.sleeper.call(seconds)
+      waited += seconds
+      next if waited < HEAD_CHECK_EVERY
+
+      waited = 0
+      now = begin
+        current.call
+      rescue StandardError => e
+        ctx.stderr.puts "[approval_console] could not read the current head (#{e.message}); still waiting" unless warned
+        warned = true
+        nil
+      end
+      next if now.nil? || now == signed
+
+      raise HeadMoved, "obsolete: #{parsed['type'] == 'release' ? 'tag commit' : 'PR head'} moved from #{signed[0, 7]} to #{now[0, 7]}; " \
+                       'tapping now would approve nothing. Request again for the new head'
+    end
+  end
+
+  def head_reader(parsed, root, ctx)
+    case parsed['type']
+    when 'carve-out' then -> { ChangePrFacts.head(parsed['pr_url'], runner: ctx.io[:gh] || ChangePrFacts.method(:gh))[:sha] }
+    when 'release' then -> { git_rev(root, "refs/tags/#{parsed['tag']}") }
+    end
   end
 
   def finish(result, ctx)

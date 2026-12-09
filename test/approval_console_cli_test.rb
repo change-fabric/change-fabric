@@ -399,12 +399,12 @@ class ApprovalConsoleRecordVerbTest < Minitest::Test
     FileUtils.remove_entry(@home)
   end
 
-  def cli(argv, auth: authority)
+  def cli(argv, auth: authority, io: {})
     out = StringIO.new
     err = StringIO.new
     status = ApprovalConsoleCli.run(argv, stdin: NoTty.new(false), stdout: out, stderr: err, env: { "CLAUDECODE" => "1" }, store: @store,
                                           tty_open: -> { }, parents: -> { [ "claude" ] },
-                                          io: remote_io.merge(client: client, authority: auth))
+                                          io: remote_io.merge(client: client, authority: auth).merge(io))
     [ status, out.string, err.string ]
   end
 
@@ -641,5 +641,120 @@ class ApprovalConsoleRecordVerbTest < Minitest::Test
         assert_match(pattern, err)
       end
     end
+  end
+
+  # --- ready-bar precondition and moved-head stop ---
+
+  PR = "https://github.com/acme/widgets/pull/7"
+
+  def ready_stub(unmet, seen)
+    lambda do |root, **args|
+      seen << args.merge(root: root)
+      unmet
+    end
+  end
+
+  def test_a_carve_out_short_of_the_ready_bar_is_refused_with_each_unmet_item_and_logged
+    seen = []
+    healthy_host do
+      status, out, err = cli([ "request", "--type", "carve-out", "--summary", "merge", "--pr-url", PR, "--repo", grant_checkout, "--no-wait" ],
+                             io: { ready_bar: ready_stub([ "merge state is not CLEAN", "2 unresolved review thread(s)" ], seen) })
+      assert_equal 2, status
+      assert_empty out
+      assert_includes err, "not at the ready bar: merge state is not CLEAN; 2 unresolved review thread(s). Fix them and request again, " \
+                           "or pass --no-ready-check --reason TEXT."
+      assert_equal [ "carve-out", PR, nil ], seen.first.values_at(:type, :pr_url, :sha)
+      assert_equal [ "refused", "carve-out" ], tap_rows.last.values_at("event", "type")
+    end
+  end
+
+  def test_a_release_ready_check_is_asked_about_the_sha_the_request_signs
+    seen = []
+    healthy_host do
+      cli([ "request", "--type", "release", "--tag", "skills/v1.0.0", "--sha", SHA, "--repo", grant_checkout, "--no-wait" ],
+          io: { ready_bar: ready_stub([], seen) })
+      assert_equal [ "release", "skills/v1.0.0", SHA ], seen.first.values_at(:type, :tag, :sha)
+    end
+  end
+
+  def test_no_ready_check_without_a_reason_is_refused_and_nothing_is_requested
+    seen = []
+    healthy_host do
+      status, out, err = cli([ "request", "--type", "release", "--tag", "skills/v1.0.0", "--sha", SHA, "--repo", grant_checkout,
+                               "--no-ready-check", "--no-wait" ], io: { ready_bar: ready_stub([ "never asked" ], seen) })
+      assert_equal 2, status
+      assert_empty out
+      assert_match(/--no-ready-check needs --reason TEXT/, err)
+      assert_empty seen
+    end
+  end
+
+  def test_no_ready_check_with_a_reason_posts_and_logs_the_reason
+    seen = []
+    healthy_host do
+      status, out, err = cli([ "request", "--type", "release", "--tag", "skills/v1.0.0", "--sha", SHA, "--repo", grant_checkout,
+                               "--no-ready-check", "--reason", "github outage", "--no-wait" ], io: { ready_bar: ready_stub([ "CI is unknown" ], seen) })
+      assert_equal 0, status, err
+      assert_empty seen
+      assert_includes err, "ready check skipped: github outage"
+      skipped = tap_rows.find { |row| row["event"] == "ready_check_skipped" }
+      assert_equal [ "release", SHA, "github outage" ], skipped.values_at("type", "sha", "detail")
+      assert_equal [ "requested", JSON.parse(out)["request_id"] ], tap_rows.last.values_at("event", "request_id")
+    end
+  end
+
+  def test_no_ready_check_on_a_type_that_has_no_ready_bar_is_refused
+    healthy_host do
+      status, _out, err = cli([ "request", "--type", "override", "--reason", "a reason of twenty-plus characters", "--sha", SHA,
+                                "--no-ready-check", "--no-wait" ])
+      assert_equal 2, status
+      assert_match(/--no-ready-check belongs to --type carve-out or release/, err)
+    end
+  end
+
+  def test_an_override_request_is_never_ready_checked
+    seen = []
+    healthy_host do
+      status, _out, err = cli([ "request", "--type", "override", "--reason", "a reason of twenty-plus characters", "--sha", SHA,
+                                "--repo", grant_checkout, "--no-wait" ], io: { ready_bar: ready_stub([ "never" ], seen) })
+      assert_equal 0, status, err
+      assert_empty seen
+    end
+  end
+
+  def carve_out_attrs = { "type" => "carve-out", "repo" => REPO, "sha" => SHA, "profile" => nil, "summary" => "merge", "pr_url" => PR,
+                          "pr_title" => "Add a thing", "base" => "main", "files" => [ "scripts/a.rb" ] }
+
+  def head_json(sha) = JSON.generate("headRefOid" => sha, "baseRefName" => "main", "title" => "Add a thing")
+
+  def test_record_exits_5_and_logs_obsolete_when_the_pr_head_moves_during_the_wait
+    rid = submit(carve_out_attrs)
+    heads = [ SHA, "c" * 40 ]
+    gh = ->(*_args) { head_json(heads.size > 1 ? heads.shift : heads.first) }
+    status, _out, err = cli([ "record", rid ], io: { gh: gh, sleeper: ->(_s) { @now += 3 } })
+    assert_equal 5, status
+    assert_includes err, "obsolete: PR head moved from bbbbbbb to ccccccc; tapping now would approve nothing. Request again for the new head."
+    assert_equal [ "obsolete", rid ], tap_rows.last.values_at("event", "request_id")
+    assert_nil ChangeCarveOutStore.new.lookup(repo: REPO, pr: "7", sha: SHA)
+  end
+
+  def test_record_keeps_waiting_through_a_gh_failure_and_warns_once
+    rid = submit(carve_out_attrs)
+    calls = 0
+    sleeps = 0
+    gh = lambda do |*_args|
+      calls += 1
+      raise ChangePrFacts::Unreadable, "gh is down"
+    end
+    sleeper = lambda do |_s|
+      sleeps += 1
+      phone_approve(pending_request_body) if sleeps == 45
+      @now += 3
+    end
+    status, _out, err = cli([ "record", rid ], io: { gh: gh, sleeper: sleeper })
+    assert_equal 0, status, err
+    assert_equal 2, calls
+    assert_equal 1, err.scan("could not read the current head (gh is down); still waiting").size
+    refute_nil ChangeCarveOutStore.new.lookup(repo: REPO, pr: "7", sha: SHA)
   end
 end
