@@ -155,6 +155,10 @@ Each issue in `round-N.json` carries a stable `id` (`R<round>-<priority>-<n>`, f
 
 No progress means the open P0 plus P1 count did not drop across two consecutive rounds (earliest at round 3). The user may override the cap. A P0 is never success: report it as blocking. An open P1 earns another paid round until the cap or no progress; past that, no further paid round runs and the P1s go through the local pass below. A P1 the pass resolves or escalates no longer blocks.
 
+## Stall handoff
+
+A no-progress stop is a stall. `decide` then prints `roast handoff: ...` lines and writes `roast/stall-handoff.json` (round, open counts, artifact, open findings). Each round keeps its artifact paths in `round-N.inputs.json`, so the handoff names them. From then on `roast.rb` refuses every paid round in that `--out-dir`, stills, `--video`, `--audio` and `--audio-regen` alike (exit 1, no critic call). Paid rounds never resume on their own. Only the human resumes them, with `roast.rb resume --out-dir roast --reason '<why>'`: it records the latest round in `roast/stall-resume.json` and clears the handoff, and a new stall then counts only from that round on. Deleting the handoff file alone does not resume. On a stall, launch one background adversarial review agent (`run_in_background`, no paid calls) with the current artifact and the open findings, then run the local P1 pass on what it confirms.
+
 ## Open P1s at the stop
 
 On rows 3 and 5, `decide` prints a `followups:` block, one line per open P1 with its id, and upserts them into the top-level `followups` array of `roast/round-N.response.json`, next to `responses`. The mitigation pass belongs to the caller and runs locally with no further paid round.

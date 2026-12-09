@@ -50,6 +50,8 @@ module Roast
   PRIORITIES = %w[P0 P1 P2].freeze
   BLOCKING = %w[P0 P1].freeze
   NO_PROGRESS_WINDOW = 2 # consecutive rounds without a drop in open P0+P1
+  HANDOFF_FILE = 'stall-handoff.json'
+  RESUME_FILE = 'stall-resume.json'
   # Review scopes, by accepted name. film (alias as_shipped) grades the camera
   # work on an app as shipped, not the app's own product design; product (the
   # default when unset) grades everything.
@@ -79,7 +81,7 @@ module Roast
   MIME = { '.png' => 'image/png', '.jpg' => 'image/jpeg', '.jpeg' => 'image/jpeg', '.webp' => 'image/webp' }.freeze
   USAGE = 'usage: roast.rb --brief FILE (--shot IMG... | --text FILE...) [--allow-sensitive] [--history DIR] [--out-dir DIR] [--round N] ' \
           '[--max-usd N] [--backend auto|codex|api] [--model NAME|terra|sol] [--effort none|low|medium|high|xhigh|max] [--cache DIR] [--transcript FILE] [--estimate-only] ' \
-          '[--storyboard FILE] [--kind explainer|promo|demo|email|doc|pr|post|arch|code|infra|fidelity] [--pair PROTO.png=REF.png]... [--audience TEXT] [--purpose OUTCOME]... [--scope product|film|as_shipped] [--lens NAME]... [--project DIR] | roast.rb --video MP4 --brief FILE [...] | roast.rb --audio CLIP.mp3 [--audio CLIP2.mp3]... --brief FILE [...] | roast.rb infer [--storyboard FILE] [--text FILE]... | roast.rb decide --out-dir DIR [--cap N] | roast.rb decide --audio-batch DIR [--max-attempts N] | roast.rb --audio-regen DIR --approve CLIP_ID... | roast.rb respond --out-dir DIR [--round N] [--video] [--force] [--accept-all | --verdicts FILE] | roast.rb settings [--repo DIR]; ' \
+          '[--storyboard FILE] [--kind explainer|promo|demo|email|doc|pr|post|arch|code|infra|fidelity] [--pair PROTO.png=REF.png]... [--audience TEXT] [--purpose OUTCOME]... [--scope product|film|as_shipped] [--lens NAME]... [--project DIR] | roast.rb --video MP4 --brief FILE [...] | roast.rb --audio CLIP.mp3 [--audio CLIP2.mp3]... --brief FILE [...] | roast.rb infer [--storyboard FILE] [--text FILE]... | roast.rb decide --out-dir DIR [--cap N] | roast.rb resume --out-dir DIR --reason TEXT | roast.rb decide --audio-batch DIR [--max-attempts N] | roast.rb --audio-regen DIR --approve CLIP_ID... | roast.rb respond --out-dir DIR [--round N] [--video] [--force] [--accept-all | --verdicts FILE] | roast.rb settings [--repo DIR]; ' \
           'flags win over the storyboard review object, which wins over change_config.design.roast in CHANGE.md (--repo DIR, default the working directory)'
 
   # arch, code and infra are CLI-only: CHANGE.md still validates against
@@ -934,6 +936,87 @@ module Roast
     "no progress: open P0/P1 #{counts.join(', ')} over rounds #{history.last[:round] - 2}-#{history.last[:round]}"
   end
 
+  # A stall is the no-progress stop: two consecutive rounds with no drop in the
+  # open P0+P1 count. Paid rounds end there for good; the session hands the
+  # artifact and open findings to a background adversarial review agent.
+  def stalled?(history) = !history.empty? && !open_blockers(history.last).empty? && no_progress?(history)
+
+  def handoff_path(dir) = File.join(dir.to_s, HANDOFF_FILE)
+  def resume_path(dir) = File.join(dir.to_s, RESUME_FILE)
+
+  # The rounds a stall is judged on: after a human resume, only the round it
+  # was given at and later, so a new stall needs new flat rounds.
+  def since_resume(history, dir)
+    path = resume_path(dir)
+    return history unless File.exist?(path)
+
+    from = JSON.parse(File.read(path))['resumed_at_round'].to_i
+    history.select { |h| h[:round] >= from }
+  end
+
+  # A directory's stall history: its stills and video rounds as separate
+  # entries, ordered by round, stills before video on the same number (as
+  # RoastVideo.load_history merges them). The stall state is per directory, so
+  # every mode reads this one list.
+  def stall_history(dir)
+    require_relative 'roast_video'
+    RoastVideo.load_history(dir)
+  end
+
+  # The human reset: records the latest round, then clears the handoff.
+  def resume!(dir, reason:)
+    history = stall_history(dir)
+    raise UsageError, "no rounds in #{dir}" if history.empty?
+    raise UsageError, 'resume needs --reason' if reason.to_s.strip.empty?
+
+    record = { 'resumed_at_round' => history.last[:round], 'reason' => reason.to_s.strip, 'at' => Time.now.utc.iso8601 }
+    File.write(resume_path(dir), "#{JSON.pretty_generate(record)}\n")
+    FileUtils.rm_f(handoff_path(dir))
+    record
+  end
+
+  # Each round's artifact paths, kept beside its round file so a handoff written
+  # by decide (which never sees the artifact) can name it.
+  def inputs_path(dir, round, kind: nil) = File.join(dir.to_s, "round-#{round}#{".#{kind}" if kind}.inputs.json")
+
+  def write_inputs(dir, round, artifact, kind: nil)
+    FileUtils.mkdir_p(dir)
+    File.write(inputs_path(dir, round, kind: kind), "#{JSON.pretty_generate('artifact' => artifact.map(&:to_s))}\n")
+  end
+
+  # The newest round's recorded artifact paths, or [] when none were kept.
+  def latest_artifact(dir)
+    path = Dir.glob(File.join(dir.to_s, 'round-*.inputs.json')).max_by { |f| [ f[/round-(\d+)/, 1].to_i, f.include?('.video.') ? 1 : 0 ] }
+    path ? Array(JSON.parse(File.read(path))['artifact']) : []
+  end
+
+  def stall_handoff(history, dir:, artifact: [])
+    artifact = latest_artifact(dir) if artifact.empty?
+    last = history.last
+    findings = open_blockers(last).map { |i| i.slice('id', 'priority', 'severity', 'where', 'screen', 'problem', 'fix').compact }
+    { 'stalled_at_round' => last[:round], 'open_counts' => history.last(NO_PROGRESS_WINDOW + 1).map { |h| open_blockers(h).size },
+      'rounds_dir' => dir.to_s, 'artifact' => artifact, 'open_findings' => findings,
+      'next' => 'Launch a background adversarial review agent (run_in_background, no paid calls) with the current ' \
+                'artifact and these open findings. Paid critic rounds do not resume.' }
+  end
+
+  # Writes the handoff once; a later write keeps the first stall's record.
+  def write_handoff(history, dir:, artifact: [])
+    path = handoff_path(dir)
+    return JSON.parse(File.read(path)) if File.exist?(path)
+
+    handoff = stall_handoff(history, dir: dir, artifact: artifact)
+    FileUtils.mkdir_p(dir)
+    File.write(path, "#{JSON.pretty_generate(handoff)}\n")
+    handoff
+  end
+
+  def handoff_lines(handoff)
+    [ "roast handoff: stalled at round #{handoff['stalled_at_round']} (open P0/P1 #{handoff['open_counts'].join(', ')}); no further paid round",
+      "handoff: #{handoff['next']}",
+      *handoff['open_findings'].map { |f| "open: #{f['id']} #{f['priority'] || f['severity']} #{f['problem']}" } ]
+  end
+
   def stop_verdict(stop, reason, blocking: false, followups: [])
     { stop: stop, reason: reason, blocking: blocking, followups: followups }
   end
@@ -972,6 +1055,7 @@ module Roast
         args.shift
         return respond(parse_respond(args), out)
       end
+      return 1 unless paid_round_allowed?(args, out)
       if args.include?('--video')
         return video(args, out, http)
       end
@@ -982,6 +1066,10 @@ module Roast
       if args.first == 'decide'
         args.shift
         return decide(parse_decide(args), out)
+      end
+      if args.first == 'resume'
+        args.shift
+        return resume(parse_resume(args), out)
       end
       if args.first == 'infer'
         args.shift
@@ -1150,6 +1238,21 @@ module Roast
       out.puts("roast lenses suggested: #{names.join(', ')} (pass --lens)") unless names.empty?
     end
 
+    def parse_resume(args)
+      opts = { out_dir: DEFAULT_OUT_DIR }
+      OptionParser.new do |o|
+        o.on('--out-dir DIR') { |v| opts[:out_dir] = v }
+        o.on('--reason TEXT') { |v| opts[:reason] = v }
+      end.parse!(args)
+      opts
+    end
+
+    def resume(opts, out)
+      record = Roast.resume!(opts[:out_dir], reason: opts[:reason])
+      out.puts("roast resumed at round #{record['resumed_at_round']}: paid rounds allowed until a new stall")
+      0
+    end
+
     def parse_decide(args)
       repo = repo_arg(args)
       opts = { out_dir: DEFAULT_OUT_DIR, cap: DEFAULT_CAP }.merge(configured(repo).slice(:cap))
@@ -1240,13 +1343,15 @@ module Roast
     end
 
     def decide(opts, out)
-      history = Roast.load_history(opts[:out_dir])
+      history = Roast.since_resume(Roast.load_history(opts[:out_dir]), opts[:out_dir])
       d = Roast.decide(history, cap: opts[:cap])
       out.puts("roast decision: #{d[:stop] ? 'stop' : 'continue'}: #{d[:reason]}")
       out.puts("p2: #{d[:p2_count] || 0} logged to #{RoastLedger.path(opts[:out_dir])}")
       Roast.write_p2_ledger(history, dir: opts[:out_dir]) if d[:stop]
       out.puts("followups: #{d[:followups].empty? ? 'none' : d[:followups].map { |e| e['id'] }.join(', ')}")
       record_followups(opts[:out_dir], d, out)
+      stall = Roast.since_resume(Roast.stall_history(opts[:out_dir]), opts[:out_dir])
+      out.puts(*Roast.handoff_lines(Roast.write_handoff(stall, dir: opts[:out_dir]))) if Roast.stalled?(stall)
       0
     end
 
@@ -1280,7 +1385,42 @@ module Roast
                                         docker: docker, max_usd: opts[:max_usd], backend: effective == 'codex' ? opts[:backend] : 'api',
                                         pin: opts[:pin] || {}, codex_runner: codex_runner, probed: true)
       Roast.write_round(opts[:out_dir], inputs[:round], critic)
+      Roast.write_inputs(opts[:out_dir], inputs[:round], [ *opts[:shots], *opts[:texts] ])
       out.puts("roast: #{File.join(opts[:out_dir], "round-#{inputs[:round]}.json")} score #{critic['score']}/10")
+    end
+
+    SUBCOMMANDS = %w[decide resume infer settings respond].freeze
+
+    # The one stall guard, at dispatch, for every paid round (stills, --video,
+    # --audio, --audio-regen). No paid round after a stall and no automatic
+    # resume: a handoff on record refuses until `roast.rb resume`.
+    def paid_round_allowed?(args, out)
+      return true if SUBCOMMANDS.include?(args.first)
+
+      dir = stall_dir(args)
+      history = Roast.since_resume(Roast.stall_history(dir), dir)
+      return true unless File.exist?(Roast.handoff_path(dir)) || Roast.stalled?(history)
+
+      out.puts(*Roast.handoff_lines(Roast.write_handoff(history, dir: dir)))
+      out.puts("error: roast stalled; handoff at #{Roast.handoff_path(dir)}")
+      false
+    end
+
+    # The directory a paid call's rounds live in, per mode: --audio-regen DIR,
+    # else --out-dir, else roast-audio for --audio and roast for stills and video.
+    def stall_dir(args)
+      regen = peek_option(args, '--audio-regen')
+      return regen if regen
+
+      peek_option(args, '--out-dir') || (args.include?('--audio') ? 'roast-audio' : DEFAULT_OUT_DIR)
+    end
+
+    # The value of `--name VALUE` or `--name=VALUE`, leaving args untouched.
+    def peek_option(args, name)
+      i = args.index { |a| a == name || a.start_with?("#{name}=") }
+      return unless i
+
+      args[i].include?('=') ? args[i].split('=', 2).last : args[i + 1]
     end
 
     # The directory the API key is looked up against. A cached round and a run

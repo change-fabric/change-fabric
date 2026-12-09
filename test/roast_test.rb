@@ -5,6 +5,8 @@ require "json"
 require "stringio"
 require "tmpdir"
 require_relative "../scripts/roast"
+require_relative "../scripts/roast_video"
+require_relative "../scripts/roast_audio"
 require_relative "imagegen_helpers"
 require_relative "enroll_helpers"
 require_relative "key_project_helpers"
@@ -534,6 +536,199 @@ class RoastTest < Minitest::Test
     refute d[:pending_p1]
   end
 
+  def counts_history(*counts) = counts.each_with_index.map { |n, i| hist(i + 1, 5, [ "P1" ] * n) }
+
+  def test_two_flat_rounds_stall
+    assert Roast.stalled?(counts_history(2, 2, 2))
+    refute Roast.stalled?(counts_history(2, 2))
+  end
+
+  def test_a_drop_resets_the_stall_window
+    refute Roast.stalled?(counts_history(3, 3, 2))
+    refute Roast.stalled?(counts_history(3, 3, 2, 2))
+    assert Roast.stalled?(counts_history(3, 3, 2, 2, 2))
+  end
+
+  def test_a_rise_counts_as_no_drop
+    assert Roast.stalled?(counts_history(2, 3, 3))
+    assert Roast.stalled?(counts_history(1, 1, 2))
+  end
+
+  def test_no_open_findings_is_never_a_stall
+    refute Roast.stalled?(counts_history(0, 0, 0))
+  end
+
+  def write_flat_rounds(n)
+    FileUtils.mkdir_p(@roast)
+    1.upto(n) do |r|
+      Roast.write_round(@roast, r, CRITIC)
+      Roast.write_inputs(@roast, r, [ @shot ])
+    end
+  end
+
+  def test_decide_first_names_the_real_artifact_in_the_handoff
+    FileUtils.mkdir_p(@roast)
+    1.upto(3) do |r|
+      @out = StringIO.new
+      code, = run_cli("--round", r.to_s, http: RoastHttp.new)
+      assert_equal 0, code, @out.string
+      assert_equal 0, Roast::Cli.run([ "decide", "--out-dir", @roast ], out: StringIO.new)
+    end
+    assert_equal [ @shot ], JSON.parse(File.read(Roast.handoff_path(@roast)))["artifact"]
+  end
+
+  # Counts calls into a paid path's own CLI while the stall guard decides.
+  def dispatched(mod)
+    calls = 0
+    original = mod::Cli.method(:run)
+    mod::Cli.define_singleton_method(:run) { |*, **| (calls += 1) && 0 }
+    yield
+    calls
+  ensure
+    mod::Cli.define_singleton_method(:run, original) if original
+  end
+
+  def test_video_refuses_after_a_stall_with_no_paid_call
+    write_flat_rounds(3)
+    Roast.write_handoff(Roast.load_history(@roast), dir: @roast)
+    http = RoastHttp.new
+    out = StringIO.new
+    code = nil
+    calls = dispatched(RoastVideo) { code = Roast::Cli.run([ "--video", File.join(@dir, "a.mp4"), "--brief", @brief, "--out-dir", @roast ], out: out, http: http) }
+    assert_equal [ 1, 0, 0 ], [ code, calls, http.requests.size ]
+    assert_includes out.string, "error: roast stalled; handoff at #{Roast.handoff_path(@roast)}"
+  end
+
+  def test_audio_refuses_after_a_stall_with_no_paid_call
+    write_flat_rounds(3)
+    Roast.write_handoff(Roast.load_history(@roast), dir: @roast)
+    http = RoastHttp.new
+    [ [ "--audio", File.join(@dir, "a.mp3"), "--brief", @brief, "--out-dir=#{@roast}" ], [ "--audio-regen", @roast, "--approve", "c1" ] ].each do |argv|
+      code = nil
+      calls = dispatched(RoastAudio) { code = Roast::Cli.run(argv, out: StringIO.new, http: http) }
+      assert_equal [ 1, 0 ], [ code, calls ], argv.first
+    end
+    assert_empty http.requests
+  end
+
+  def write_flat_video_rounds(n)
+    FileUtils.mkdir_p(@roast)
+    1.upto(n) { |r| RoastVideo.write_round(@roast, r, CRITIC) }
+  end
+
+  def test_a_video_only_stall_can_be_resumed
+    write_flat_video_rounds(3)
+    out = StringIO.new
+    assert_equal 0, Roast::Cli.run([ "resume", "--out-dir", @roast, "--reason", "new cut" ], out: out), out.string
+    assert_includes out.string, "roast resumed at round 3"
+  end
+
+  def test_audio_regen_is_guarded_on_its_own_batch_dir
+    write_flat_rounds(3)
+    Roast.write_handoff(Roast.load_history(@roast), dir: @roast)
+    code = nil
+    calls = dispatched(RoastAudio) { code = Roast::Cli.run([ "--audio-regen", @roast, "--approve", "c1" ], out: StringIO.new) }
+    assert_equal [ 1, 0 ], [ code, calls ]
+  end
+
+  def test_a_video_only_stall_blocks_stills_and_audio_on_the_same_dir
+    write_flat_video_rounds(3)
+    http = RoastHttp.new
+    code, text, = run_cli(http: http)
+    assert_equal 1, code, text
+    assert_empty http.requests
+    code = nil
+    calls = dispatched(RoastAudio) { code = Roast::Cli.run([ "--audio", "a.mp3", "--brief", @brief, "--out-dir", @roast ], out: StringIO.new) }
+    assert_equal [ 1, 0 ], [ code, calls ]
+  end
+
+  def test_video_runs_after_a_human_resume
+    write_flat_rounds(3)
+    Roast.write_handoff(Roast.load_history(@roast), dir: @roast)
+    Roast.resume!(@roast, reason: "new brief")
+    calls = dispatched(RoastVideo) { Roast::Cli.run([ "--video", "a.mp4", "--brief", @brief, "--out-dir", @roast ], out: StringIO.new) }
+    assert_equal 1, calls
+  end
+
+  def test_decide_on_a_stall_prints_and_records_the_handoff
+    write_flat_rounds(3)
+    out = StringIO.new
+    assert_equal 0, Roast::Cli.run([ "decide", "--out-dir", @roast ], out: out)
+    assert_includes out.string, "roast handoff: stalled at round 3 (open P0/P1 1, 1, 1); no further paid round"
+    assert_includes out.string, "handoff: Launch a background adversarial review agent (run_in_background, no paid calls)"
+    assert_includes out.string, "open: R3-P1-1 P1 No clear action"
+    handoff = JSON.parse(File.read(Roast.handoff_path(@roast)))
+    assert_equal 3, handoff["stalled_at_round"]
+    assert_equal [ "R3-P1-1" ], handoff["open_findings"].map { |f| f["id"] }
+  end
+
+  def test_decide_before_a_stall_writes_no_handoff
+    write_flat_rounds(2)
+    out = StringIO.new
+    Roast::Cli.run([ "decide", "--out-dir", @roast ], out: out)
+    refute_includes out.string, "roast handoff"
+    refute File.exist?(Roast.handoff_path(@roast))
+  end
+
+  def test_no_paid_round_runs_after_a_stall
+    write_flat_rounds(3)
+    http = RoastHttp.new
+    code, text, = run_cli(http: http)
+    assert_equal 1, code
+    assert_empty http.requests
+    refute File.exist?(File.join(@roast, "round-4.json"))
+    assert_includes text, "roast handoff: stalled at round 3"
+    assert_includes text, "error: roast stalled; handoff at #{Roast.handoff_path(@roast)}"
+    assert_equal [ @shot ], JSON.parse(File.read(Roast.handoff_path(@roast)))["artifact"]
+  end
+
+  def test_deleting_the_handoff_alone_does_not_resume
+    write_flat_rounds(3)
+    Roast.write_handoff(Roast.load_history(@roast), dir: @roast)
+    File.delete(Roast.handoff_path(@roast))
+    code, = run_cli(http: RoastHttp.new)
+    assert_equal 1, code
+  end
+
+  def test_a_human_resume_sticks_until_a_new_stall
+    write_flat_rounds(3)
+    Roast.write_handoff(Roast.load_history(@roast), dir: @roast)
+    out = StringIO.new
+    assert_equal 0, Roast::Cli.run([ "resume", "--out-dir", @roast, "--reason", "fixed the brief" ], out: out)
+    assert_includes out.string, "roast resumed at round 3"
+    refute File.exist?(Roast.handoff_path(@roast))
+    assert File.exist?(File.join(@roast, "round-3.json"))
+    http = RoastHttp.new
+    code, = run_cli(http: http)
+    assert_equal 0, code
+    assert_equal 1, http.requests.size
+    decided = StringIO.new
+    Roast::Cli.run([ "decide", "--out-dir", @roast ], out: decided)
+    refute_includes decided.string, "roast handoff"
+    @out = StringIO.new
+    code, = run_cli(http: RoastHttp.new)
+    assert_equal 0, code
+    @out = StringIO.new
+    code, text, = run_cli(http: RoastHttp.new)
+    assert_equal 1, code
+    assert_includes text, "roast handoff: stalled at round 5"
+  end
+
+  def test_resume_needs_a_reason
+    write_flat_rounds(3)
+    assert_equal 2, Roast::Cli.run([ "resume", "--out-dir", @roast ], out: StringIO.new)
+  end
+
+  def test_a_recorded_handoff_blocks_rounds_with_no_automatic_resume
+    write_flat_rounds(3)
+    Roast.write_handoff(Roast.load_history(@roast), dir: @roast)
+    Roast.write_round(@roast, 4, CRITIC.merge("issues" => []))
+    http = RoastHttp.new
+    code, = run_cli(http: http)
+    assert_equal 1, code
+    assert_empty http.requests
+  end
+
   def test_decide_cli_prints_and_upserts_followups_and_a_rerun_keeps_outcomes
     FileUtils.mkdir_p(@roast)
     Roast.write_round(@roast, 1, CRITIC.merge("score" => 8))
@@ -984,6 +1179,7 @@ class RoastTest < Minitest::Test
               "no_vision_model" => fake_codex(models: JSON.generate("models" => [])) { codex_ok }.first }
     cases.each_with_index do |(reason, runner), i|
       @out = StringIO.new
+      FileUtils.rm_rf(@roast) # distinct rounds for the cache key, never a stalled history
       code, text, http = run_cli("--backend", "auto", "--round", (i + 1).to_s, runner: runner)
       assert_equal 0, code, "#{reason}: #{text}"
       assert_includes text, "roast: codex unavailable (#{reason}), falling back to API"

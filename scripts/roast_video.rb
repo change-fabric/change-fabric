@@ -325,6 +325,7 @@ module RoastVideo
       opts[:key_cwd] = KeyProject.resolve(argv_project: opts[:project]) unless cached && !opts[:project]
       critic = fetch_critic(cache, request, out, http, opts[:key_cwd] || Dir.pwd)
       RoastVideo.write_round(opts[:out_dir], round, critic, master_sha256: sha)
+      Roast.write_inputs(opts[:out_dir], round, [ opts[:video] ], kind: 'video')
       out.puts("roast: #{File.join(opts[:out_dir], "round-#{round}.video.json")} score (advisory) #{critic['score']}/10")
     end
 
