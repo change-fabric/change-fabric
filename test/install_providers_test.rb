@@ -56,6 +56,7 @@ class InstallProvidersTest < Minitest::Test
     assert File.file?(File.join(paths.state_root, "config", "providers.yml"))
     # The checkout's own tags vary (CI fetches none); the tagged case is tested on a temp repo below.
     assert_equal Install::SourceVersion.of(paths.repo).slice("source_version", "source_sha"), data.slice("source_version", "source_sha")
+    assert_equal "checkout", data["source_channel"]
     assert_match(/\A[0-9a-f]{40}\z/, data["source_sha"])
   ensure
     FileUtils.remove_entry(home)
@@ -64,7 +65,7 @@ class InstallProvidersTest < Minitest::Test
   def test_source_version_for_a_homebrew_keg_is_the_formula_version
     keg = File.join(@dir, "opt", "homebrew", "Cellar", "change-fabric", "0.66.0", "libexec")
     FileUtils.mkdir_p(keg)
-    assert_equal({ "source_version" => "0.66.0", "source_sha" => nil }, Install::SourceVersion.of(keg))
+    assert_equal({ "source_version" => "0.66.0", "source_sha" => nil, "source_channel" => "brew" }, Install::SourceVersion.of(keg))
   end
 
   def test_source_version_is_absent_for_an_unknown_source
@@ -84,6 +85,7 @@ class InstallProvidersTest < Minitest::Test
     git!("tag", "-a", "other/v9.9.9", "-m", "v")
     data = Install::SourceVersion.of(@dir)
     assert_equal "skills/v1.2.3", data["source_version"]
+    assert_equal "checkout", data["source_channel"]
     git!("commit", "-q", "--allow-empty", "-m", "y")
     assert_match(/\Askills\/v1\.2\.3-1-g[0-9a-f]+\z/, Install::SourceVersion.of(@dir)["source_version"])
     assert_match(/\A[0-9a-f]{40}\z/, data["source_sha"])

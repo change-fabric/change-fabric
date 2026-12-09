@@ -1211,4 +1211,109 @@ class ApprovalConsoleRecordVerbTest < Minitest::Test
       assert_equal :flush, after_link.find { |event| event != :link }
     end
   end
+
+  # --- console profile, preflight and the version line ---
+
+  OTHER_RP = "other999.lambda-url.us-west-2.on.aws"
+  NO_TAG_RULES = "release scope covers nothing: this repo's CHANGE.md has no tag rules"
+
+  # The routed console's enrolled record names another rpId than the repo pin.
+  def misname_console_record
+    path = File.join(@store.dir, "consoles", HOST, "console.json")
+    File.write(path, JSON.generate(JSON.parse(File.read(path)).merge("rp_id" => OTHER_RP)))
+  end
+
+  def policy_authority(promotion)
+    ChangePolicy::Authority.new(policy: ChangePolicy.new({ "approval_pins" => authoritative_pins, "promotion" => promotion }, nil),
+                                policy_sha: POLICY_SHA, ref: "origin/main")
+  end
+
+  TAG_RULES = { "tag:skills/v*" => { "profile" => "release" } }.freeze
+
+  def preflight(scope, auth: policy_authority(TAG_RULES))
+    cli([ "preflight", "--type", "autopilot", "--scope", scope, "--repo", @home ], auth: auth)
+  end
+
+  def test_a_request_is_refused_when_the_routed_console_record_names_another_rp_id
+    misname_console_record
+    healthy_host do
+      status, out, err = cli([ "request", "--type", "release", "--tag", "skills/v1.0.0", "--sha", SHA, "--repo", grant_checkout, "--no-wait" ],
+                             io: { ready_bar: ->(*_args, **_kw) { [] } })
+      assert_equal [ 2, "" ], [ status, out ]
+      assert_includes err, "this machine routes to #{OTHER_RP}, the repo pins #{HOST}; enroll or route the repo's console first"
+      assert_equal 0, requests_posted
+    end
+  end
+
+  def test_status_prints_a_matching_console_profile_and_the_offline_install_line
+    status, out, = cli([ "status", "--repo", @home ], io: { ls_remote: -> { } })
+    assert_equal 0, status
+    assert_includes out.lines, "console profile: #{HOST} (repo pin #{HOST}) match\n"
+    assert_includes out.lines, "install: unknown (latest unknown, offline)\n"
+  end
+
+  def test_status_prints_mismatch_when_the_routed_console_names_another_rp_id
+    misname_console_record
+    _status, out, = cli([ "status", "--repo", @home ], io: { ls_remote: -> { } })
+    assert_includes out.lines, "console profile: #{OTHER_RP} (repo pin #{HOST}) MISMATCH\n"
+  end
+
+  def test_preflight_passes_each_check_for_known_gates_with_tag_rules
+    status, out, = preflight("release,review")
+    assert_equal 0, status
+    assert_equal [ "scope: ok\n", "release: ok\n", "console profile: ok\n" ], out.lines
+  end
+
+  def test_preflight_refuses_a_scope_outside_the_autopilot_gates
+    status, out, = preflight("review,deploy")
+    assert_equal 2, status
+    assert_equal "scope: refused: autopilot --scope entries must be among #{ApprovalConsole::Canonical::AUTOPILOT_GATES.join(', ')}\n", out.lines.first
+  end
+
+  def test_preflight_refuses_a_release_scope_on_a_repo_without_tag_rules
+    status, out, = preflight("release", auth: policy_authority({ "main" => { "profile" => "x" } }))
+    assert_equal 2, status
+    assert_includes out.lines, "release: refused: #{NO_TAG_RULES}\n"
+  end
+
+  def test_preflight_does_not_refuse_release_when_the_policy_is_unreadable
+    status, out, = preflight("release", auth: nil)
+    assert_equal 0, status
+    assert_includes out.lines, "release: ok\n"
+  end
+
+  def test_preflight_refuses_a_console_profile_mismatch
+    misname_console_record
+    status, out, = preflight("review")
+    assert_equal 2, status
+    assert_includes out.lines, "console profile: refused: this machine routes to #{OTHER_RP}, the repo pins #{HOST}; enroll or route the repo's console first\n"
+  end
+
+  def test_preflight_refuses_when_the_pinned_console_is_not_enrolled
+    FileUtils.rm_rf(File.join(@store.dir, "consoles", HOST))
+    status, out, = preflight("review")
+    assert_equal 2, status
+    assert_match(/\Aconsole profile: refused: this repo's approval_pins.rp_id "#{Regexp.escape(HOST)}" is not enrolled/, out.lines.last)
+  end
+
+  def test_preflight_names_only_the_autopilot_type
+    status, out, err = cli([ "preflight", "--type", "release", "--scope", "release" ])
+    assert_equal [ 1, "" ], [ status, out ]
+    assert_match(/usage: .*preflight --type autopilot/, err)
+  end
+
+  def test_an_autopilot_request_with_release_scope_and_no_tag_rules_posts_nothing
+    status, out, err = cli([ "request", "--type", "autopilot", "--scope", "release", "--expires", "2h", "--summary", "pilot",
+                             "--sha", SHA, "--repo", @home, "--no-wait" ], auth: policy_authority({}))
+    assert_equal [ 2, "" ], [ status, out ]
+    assert_includes err, "refusing request: #{NO_TAG_RULES}."
+    assert_equal 0, requests_posted
+  end
+
+  def test_an_autopilot_request_with_release_scope_and_tag_rules_is_posted
+    status, = cli([ "request", "--type", "autopilot", "--scope", "release", "--expires", "2h", "--summary", "pilot",
+                    "--sha", SHA, "--repo", @home, "--no-wait" ], auth: policy_authority(TAG_RULES))
+    assert_equal 0, status
+    assert_equal 1, requests_posted
+  end
 end

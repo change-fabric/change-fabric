@@ -86,6 +86,7 @@ class CfCli
         io.puts "Adapter configured: #{report.dig('adapter', 'configured')}; active/trusted: not probed."
         io.puts "Version evidence: #{report.dig('capabilities', 'version_status')}; live scope: #{report.dig('capabilities', 'live_scope') || 'not run'}."
         io.puts "State: #{report['state_root']}"
+        io.puts report['install']
         if (change_md = report['change_md'])
           io.puts "CHANGE.md: #{change_md['path']} (#{change_md['ok'] ? 'loads' : 'does not load'})"
           change_md['lines'].each { |line| io.puts "  #{line}" }

@@ -10,12 +10,16 @@ require_relative 'cf_state'
 require_relative 'skill_compiler'
 require_relative 'change_apps'
 require_relative 'model_roles'
+require_relative 'cf_version_check'
 
 # Read-only installation diagnostics. File presence is never called discovery,
 # and configured hooks are never called trusted or active without host evidence.
 class CfDoctor
-  def initialize(home: Dir.home, registry: HostCapabilities.new, xdg_config: ENV.fetch('XDG_CONFIG_HOME', nil), env: ENV)
-    @home, @registry, @env = home, registry, env
+  # `ls_remote` returns the toolkit's tag list for the version line; nil is
+  # offline.
+  def initialize(home: Dir.home, registry: HostCapabilities.new, xdg_config: ENV.fetch('XDG_CONFIG_HOME', nil), env: ENV,
+                 ls_remote: CfVersionCheck.method(:ls_remote))
+    @home, @registry, @env, @ls_remote = home, registry, env, ls_remote
     # Same fallback as Install::Paths, so doctor looks where install wrote.
     @opencode_root = File.join(xdg_config.to_s.empty? ? File.join(home, '.config') : xdg_config, 'opencode')
   end
@@ -51,10 +55,15 @@ class CfDoctor
       'state_root' => CfState.root(home: @home), 'ruby' => RUBY_VERSION,
       'dependencies' => { 'ruby_supported' => Gem::Version.new(RUBY_VERSION) >= Gem::Version.new('3.2'),
                           'git_present' => executable?('git'), 'node_present' => executable?('node') },
-      'model_roles' => { 'drift' => drift }, 'capabilities' => profile, 'change_md' => change_md(project), 'playwright' => playwright(project), 'next_steps' => advice }
+      'model_roles' => { 'drift' => drift }, 'capabilities' => profile, 'install' => install_line(probe), 'change_md' => change_md(project), 'playwright' => playwright(project), 'next_steps' => advice }
   end
 
   private
+
+  # Warn-only. Without `probe` no lookup runs: only a cached latest is shown.
+  def install_line(probe)
+    CfVersionCheck.line(home: @home, ls_remote: probe ? @ls_remote : -> { })
+  end
 
   # The project's own Playwright (E8): cf pins only the browser, so the runner
   # version is whatever the repo installed. nil when there is no project or no

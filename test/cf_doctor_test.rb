@@ -220,4 +220,30 @@ class CfDoctorTest < Minitest::Test
     assert_operator report.dig("skills", "files_present"), :>, 60
     assert report.dig("adapter", "configured")
   end
+
+  def write_install_stamp(version)
+    path = CfVersionCheck.manifest_path(@home)
+    FileUtils.mkdir_p(File.dirname(path))
+    File.write(path, JSON.generate("source_version" => version, "source_sha" => "a" * 40))
+  end
+
+  def test_doctor_prints_the_offline_install_line_when_ls_remote_fails
+    write_install_stamp("skills/v1.2.0")
+    report = CfDoctor.new(home: @home, ls_remote: -> { }).report(host: "codex", version: "0.166.0")
+    assert_equal "install: skills/v1.2.0 (latest unknown, offline)", report["install"]
+  end
+
+  def test_doctor_prints_the_latest_tag_beside_the_install
+    write_install_stamp("skills/v1.2.0")
+    tags = "#{'1' * 40}\trefs/tags/skills/v1.10.0\n#{'2' * 40}\trefs/tags/skills/v1.9.0\n"
+    report = CfDoctor.new(home: @home, ls_remote: -> { tags }).report(host: "codex", version: "0.166.0")
+    assert_equal "install: skills/v1.2.0 (latest skills/v1.10.0)", report["install"]
+  end
+
+  def test_doctor_without_probe_never_looks_up_the_latest_tag
+    called = false
+    report = CfDoctor.new(home: @home, ls_remote: -> { called = true }).report(host: "codex", version: "0.166.0", probe: false)
+    assert_equal false, called
+    assert_equal "install: unknown (latest unknown, offline)", report["install"]
+  end
 end

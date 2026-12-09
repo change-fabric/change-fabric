@@ -4,7 +4,11 @@ require "minitest/autorun"
 require "tmpdir"
 require "fileutils"
 require "json"
+require "openssl"
+require_relative "support/phone_console"
 require_relative "../scripts/ready_bar"
+require_relative "../scripts/change_override_store"
+require_relative "../scripts/cf_project_identity"
 
 # ReadyBar.check: the unmet items that keep a carve-out or release request
 # from reaching the phone. Every fact comes from a stub source, so each test
@@ -24,7 +28,7 @@ class ReadyBarTest < Minitest::Test
 
   def via(pr: {}, commit_ci: "passed", ci_local: false, change_pass: true, ancestor: true, seen: [], base_policy: ->(_url, _base, _head) { nil })
     ReadyBar::Sources.new(pr: ->(_url) { READY_PR.merge(pr) }, commit_ci: ->(_root, _sha) { commit_ci }, ci_local: ->(_sha) { ci_local },
-                          change_pass: lambda { |_root, sha, profile, apps|
+                          change_pass: lambda { |_root, sha, profile, apps, _policy|
                             seen << [ sha, profile, apps ]
                             change_pass
                           }, ancestor: ->(_root, _sha, _branch) { ancestor }, base_policy: base_policy)
@@ -203,15 +207,21 @@ class ReadyBarTest < Minitest::Test
   RUNS_ARGV = [ "gh", "api", "--paginate", "--slurp", "repos/{owner}/{repo}/commits/#{HEAD}/check-runs?per_page=100" ].freeze
   STATUS_ARGV = [ "gh", "api", "repos/{owner}/{repo}/commits/#{HEAD}/status" ].freeze
 
-  # `pages` is a list of check-run lists, one per page; `statuses` the commit
-  # status states. A nil makes that gh call fail.
-  def commit_ci(pages: [ [] ], statuses: [], seen: [])
+  # `pages` is a list of check-run lists, one per page; `status` the combined
+  # status body (`combined`). A nil makes that gh call fail.
+  def commit_ci(pages: [ [] ], status: combined("pending", 0), seen: [])
     runner = lambda do |argv, dir|
       seen << [ argv, dir ]
-      body = argv == RUNS_ARGV ? pages&.map { |runs| { "check_runs" => runs } } : statuses&.then { |list| { "statuses" => list.map { |state| { "state" => state } } } }
+      body = argv == RUNS_ARGV ? pages&.map { |runs| { "check_runs" => runs } } : status
       [ JSON.generate(body), Status.new(!body.nil?) ]
     end
     ReadyBar.live_commit_ci(@root, HEAD, runner: runner)
+  end
+
+  # GitHub's combined status: the top-level state over every context, the
+  # context count, and only the first page (30) of the contexts themselves.
+  def combined(state, total, first_page = Array.new([ total, 30 ].min) { "success" })
+    { "state" => state, "total_count" => total, "statuses" => first_page.map { |context| { "state" => context } } }
   end
 
   def run_of(status, conclusion = nil) = { "status" => status, "conclusion" => conclusion }
@@ -237,7 +247,7 @@ class ReadyBarTest < Minitest::Test
   end
 
   def test_commit_ci_is_unknown_when_the_statuses_cannot_be_read
-    assert_equal "unknown", commit_ci(pages: [ [ PASSED ] ], statuses: nil)
+    assert_equal "unknown", commit_ci(pages: [ [ PASSED ] ], status: nil)
   end
 
   def test_a_failed_run_on_a_later_page_fails_the_commit
@@ -245,18 +255,71 @@ class ReadyBarTest < Minitest::Test
   end
 
   def test_a_failed_status_beside_green_runs_fails_the_commit
-    assert_equal "failed", commit_ci(pages: [ [ PASSED ] ], statuses: %w[success failure])
+    assert_equal "failed", commit_ci(pages: [ [ PASSED ] ], status: combined("failure", 2, %w[success failure]))
   end
 
   def test_a_pending_status_beside_green_runs_is_pending
-    assert_equal "pending", commit_ci(pages: [ [ PASSED ] ], statuses: %w[pending])
+    assert_equal "pending", commit_ci(pages: [ [ PASSED ] ], status: combined("pending", 1, %w[pending]))
   end
 
   def test_a_repo_with_only_passing_statuses_passes
-    assert_equal "passed", commit_ci(pages: [ [] ], statuses: %w[success])
+    assert_equal "passed", commit_ci(pages: [ [] ], status: combined("success", 1))
   end
 
   def test_a_commit_with_no_runs_and_no_statuses_is_not_passed
     assert_equal "none", commit_ci
+  end
+
+  def test_a_failed_status_past_the_first_page_of_contexts_fails_the_commit
+    assert_equal "failed", commit_ci(pages: [ [ PASSED ] ], status: combined("failure", 31))
+  end
+
+  def test_a_pending_status_past_the_first_page_of_contexts_is_pending
+    assert_equal "pending", commit_ci(pages: [ [ PASSED ] ], status: combined("pending", 31))
+  end
+
+  def test_an_errored_combined_status_fails_the_commit
+    assert_equal "failed", commit_ci(pages: [ [ PASSED ] ], status: combined("error", 1, %w[error]))
+  end
+
+  def test_a_combined_status_without_a_context_count_is_unknown
+    assert_equal "unknown", commit_ci(pages: [ [ PASSED ] ], status: { "state" => "success" })
+  end
+end
+
+# The live cf:change check of the ready bar verifies proofs against the repo's
+# approval_pins, as the merge guard does, never the machine's default console.
+class ReadyBarRepoPinTest < Minitest::Test
+  include PhoneConsole
+
+  OTHER = "other999.lambda-url.us-west-2.on.aws"
+  SHA = "d" * 40
+  REASON = "a reason of twenty-plus characters"
+
+  def setup
+    @home = File.realpath(Dir.mktmpdir)
+    @prev = ENV["HOME"]
+    ENV["HOME"] = @home
+    @root = Dir.mktmpdir
+    start_phone_console
+  end
+
+  def teardown
+    ENV["HOME"] = @prev
+    FileUtils.remove_entry(@home)
+    FileUtils.remove_entry(@root)
+  end
+
+  def test_a_repo_console_override_passes_while_the_machine_default_is_another_console
+    proof = phone_proof({ "type" => "override", "repo" => CfProjectIdentity.for(@root).id, "sha" => SHA, "profile" => nil, "reason" => REASON })
+    ChangeOverrideStore.new(SHA).record(reason: REASON, recorded_by: "t", proof: proof)
+    @store.pin!(base_url: "https://#{OTHER}/", rp_id: OTHER, credentials: { "c1" => "cose" },
+                receipt_public_key: OpenSSL::PKey::EC.generate("prime256v1").public_to_pem, receipt_key_id: "arn:aws:kms:test:key/other")
+    assert_equal OTHER, @store.default_console
+    unpinned = ChangeGateCheck.new(sha: SHA, profile: nil, root: @root)
+    assert_equal false, unpinned.satisfied?
+    assert_match(/override proof is refused/, unpinned.override_problem)
+    policy = ChangePolicy.new({ "approval_pins" => authoritative_pins }, nil)
+    assert_equal true, ReadyBar.sources.change_pass.call(@root, SHA, nil, nil, policy)
   end
 end

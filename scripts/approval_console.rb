@@ -24,6 +24,7 @@ require_relative 'change_pr_facts'
 require_relative 'cf_run_approved'
 require_relative 'change_prod_autopilot_ref'
 require_relative 'cf_project_identity'
+require_relative 'cf_version_check'
 require_relative 'ready_bar'
 require_relative 'tap_ledger'
 
@@ -36,7 +37,8 @@ require_relative 'tap_ledger'
 #   record       wait for a request this machine made, then record its receipt
 #   sync         upload offline terminal approvals for console receipts
 #   verify       check the proofs recorded for a sha (read-only)
-#   status       enrollment, every console, fence, lockout, sync queue and host health
+#   status       enrollment, every console, the console profile, the install version, fence, lockout, sync queue and host health
+#   preflight    the checks `request --type autopilot` runs, one line each, read-only
 #
 # One machine can be enrolled on several consoles. request, wait, record,
 # sync, verify and status use the console the repo's authoritative
@@ -74,13 +76,16 @@ module ApprovalConsoleCli
     when 'sync' then sync(argv.drop(1), ctx)
     when 'verify' then verify(argv.drop(1), ctx)
     when 'status' then status(argv.drop(1), ctx, now)
+    when 'preflight' then preflight(argv.drop(1), ctx)
     when 'migrate' then migrate(ctx)
     when 'unlock' then unlock(store, stdin, stderr, env, parents)
     else usage(stderr)
     end
   end
 
-  Context = Struct.new(:stdin, :stdout, :stderr, :env, :store, :tty_open, :parents, :io, keyword_init: true) do
+  # `repo_pin` and `repo_authority` are what route! read for the repo, kept so
+  # every later check uses that same read.
+  Context = Struct.new(:stdin, :stdout, :stderr, :env, :store, :tty_open, :parents, :io, :repo_pin, :repo_authority, keyword_init: true) do
     def client = io.key?(:client) ? io[:client] : ApprovalConsole::Client.for(store)
     def sleeper = io[:sleeper] || ->(seconds) { sleep(seconds) }
     def clock = io[:clock] || -> { Time.now }
@@ -92,9 +97,34 @@ module ApprovalConsoleCli
   # enrolled here.
   def route!(ctx, root, request_id: nil, authority: ctx.authority)
     rp = request_id && ctx.store.request_console(request_id)
-    rp ||= ApprovalConsole::Route.rp_id(root, authority: authority)
+    unless rp
+      ctx.repo_authority = resolve_authority(root, authority)
+      rp = ctx.repo_pin = ApprovalConsole::Route.rp_id(root, authority: ctx.repo_authority)
+    end
     ctx.store = ctx.store.for_console(rp) if rp
     ctx.store.unenrolled_reason
+  end
+
+  # The repo's authoritative policy, or nil when it cannot be read (the repo
+  # then routes to the default console, as Route does).
+  def resolve_authority(root, authority)
+    authority == :default ? ApprovalConsole::Recorder.authority_for(root) : authority
+  rescue ChangePolicy::Unreadable
+    nil
+  end
+
+  # [routed rpId, repo pin, match]: the rpId the routed console's enrolled
+  # record names, and the repo's approval_pins.rp_id. No pin always matches.
+  def console_profile(ctx)
+    routed = ctx.store.console_config['rp_id']
+    [ routed, ctx.repo_pin, ctx.repo_pin.nil? || routed == ctx.repo_pin ]
+  end
+
+  # A tap on a console the repo does not pin approves nothing: every gate
+  # checks the receipt against the repo's pins.
+  def profile_refusal(ctx)
+    routed, pin, match = console_profile(ctx)
+    "this machine routes to #{routed || 'no console'}, the repo pins #{pin}; enroll or route the repo's console first" unless match
   end
 
   def repo_opt(args)
@@ -108,7 +138,7 @@ module ApprovalConsoleCli
                 'request --type carve-out|release|override|run-script|grant|autopilot [--summary TEXT] [--expires 8h|ISO --scope a,b (grant, autopilot) [--release-tags skills,spec (autopilot with release)] | --renew AUTOPILOT_ID (autopilot)] [--script PATH --title TEXT [--account ID]] [--pr-url URL [--bind-patch]] [--tag TAG] ' \
                 '[--reason TEXT] [--no-ready-check --reason TEXT (carve-out, release)] [--scope merge|tag] [--profile NAME] [--sha SHA] [--no-wait] [-- argv...] | ' \
                 'wait <request_id> [--repo PATH] | record <request_id> [--repo PATH] [--rerequest-once] | sync [--repo PATH] | ' \
-                'verify <sha> [--repo PATH] [--profile NAME] | status [--repo PATH] | migrate | unlock'
+                'verify <sha> [--repo PATH] [--profile NAME] | status [--repo PATH] | preflight --type autopilot --scope LIST [--repo PATH] | migrate | unlock'
     1
   end
 
@@ -269,7 +299,19 @@ module ApprovalConsoleCli
     health = ApprovalConsole::HostHealth.refusal(opts[:type], ApprovalConsole::HostHealth.check(store: ctx.store))
     return health if health
 
-    coverage_refusal(opts, ctx) || typed_refusal(opts) || ready_refusal(opts, ctx)
+    profile_refusal(ctx) || coverage_refusal(opts, ctx) || typed_refusal(opts) || release_scope_refusal(opts, ctx) || ready_refusal(opts, ctx)
+  end
+
+  # A release scope waives the tag guard, which gates only the tags the
+  # base-branch CHANGE.md protects; with none it would cover nothing. An
+  # unreadable policy is not refused here.
+  def release_scope_refusal(opts, ctx)
+    return unless opts[:type] == 'autopilot' && grant_scopes(opts).include?('release')
+
+    policy = ctx.repo_authority&.policy
+    return unless policy.is_a?(ChangePolicy) && policy.protected_tag_patterns.empty?
+
+    "release scope covers nothing: this repo's CHANGE.md has no tag rules"
   end
 
   READY_TYPES = %w[carve-out release].freeze
@@ -446,9 +488,8 @@ module ApprovalConsoleCli
   # out. Nothing here writes one: only a phone-tapped receipt recorded by
   # ApprovalConsole::Recorder does.
   def autopilot_refusal(opts)
-    gates = ApprovalConsole::Canonical::AUTOPILOT_GATES
-    return "autopilot needs --scope with gates from #{gates.join(',')}" if grant_scopes(opts).empty?
-    return "autopilot --scope entries must be among #{gates.join(', ')}" unless (grant_scopes(opts) - gates).empty?
+    problem = autopilot_scope_refusal(opts)
+    return problem if problem
 
     expiry = grant_expiry(opts)
     return 'autopilot needs --expires: a duration such as 2h or a UTC time like 2026-11-24T23:00:00Z' unless expiry
@@ -457,6 +498,13 @@ module ApprovalConsoleCli
     return "autopilot --expires is over #{ApprovalConsole::Canonical::AUTOPILOT_MAX_LIFETIME / 3600} hours away" if expiry - opts[:now] > ApprovalConsole::Canonical::AUTOPILOT_MAX_LIFETIME
 
     locked_refusal(opts, expiry) || release_tags_refusal(opts)
+  end
+
+  def autopilot_scope_refusal(opts)
+    gates = ApprovalConsole::Canonical::AUTOPILOT_GATES
+    return "autopilot needs --scope with gates from #{gates.join(',')}" if grant_scopes(opts).empty?
+
+    "autopilot --scope entries must be among #{gates.join(', ')}" unless (grant_scopes(opts) - gates).empty?
   end
 
   # Mirrors Canonical: the locked gate stands alone and lasts at most 24 hours.
@@ -1041,6 +1089,26 @@ module ApprovalConsoleCli
     tty.flush
   end
 
+  # Read-only: the scope, release and console profile checks `request --type
+  # autopilot` runs, one line each. Exit 0 when all pass, else 2.
+  def preflight(args, ctx)
+    opts = {}
+    OptionParser.new do |o|
+      o.on('--type TYPE') { |value| opts[:type] = value }
+      o.on('--scope LIST') { |value| opts[:scope] = value }
+      o.on('--repo PATH') { |value| opts[:repo] = value }
+    end.parse!(args.dup)
+    return usage(ctx.stderr) unless opts[:type] == 'autopilot'
+
+    unrouted = route!(ctx, File.expand_path(opts[:repo] || Dir.pwd))
+    checks = { 'scope' => autopilot_scope_refusal(opts), 'release' => release_scope_refusal(opts, ctx),
+               'console profile' => unrouted || profile_refusal(ctx) }
+    checks.each { |name, problem| ctx.stdout.puts "#{name}: #{problem ? "refused: #{problem}" : 'ok'}" }
+    checks.values.any? ? 2 : 0
+  rescue OptionParser::ParseError
+    usage(ctx.stderr)
+  end
+
   def status(args, ctx, now)
     unrouted = route!(ctx, repo_opt(args.dup))
     store = ctx.store
@@ -1052,6 +1120,9 @@ module ApprovalConsoleCli
     stdout.puts "last accepted step: #{info[:last_step] || 'none'}"
     stdout.puts "locked until: #{info[:locked_until].iso8601}" if info[:locked_until]
     stdout.puts "console: #{unrouted || (info[:console_configured] ? store.base_url : 'not configured (terminal only)')}"
+    routed, pin, match = console_profile(ctx)
+    stdout.puts "console profile: #{routed || 'none'} (repo pin #{pin || 'none'}) #{match ? 'match' : 'MISMATCH'}"
+    stdout.puts CfVersionCheck.line(home: Dir.home, now: now, ls_remote: ctx.io.fetch(:ls_remote) { CfVersionCheck.method(:ls_remote) })
     stdout.puts "pending sync: #{info[:pending]}"
     stdout.puts "conflicts: #{info[:conflicts]}" if info[:conflicts].positive?
     consoles_report(store, info, stdout)
