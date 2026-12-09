@@ -511,12 +511,12 @@ class ChangeAutopilotTest < Minitest::Test
 
   # --- window coverage: the request path refuses what a window already covers ---
 
-  def ask(type, *args)
+  def ask(type, *args, io: {})
     guard = File.join(@home, ApprovalConsole::HostHealth::GUARD)
     FileUtils.mkdir_p(File.dirname(guard))
     File.write(guard, "")
     err = StringIO.new
-    io = { client: client, clock: -> { @now }, autopilot_pins: authoritative_pins }
+    io = { client: client, clock: -> { @now }, autopilot_pins: authoritative_pins }.merge(io)
     status = ApprovalConsoleCli.run([ "request", "--type", type, "--no-wait", "--sha", SHA, "--repo", @project ] + args,
                                     stdin: StringIO.new, stdout: StringIO.new, stderr: err, env: {}, store: @store,
                                     parents: -> { [] }, io: io)
@@ -537,17 +537,36 @@ class ChangeAutopilotTest < Minitest::Test
     assert_equal id, row["window_id"]
   end
 
+  def assert_tap(event, window_id)
+    row = taps.last
+    assert_equal event, row["event"]
+    window_id.nil? ? assert_nil(row["window_id"]) : assert_equal(window_id, row["window_id"])
+  end
+
   def test_a_release_request_outside_the_window_families_is_posted
     record(narrowed(%w[spec]))
     status, err = ask("release", "--tag", "skills/v1.0.0")
     assert_equal 0, status, err
+    assert_tap "requested", nil
+  end
+
+  def test_a_release_request_inside_the_window_families_is_refused
+    id = record(narrowed(%w[spec]))
     assert_equal 2, ask("release", "--tag", "spec/v1.0.0").first
+    assert_tap "covered", id
   end
 
   def test_an_image_tag_request_is_posted_under_a_release_window
     record(attrs(scope: %w[release]))
-    assert_equal 0, ask("release", "--tag", "image/v1.0.0").first
+    status, err = ask("release", "--tag", "image/v1.0.0")
+    assert_equal 0, status, err
+    assert_tap "requested", nil
+  end
+
+  def test_a_site_tag_request_is_refused_under_an_unnarrowed_release_window
+    id = record(attrs(scope: %w[release]))
     assert_equal 2, ask("release", "--tag", "site/v1.0.0").first
+    assert_tap "covered", id
   end
 
   def test_a_carve_out_request_under_a_carve_out_window_is_refused
@@ -557,30 +576,81 @@ class ChangeAutopilotTest < Minitest::Test
     assert_includes err, "already covered by autopilot #{id[0, 12]}"
   end
 
-  def test_an_autopilot_request_covered_in_gates_and_end_is_refused_and_one_extending_the_end_is_posted
+  def test_an_autopilot_request_covered_in_gates_and_end_is_refused
     id = record(attrs(scope: %w[carve_out review], ends: T0 + 5 * 3600))
     status, err = ask("autopilot", "--summary", "x", "--scope", "review", "--expires", "4h")
     assert_equal 2, status
     assert_includes err, "already covered by autopilot #{id[0, 12]} (carve_out, review)"
-    status, err = ask("autopilot", "--summary", "x", "--scope", "review", "--expires", "6h")
-    assert_equal 0, status, err
-    status, err = ask("autopilot", "--summary", "x", "--scope", "review,run_script", "--expires", "2h")
-    assert_equal 0, status, err
+    assert_tap "covered", id
   end
 
-  def test_an_override_request_under_any_window_is_posted
+  def test_an_autopilot_request_that_extends_the_end_is_posted
+    record(attrs(scope: %w[carve_out review], ends: T0 + 5 * 3600))
+    status, err = ask("autopilot", "--summary", "x", "--scope", "review", "--expires", "6h")
+    assert_equal 0, status, err
+    assert_tap "requested", nil
+  end
+
+  def test_an_autopilot_request_that_adds_a_gate_is_posted
+    record(attrs(scope: %w[carve_out review], ends: T0 + 5 * 3600))
+    status, err = ask("autopilot", "--summary", "x", "--scope", "review,run_script", "--expires", "2h")
+    assert_equal 0, status, err
+    assert_tap "requested", nil
+  end
+
+  def test_an_override_request_under_a_window_listing_every_gate_is_posted
     record(attrs(scope: ApprovalConsole::Canonical::AUTOPILOT_GATES - %w[carve_out_locked]))
     status, err = ask("override", "--reason", "a reason of twenty-plus characters")
     assert_equal 0, status, err
-    assert_equal 2, ask("run-script", "--script", __FILE__, "--title", "t").first
+    assert_tap "requested", nil
   end
 
+  def test_a_run_script_request_under_a_run_script_window_is_refused
+    id = record(attrs(scope: %w[run_script]))
+    assert_equal 2, ask("run-script", "--script", __FILE__, "--title", "t").first
+    assert_tap "covered", id
+  end
+
+  # A window narrowed to spec waives spec tags and no other family, on both paths.
   def test_waive_and_the_request_path_agree_on_the_same_windows
     record(narrowed(%w[spec]))
-    [ [ "spec/v1.0.0", "spec" ], [ "skills/v1.0.0", "skills" ] ].each do |tag, family|
-      waived = !autopilot.waive!("release", guard: "g", match: { release_tag: family }).nil?
-      assert_equal waived, ask("release", "--tag", tag).first == 2, tag
-    end
+    refute_nil autopilot.waive!("release", guard: "g", match: { release_tag: "spec" })
+    assert_equal 2, ask("release", "--tag", "spec/v1.0.0").first
+    assert_nil autopilot.waive!("release", guard: "g", match: { release_tag: "skills" })
+    assert_equal 0, ask("release", "--tag", "skills/v1.0.0").first
+  end
+
+  def test_an_unreadable_autopilot_store_posts_the_request
+    record(attrs(scope: %w[release]))
+    broken = Object.new
+    broken.define_singleton_method(:all) { raise Errno::EACCES, "nope" }
+    status, err = ask("release", "--tag", "skills/v1.0.0", io: { autopilot: autopilot(autopilots: broken) })
+    assert_equal 0, status, err
+    assert_tap "requested", nil
+  end
+
+  def test_a_blank_release_tag_is_refused_for_the_tag_not_as_covered
+    record(attrs(scope: %w[release]))
+    status, err = ask("release", "--tag", " ")
+    assert_equal 2, status
+    assert_includes err, "release needs --tag"
+    assert_tap "refused", nil
+  end
+
+  def test_an_autopilot_request_with_empty_scopes_is_refused_not_covered
+    record(attrs(scope: %w[review]))
+    status, err = ask("autopilot", "--summary", "x", "--scope", ",", "--expires", "90m")
+    assert_equal 2, status
+    assert_includes err, "autopilot needs --scope"
+    assert_tap "refused", nil
+  end
+
+  def test_an_expired_window_does_not_cover
+    record(attrs(scope: %w[release], ends: T0 + 7200))
+    @now = T0 + 7200
+    status, err = ask("release", "--tag", "skills/v1.0.0")
+    assert_equal 0, status, err
+    assert_tap "requested", nil
   end
 
   def test_renew_check_with_no_window_exits_zero

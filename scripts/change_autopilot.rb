@@ -122,8 +122,6 @@ class ChangeAutopilot
     active.find { |autopilot| autopilot.scope_list.include?(gate.to_s) && autopilot.admits?(gate, match) }
   end
 
-  def active_for(gate, **match) = covering(gate, **match)
-
   # One entry per active window, judged on its own: a window is covered when
   # another active window with the same gates and narrowing fields ends past
   # the lead. A renewal is pending until its request window closes, then the
@@ -145,7 +143,7 @@ class ChangeAutopilot
   end
 
   def covers?(gate)
-    !active_for(gate).nil?
+    !covering(gate).nil?
   rescue StandardError
     false
   end
