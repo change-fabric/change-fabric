@@ -4,6 +4,7 @@ require "minitest/autorun"
 require "tmpdir"
 require "fileutils"
 require "json"
+require_relative "../scripts/change_config"
 require_relative "../scripts/change_lane_k6"
 
 # Focuses on the threshold-verdict parsing, the bug the first real dogfood run
@@ -27,6 +28,20 @@ class ChangeLaneK6Test < Minitest::Test
       summary = File.join(dir, "summary.json")
       File.write(summary, JSON.generate("metrics" => metrics))
       lane("base_url" => "http://app:3000").send(:threshold_findings, summary)
+    end
+  end
+
+  # A run killed at its deadline fails even when a summary with passing
+  # thresholds is on disk.
+  def test_a_killed_run_fails_whatever_the_summary_says
+    killed = ChangeProcess::Result.new(status: :fail, exit_code: nil, timed_out: true, outcome: "INFRA_FAILURE",
+                              output: "INFRA_FAILURE: deadline 3600s (size eternal) passed\n")
+    Dir.mktmpdir do |dir|
+      summary = File.join(dir, "summary.json")
+      File.write(summary, JSON.generate("metrics" => { "http_req_failed" => { "thresholds" => { "rate<0.01" => false } } }))
+      rows = lane("base_url" => "http://app:3000").send(:findings, summary, killed.output, killed)
+      assert_equal [ "fail" ], rows.map(&:status)
+      assert_match(/did not finish/, rows.first.detail)
     end
   end
 
@@ -63,6 +78,14 @@ class ChangeLaneK6Test < Minitest::Test
     config = ChangeConfig::LaneConfig.new("k6", {}, "/repo")
     ctx = Ctx.new("net", "http://app:3000", "http://localhost:3000/api/health")
     assert_equal "/api/health", ChangeLaneK6.new(config, ctx).send(:env)["HEALTH_PATH"]
+  end
+
+  # The deadline is the :long class unless the lane's DURATION needs more.
+  def test_deadline_covers_the_configured_duration
+    assert_equal 900, lane({}).send(:deadline_seconds)
+    assert_equal 900, lane("env" => { "DURATION" => "5m" }).send(:deadline_seconds)
+    assert_equal 3600 + 600 + 300, lane("env" => { "DURATION" => "1h10m" }).send(:deadline_seconds)
+    assert_equal 900, lane("env" => { "DURATION" => "soon" }).send(:deadline_seconds)
   end
 
   def test_env_leaves_health_path_unset_without_a_boot_health_url

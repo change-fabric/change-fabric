@@ -26,12 +26,23 @@ class HangWatchdogTest < Minitest::Test
     assert_includes out, "stuck_capturing"
   end
 
-  def test_an_unset_zero_negative_or_non_numeric_limit_arms_nothing
+  def thread_names = "puts Thread.list.map(&:name).compact.sort.join(',')"
+
+  # The process backstop is armed only when CF_TEST_HANG_SECONDS is set to a
+  # positive number; the per-test timer is armed in every run.
+  def test_an_unset_zero_negative_or_non_numeric_limit_arms_only_the_per_test_timer
     [ nil, "", "0", "-5", "abc" ].each do |value|
-      out, status = run_ruby({ "CF_TEST_HANG_SECONDS" => value }, "puts Thread.list.size")
+      out, status = run_ruby({ "CF_TEST_HANG_SECONDS" => value }, thread_names)
       assert_equal 0, status.exitstatus, "limit #{value.inspect}"
-      assert_equal "1", out.strip, "limit #{value.inspect}"
+      assert_equal "hang-watchdog-per-test", out.strip, "limit #{value.inspect}"
     end
+  end
+
+  def test_a_set_limit_arms_the_process_timer_with_that_value
+    out, status = run_ruby({ "CF_TEST_HANG_SECONDS" => "7" }, "#{thread_names}; sleep 30")
+    assert_equal 1, status.exitstatus
+    assert_includes out, "hang-watchdog-per-test,hang-watchdog-process"
+    assert_includes out, "test run exceeded 7s"
   end
 
   def parked_helper(queue)
