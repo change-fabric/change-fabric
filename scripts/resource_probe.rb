@@ -10,6 +10,7 @@ require_relative 'cf_project_identity'
 require_relative 'path_canon'
 require_relative 'resource_fingerprint'
 require_relative 'resource_gate'
+require_relative 'change_docker'
 
 # Learns what heavy commands cost, so the resource gate can size its need.
 #
@@ -171,7 +172,8 @@ module ResourceProbe
     end
   end
 
-  CAPTURE = ->(*argv) { Open3.capture2(*argv).first }
+  # Bounded: a hung Docker daemon must not hang a probe (see ChangeDocker.probe).
+  CAPTURE = ->(*argv) { ChangeDocker.probe(*argv, stderr: false).first }
 
   # Default samplers. Tests inject fakes, so no test reads a real process.
   class TreeSampler
