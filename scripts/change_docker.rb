@@ -127,47 +127,59 @@ module ChangeDocker
     "#{argv.first(2).join(' ')} did not answer within #{format('%g', timeout)}s; is the Docker daemon running?"
   end
 
-  # Whether containers can run here: the daemon answers `docker info` AND a
-  # one-shot container of a local image starts and exits. A daemon that
-  # answers but leaves containers in Created reads as unavailable. With the
-  # default bound the answer is cached for the process, so the start probe
-  # runs once per run.
+  # Whether the daemon answers `docker info` within the bound. Cheap and
+  # uncached; production callers use it. The stronger start-and-exit check is
+  # container_start_status, for the test suite and a preflight.
   def available?(timeout: PROBE_TIMEOUT)
-    return docker_status == :ok if timeout == PROBE_TIMEOUT
-
-    docker_status(timeout: timeout, cache: false) == :ok
+    probe('docker', 'info', timeout: timeout).last
   end
 
   # Bound on the start-and-exit probe container.
   START_PROBE_TIMEOUT = 30
-  # Images the suite already pulls, smallest first. The probe never pulls:
-  # it uses the first one present locally.
+  # Images the suite already pulls, smallest first. The first one present
+  # locally is probed; in CI with none present, the first is pulled.
   PROBE_IMAGES = -> { [ NODE_IMAGE, FFMPEG_IMAGE, BROWSERLESS_IMAGE ] }
 
-  # :ok, :no_daemon (`docker info` did not answer), or :cannot_start (the
-  # daemon answered but a local image's container did not start and exit
-  # within START_PROBE_TIMEOUT). With no probe image present locally, the
-  # start probe cannot run without a pull; `docker info` alone decides, and
-  # a note says so.
-  def docker_status(timeout: PROBE_TIMEOUT, start_timeout: START_PROBE_TIMEOUT, cache: true)
-    return @docker_status if cache && @docker_status
-
-    status = compute_docker_status(timeout, start_timeout)
-    @docker_status = status if cache
-    status
+  # Whether a container can actually start here, cached once per process
+  # whatever the arguments (reset_container_start_status! clears it):
+  #   :ok           a probe container started and exited
+  #   :no_daemon    `docker info` did not answer
+  #   :cannot_start the daemon answered but the probe did not start and exit,
+  #                 or (CI only) the probe image could not be pulled
+  #   :unverified   local only: no probe image is present and a local run
+  #                 never pulls, so only `docker info` was checked; printed once
+  def container_start_status(ci: ENV.key?('CI'), start_timeout: START_PROBE_TIMEOUT,
+                             pull_timeout: size_seconds(:moderate))
+    @container_start_status ||= compute_start_status(ci, start_timeout, pull_timeout)
   end
 
-  def reset_docker_status! = @docker_status = nil
+  def reset_container_start_status! = @container_start_status = nil
 
-  def compute_docker_status(timeout, start_timeout)
-    return :no_daemon unless probe('docker', 'info', timeout: timeout).last
+  def compute_start_status(ci, start_timeout, pull_timeout)
+    return :no_daemon unless available?
 
-    image = PROBE_IMAGES.call.find { |img| probe('docker', 'image', 'inspect', img, timeout: timeout, stderr: false).last }
-    unless image
-      warn '[cf] no probe image is present locally; Docker availability rests on docker info alone'
-      return :ok
+    image = PROBE_IMAGES.call.find { |img| probe('docker', 'image', 'inspect', img, stderr: false).last }
+    if image.nil? && !ci
+      warn '[cf] no probe image is present locally and a local run never pulls; ' \
+           'Docker is unverified (docker info answered)'
+      return :unverified
     end
+    image ||= pull_probe_image(pull_timeout)
+    return :cannot_start unless image
+
     start_probe(image, start_timeout) ? :ok : :cannot_start
+  end
+
+  # CI only: pulls the smallest probe image under its own deadline. Returns
+  # the image, or nil when the pull failed or was killed.
+  def pull_probe_image(pull_timeout)
+    image = PROBE_IMAGES.call.first
+    extend_test_limit(pull_timeout + ChangeProcess::KILL_GRACE_SECONDS)
+    result = ChangeProcess.run(Shellwords.join([ 'docker', 'pull', image ]), env: ENV.to_h, chdir: Dir.pwd,
+                                                                             timeout: pull_timeout, grace: 1)
+    result.success? ? image : nil
+  rescue SystemCallError
+    nil
   end
 
   def start_probe(image, start_timeout)
