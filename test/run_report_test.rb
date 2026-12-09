@@ -73,6 +73,23 @@ class RunReportTest < Minitest::Test
     assert_equal "fixture_test.rb", JSON.parse(File.readlines(@report).first)["file"]
   end
 
+  # A test that spawns its own test run (a fixture Rakefile, say) must not
+  # write that nested run's rows into the outer report.
+  def test_a_nested_test_run_does_not_inherit_the_report
+    File.write(File.join(@dir, "inner_test.rb"), "require 'minitest/autorun'\nclass InnerTest < Minitest::Test; def test_ok = assert(true); end\n")
+    File.write(File.join(@dir, "fixture_test.rb"), <<~RUBY)
+      require "minitest/autorun"
+      require "rbconfig"
+      class OuterTest < Minitest::Test
+        def test_spawns_a_nested_run
+          assert system(RbConfig.ruby, "-I#{File.expand_path(__dir__)}", "-rrun_report", "inner_test.rb", out: File::NULL)
+        end
+      end
+    RUBY
+    run_fixture("CF_RUN_REPORT" => @report)
+    assert_equal %w[fixture_test.rb], File.readlines(@report).map { |line| JSON.parse(line)["file"] }
+  end
+
   def test_off_when_the_variable_is_unset
     run_fixture("CF_RUN_REPORT" => nil)
     refute File.exist?(@report)

@@ -6,7 +6,8 @@ require "minitest"
 # A per-file run report. With CF_RUN_REPORT=<path> set, every test run appends
 # one JSON line per test file to that path: the runs, assertions, skips by name,
 # failures, errors and wall time of that file's tests, and the process id. Off
-# when the variable is unset. The Rakefile loads it before any test file
+# when the variable is unset. Read once and removed from ENV, so nested runs
+# do not report. The Rakefile loads it before any test file
 # (`-rrun_report`), so a full `rake test` reports every file it loaded.
 module RunReport
   ENV_VAR = "CF_RUN_REPORT"
@@ -47,8 +48,10 @@ module RunReport
     end
   end
 
+  # Consumes the variable: a test that spawns its own test run (a fixture
+  # Rakefile) must not append that run's rows to this report.
   def self.minitest_plugin_init(_options)
-    path = ENV.fetch(ENV_VAR, "")
+    path = ENV.delete(ENV_VAR).to_s
     Minitest.reporter << Reporter.new(path) unless path.empty?
   end
 end
