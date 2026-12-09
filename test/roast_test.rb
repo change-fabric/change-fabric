@@ -1437,9 +1437,10 @@ class RoastTest < Minitest::Test
 
   # A scripted codex: login and model list from fixtures; `exec` maps a model
   # to [result, answer-or-nil] and may raise. `tried` records the models run.
-  def fake_codex(login: "login_status_chatgpt.txt", models: fx("models.json"), &exec)
+  def fake_codex(login: "login_status_chatgpt.txt", models: fx("models.json"), stdins: [], &exec)
     tried = []
-    runner = lambda do |argv, **|
+    runner = lambda do |argv, **kw|
+      stdins << kw[:stdin] unless kw[:stdin].to_s.empty?
       next status_fx(login) if argv.include?("login")
       next codex_result(models) if argv.include?("debug")
 
@@ -1460,6 +1461,22 @@ class RoastTest < Minitest::Test
     assert_equal "auto", Roast.backend_for(env: {})
     assert_equal "codex", Roast.backend_for(env: { "CF_ROAST_BACKEND" => "codex" })
     assert_equal "api", Roast.backend_for(flag: "api", env: { "CF_ROAST_BACKEND" => "codex" })
+  end
+
+  # The system text the fake codex runner received (the prompt before the delimiter).
+  def codex_system_text(stdins) = stdins.first.split(RoastCodex::PROMPT_DELIMITER).first
+
+  def test_a_codex_screenshot_round_is_not_told_to_downgrade_findings_without_evidence
+    runner, = fake_codex(stdins: stdins = []) { codex_ok }
+    assert_equal 0, run_cli("--backend", "codex", runner: runner).first
+    refute_includes codex_system_text(stdins), "a finding blocks only with evidence"
+  end
+
+  def test_a_codex_repo_text_round_is_told_the_evidence_bar
+    runner, = fake_codex(stdins: stdins = []) { codex_ok }
+    args = [ "--brief", @brief, "--text", repo_text, "--repo", @dir, "--cache", @cache, "--out-dir", @roast, "--audience", "a", "--purpose", "p", "--kind", "code", "--backend", "codex" ]
+    assert_equal 0, Roast::Cli.run(args, out: @out, codex_runner: runner), @out.string
+    assert_includes codex_system_text(stdins), "a finding blocks only with evidence"
   end
 
   def test_auto_answers_from_codex_with_the_best_ranked_model_and_never_posts
