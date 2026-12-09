@@ -32,12 +32,21 @@ class DockerProbeTimeoutTest < Minitest::Test
     [ value, err, Process.clock_gettime(Process::CLOCK_MONOTONIC) - started ]
   end
 
-  # A child killed before it wrote its pid left nothing behind to check.
+  # A child killed before it wrote its pid left nothing behind to check. A
+  # killed child that nothing has reaped yet (a container whose PID 1 does not
+  # adopt) is a zombie: it still has a pid, but it is not running.
   def assert_reaped
     return unless File.exist?(@pidfile)
 
     pid = File.read(@pidfile).to_i
-    assert_raises(Errno::ESRCH, "the hung docker child #{pid} was left running") { Process.kill(0, pid) }
+    state = IO.popen([ "ps", "-o", "stat=", "-p", pid.to_s ], err: File::NULL, &:read).strip
+    assert state.empty? || state.start_with?("Z"), "the hung docker child #{pid} was left running (state #{state})"
+  end
+
+  def test_only_the_docker_sampler_is_bounded
+    assert_same ResourceProbe::CAPTURE, ResourceProbe::DiskSampler.new.instance_variable_get(:@runner)
+    assert_same ResourceProbe::CAPTURE, ResourceProbe::TreeSampler.new.instance_variable_get(:@runner)
+    assert_same ResourceProbe::DOCKER_CAPTURE, ResourceProbe::DockerSampler.new.instance_variable_get(:@runner)
   end
 
   def test_available_returns_false_within_the_bound_and_names_the_probe
