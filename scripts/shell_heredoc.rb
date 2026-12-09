@@ -9,7 +9,7 @@
 module ShellHeredoc
   module_function
 
-  # [command without bodies, bodies that run]. `runner` matches an opener line
+  # [command without bodies, bodies that run, bodies dropped as data]. `runner` matches an opener line
   # that hands its body to something that executes it. With
   # `substitutions_only`, an unquoted body on a non-runner line runs only when
   # it holds `$(` or a backtick (what the shell expands); without it, every
@@ -17,6 +17,7 @@ module ShellHeredoc
   def split(command, runner:, substitutions_only: false)
     kept = []
     executed = []
+    dropped = []
     open = []
     quote = nil
     command.each_line do |line|
@@ -24,7 +25,7 @@ module ShellHeredoc
         next current[:lines] << line unless line.strip == current[:word]
 
         open.shift
-        executed << current[:lines].join if runs?(current, substitutions_only)
+        (runs?(current, substitutions_only) ? executed : dropped) << current[:lines].join
         next
       end
       kept << line
@@ -32,7 +33,7 @@ module ShellHeredoc
       found.each { |word, quoted| open << { word: word, lines: [], quoted: quoted, runner: line.match?(runner) } }
     end
     open.each { |unterminated| kept.concat(unterminated[:lines]) }
-    [ kept.join, executed ]
+    [ kept.join, executed, dropped ]
   end
 
   def runs?(heredoc, substitutions_only)

@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require "json"
 require "minitest/autorun"
 require_relative "../scripts/merge_command"
 
@@ -165,12 +166,47 @@ class MergeCommandTest < Minitest::Test
     "gh pr ${m}erge 1" => :unparseable
   }.freeze
 
+  # The shapes main refused that are only a mention: a lone PR body or commit
+  # message from a heredoc, a grep pattern, a branch name holding the word.
+  ALLOWED_SHAPES = [
+    "cat > /tmp/body.md <<'EOF'\nAfter review, run #{MERGE} 7 --squash.\nEOF",
+    "git commit -F - <<'EOF'\nDocument when to #{MERGE}\nEOF",
+    "gh pr create --title t --body-file - <<'EOF'\nRun #{MERGE} only after review\nEOF",
+    "grep -rn '#{MERGE}' scripts",
+    "git worktree add ../x -b fix/guard-merge-mentions origin/fix/guard-merge-mentions && gh pr view 7"
+  ].freeze
+
+  # A heredoc body dropped as data that the rest of the command (or a reader
+  # opener that stores it where the shell can run it) runs afterwards. Each is
+  # refused, as on main.
+  RUN_LATER = [
+    "cat > x.sh <<'E'\n#{MERGE} 1\nE\nbash x.sh",
+    "cat > x.sh <<'E'\n#{MERGE} 1\nE\nchmod +x x.sh && ./x.sh",
+    "cat > x.sh <<'E'\n#{MERGE} 1\nE\n. x.sh",
+    "cat > x <<'E'\n#{MERGE} 1\nE\ncat x | sh",
+    "cat > x <<'E'\n#{MERGE} 1\nE\ncp x y.sh && bash y.sh",
+    "cat > x.sh <<'E'\n#{MERGE} 1\nE\nchmod +x x.sh; nohup ./x.sh",
+    "cat > x.sh <<'E' && bash x.sh\n#{MERGE} 1\nE",
+    "read -r c <<'E'\n#{MERGE} 1\nE\n$c",
+    "read -r c <<'E'\n#{MERGE} 1\nE",
+    "c=$(cat <<'E'\n#{MERGE} 1\nE\n)\n$c",
+    "mapfile -t c <<'E'\n#{MERGE} 1\nE\n\"${c[@]}\"",
+    "cat > Makefile <<'E'\nall:\n\t#{MERGE} 1\nE\nmake",
+    "cat > x.rb <<'E'\nsystem('#{MERGE} 1')\nE\nruby x.rb",
+    "cat > x.py <<'E'\nimport os; os.system('#{MERGE} 1')\nE\npython3 x.py",
+    "git commit -m \"$(cat <<'EOF'\nRun #{MERGE} only after review\nEOF\n)\""
+  ].freeze
+
+  # Every command main's merge_command and merge guard tests read as anything
+  # but :none, with the kind main gave it.
+  MAIN_KINDS = JSON.parse(File.read(File.expand_path("fixtures/merge_command/main_kinds.json", __dir__)))
+
   MENTIONS = [
     "cat > workflow.js <<'EOF'\nawait run('#{MERGE} 1 --squash')\nEOF",
     "cat > notes.md <<EOF\nnever #{MERGE} by hand\nEOF",
     "cat > notes.md <<'EOF'\ndon't #{MERGE} yet\nEOF",
     "tee plan.md <<'EOF'\n#{MERGE} 1\nEOF",
-    "git commit -m \"$(cat <<'EOF'\nRun #{MERGE} only after review\nEOF\n)\"",
+    *ALLOWED_SHAPES,
     "grep -rn '#{MERGE}' scripts",
     "grep -n 'pr merge' scripts/a.rb 2>/dev/null",
     "rg \"#{MERGE}\" .",
@@ -194,5 +230,17 @@ class MergeCommandTest < Minitest::Test
 
   def test_a_merge_that_is_only_mentioned_is_not_a_merge
     MENTIONS.each { |command| assert_equal :none, parse(command).kind, command }
+  end
+
+  def test_a_body_the_command_can_run_later_is_refused
+    RUN_LATER.each { |command| assert_includes %i[compound unparseable], parse(command).kind, command }
+  end
+
+  # Differential against main: every command main's tests did not pass keeps
+  # main's kind, and every new refusal stays refused. The named allowed shapes
+  # are the only commands that pass here and not on main.
+  def test_main_refusals_are_unchanged_except_the_named_allowed_shapes
+    MAIN_KINDS.each { |command, kind| assert_equal kind.to_sym, parse(command).kind, command }
+    (MAIN_KINDS.keys + RUN_LATER - ALLOWED_SHAPES).each { |command| refute_equal :none, parse(command).kind, command }
   end
 end

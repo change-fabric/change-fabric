@@ -37,11 +37,13 @@ module MergeCommand
   module_function
 
   # An opener line whose heredoc body may run: a shell, an interpreter, or a
-  # wrapper that runs one, any pipe, or a process substitution. Wider than the
-  # prod guard's list on purpose; a body on any other line is data unless it is
-  # unquoted and holds `$(` or a backtick.
+  # wrapper that runs one, any pipe, a process substitution, or a reader that
+  # stores the body where the shell can run it later (`read`, `mapfile`,
+  # `$(cat <<`). Wider than the prod guard's list on purpose; a body on any
+  # other line is data unless it is unquoted and holds `$(` or a backtick.
   HEREDOC_RUNNER = %r{(?:\A|[\s/;&|(`"'])(?:bash|sh|zsh|dash|ksh|fish|ruby|python[23]?|node|deno|bun|perl|php|pwsh|lua|tclsh|expect|
-                      osascript|g?awk|xargs|env|exec|sudo|source|eval)\b|(?:\A|[\s;&|(])\.\s|\||[<>]\(}x
+                      osascript|g?awk|xargs|env|exec|sudo|source|eval|read|mapfile|readarray)\b|(?:\A|[\s;&|(])\.\s|\||[<>]\(|
+                      \$\(\s*cat\b}x
 
   # The first word of a segment that runs text it is fed as commands: a merge
   # piped into one (`echo ... | bash`) cannot be read as a plain merge.
@@ -52,10 +54,37 @@ module MergeCommand
   # passed as a message), so a merge it only mentions is not a merge. A body a
   # shell or interpreter would run is judged on its own: any merge words in it
   # make the whole command unreadable, never a plain merge.
+  #
+  # A dropped body is data only when nothing else in the command could run it:
+  # the command without its bodies is one segment with nothing after it (a lone
+  # `git commit -F - <<EOF`, a lone `cat > notes.md <<EOF`). Any other shape
+  # (`cat > x.sh <<EOF ... EOF` then `bash x.sh`, `make`, `$c`) is read as if the
+  # bodies were not split out, and never as :none.
   def parse(command)
-    text, executed = ShellHeredoc.split(command.to_s, runner: HEREDOC_RUNNER, substitutions_only: true)
+    text, executed, dropped = ShellHeredoc.split(command.to_s, runner: HEREDOC_RUNNER, substitutions_only: true)
     return Result.new(kind: :unparseable) if executed.any? { |body| merge_words?(body) || parse(body).kind != :none }
+    return unsplit(command.to_s) if dropped.any? { |body| merge_words?(body) } && !lone_segment?(text)
 
+    parse_text(text)
+  end
+
+  # The whole command read with its heredoc bodies in place; a merge this
+  # reader cannot place is still not a pass.
+  def unsplit(command)
+    result = parse_text(command)
+    result.kind == :none ? Result.new(kind: :unparseable) : result
+  end
+
+  # One shell segment on one line: no separator, no substitution, no second
+  # line after the heredoc opener.
+  def lone_segment?(text)
+    rest = text.strip
+    return false if rest.include?("\n") || rest.match?(/\$\(|`/)
+
+    GuardedCommand.segments(GuardedCommand.raw_tokens(rest)).size == 1
+  end
+
+  def parse_text(text)
     toks = GuardedCommand.raw_tokens(text)
     return Result.new(kind: :none) unless toks.any? { |token| token.match?(/\bgh\b/) } || dynamic_command?(text, toks)
 

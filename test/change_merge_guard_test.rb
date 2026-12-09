@@ -1307,8 +1307,9 @@ class ChangeMergeGuardShapeTest < Minitest::Test
     [ "cat > workflow.js <<'EOF'\nrun('#{body}')\nEOF", "grep -rn 'gh pr merge' scripts 2>/dev/null" ].each do |command|
       assert_nil verdict(command, root: @governed, pr: pr), command
     end
-    [ "cat <<'EOF' | bash\n#{body}\nEOF", "echo '#{body}' | bash" ].each do |command|
+    [ "cat <<'EOF' | bash\n#{body}\nEOF", "echo '#{body}' | bash", "read -r c <<'E'\n#{body}\nE\n$c" ].each do |command|
       assert_match(/a form the guard cannot read/, verdict(command, root: @governed, pr: pr), command)
     end
+    refute_nil verdict("cat > x.sh <<'E'\n#{body}\nE\nbash x.sh", root: @governed, pr: pr)
   end
 end
