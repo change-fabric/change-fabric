@@ -103,7 +103,9 @@ module HangWatchdog
   end
 
   def self.record(name, reason)
-    path = ENV.fetch("CF_RUN_REPORT", "")
+    # run_report consumes the variable from ENV (so nested runs do not
+    # inherit it) and keeps the destination in RunReport.path.
+    path = (defined?(RunReport) && RunReport.path) || ENV.fetch("CF_RUN_REPORT", "")
     return if path.empty?
 
     File.open(path, "a") { |f| f.puts JSON.generate("test" => name, "outcome" => "INCOMPLETE", "reason" => reason) }

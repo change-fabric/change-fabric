@@ -12,6 +12,12 @@ require "minitest"
 module RunReport
   ENV_VAR = "CF_RUN_REPORT"
 
+  # The destination consumed from ENV, kept in-process for the hang watchdog
+  # (which cannot read ENV once it is removed). Nil until the plugin runs.
+  class << self
+    attr_reader :path
+  end
+
   # Collects results by the file that defines each test method.
   class Reporter < Minitest::AbstractReporter
     def initialize(path)
@@ -52,7 +58,10 @@ module RunReport
   # Rakefile) must not append that run's rows to this report.
   def self.minitest_plugin_init(_options)
     path = ENV.delete(ENV_VAR).to_s
-    Minitest.reporter << Reporter.new(path) unless path.empty?
+    return if path.empty?
+
+    @path = path
+    Minitest.reporter << Reporter.new(path)
   end
 end
 
