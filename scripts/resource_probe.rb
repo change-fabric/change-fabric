@@ -292,16 +292,17 @@ module ResourceProbe
                   docker_disk_delta_gb: [ docker&.disk_gb.to_f - docker0[:disk], 0.0 ].max.round(2))
     end
 
-    # The trap only records the signal: a Thread#join inside a trap handler (as
-    # Open3.capture2 does) can miss its wakeup and block forever, so the relay,
-    # which shells out to ps, runs here in the loop instead.
+    # The trap only pushes the signal on a Queue (safe in a trap): a Thread#join
+    # inside a trap handler (as Open3.capture2 does) can miss its wakeup and block
+    # forever. A dedicated thread relays it, so a blocked sample cannot hold up a cancel.
     def sample_until_exit(pid, docker)
-      pending = []
-      old = FORWARDED_SIGNALS.to_h { |s| [ s, Signal.trap(s) { pending << s } ] }
+      queue = Queue.new
+      relayer = nil
+      old = FORWARDED_SIGNALS.to_h { |s| [ s, Signal.trap(s) { queue << s } ] }
       stats = { peak_rss_mb: 0.0, docker_mem_peak_mb: 0.0, samples: 0 }
       waiter = Thread.new { Process.wait2(pid).last }
+      relayer = Thread.new { relay(queue, waiter, pid) }
       loop do
-        relay(pending, waiter, pid)
         sample(pid, stats, docker)
         break if waiter.join(@interval)
       end
@@ -310,6 +311,8 @@ module ResourceProbe
       stats
     ensure
       old&.each { |s, handler| Signal.trap(s, handler) }
+      queue << :stop
+      relayer&.join
     end
 
     def sample(pid, stats, docker)
@@ -318,11 +321,12 @@ module ResourceProbe
       stats[:samples] += 1
     end
 
-    # A signal recorded after the child was reaped is dropped, not sent: its pid
-    # may be recycled. The result then reports the child's own status, as before.
-    def relay(pending, waiter, pid)
-      until pending.empty?
-        signal = pending.shift
+    # Runs until :stop, which is queued after any signal, so every queued signal
+    # is handled before the run returns. A signal seen after the child was reaped
+    # is dropped, not sent: its pid may be recycled. The result then reports the
+    # child's own status, as before.
+    def relay(queue, waiter, pid)
+      while (signal = queue.pop) != :stop
         forward(signal, pid) if waiter.alive?
       end
     end
