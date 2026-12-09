@@ -1417,6 +1417,10 @@ module Roast
       critic = JSON.parse(File.read(File.join(opts[:out_dir], "round-#{opts[:round]}.json")))
       verdicts = opts[:verdicts] && Array(JSON.parse(File.read(opts[:verdicts])))
       response = verdicts ? RoastResponse.build(critic, verdicts) : RoastResponse.accept_all(critic)
+      # Rows are one per issue in order; each carries its issue's id, which is
+      # what the evidence bar matches a `reproduced` test citation on.
+      ids = Roast.normalize_issues(critic['issues'], opts[:round]).map { |issue| issue['id'] }
+      response['responses'] = response['responses'].zip(ids).map { |row, id| { 'id' => id }.merge(row) }
       path = File.join(opts[:out_dir], "round-#{opts[:round]}.response.json")
       existing = File.file?(path) ? JSON.parse(File.read(path)) : {}
       merged = (existing.is_a?(Hash) ? existing : {}).merge('responses' => response['responses'])

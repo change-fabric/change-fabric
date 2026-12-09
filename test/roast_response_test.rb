@@ -120,4 +120,24 @@ class RoastResponseTest < Minitest::Test
     rows = RoastResponse.build(critic, verdicts)["responses"]
     assert_equal [ true, nil, nil ], rows.map { |r| r["reproduced"] }
   end
+  def test_verdict_rows_carry_their_issue_ids
+    file = verdicts([ { "verdict" => "accept", "change" => "Added rollback" },
+                      { "verdict" => "rebut", "reason" => "goal.md names it" } ])
+    assert_equal 0, respond("--verdicts", file), @out.string
+    assert_equal %w[R1-P1-1 R1-P2-1], written["responses"].map { |row| row["id"] }
+  end
+
+  # The documented path: a reproduced test citation given through --verdicts
+  # must verify, so the P1 it backs still blocks.
+  def test_a_reproduced_verdict_verifies_its_test_citation_at_decide
+    critic = { "score" => 6, "issues" => [
+      { "priority" => "P1", "where" => "x", "problem" => "Breaks on empty input", "fix" => "Guard it",
+        "evidence" => { "kind" => "test", "quote" => "test_empty_input", "ref" => "test/x_test.rb" } }
+    ] }
+    File.write(File.join(@dir, "round-1.json"), JSON.generate(critic))
+    assert_equal 0, respond("--verdicts", verdicts([ { "verdict" => "accept", "change" => "Guarded", "reproduced" => true } ])), @out.string
+    history = [ { round: 1, critic: critic, response: written } ]
+    verified = Roast.evidence_split(history.last, ->(_path) { })
+    assert_equal [ %w[R1-P1-1], [] ], [ verified.first.map { |issue| issue["id"] }, verified.last ]
+  end
 end
