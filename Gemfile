@@ -3,6 +3,7 @@
 source "https://rubygems.org"
 
 gem "rake"
+gem "benchmark"
 gem "csv"
 gem "rexml"
 gem "rubocop-rails-omakase", require: false
