@@ -246,6 +246,137 @@ class ChangeAutopilotTest < Minitest::Test
     assert_nil autopilot.waive!("prod", guard: "x")
   end
 
+  def autopilot_dir = File.join(@home, ".claude", "cf", "change", "autopilot")
+
+  def test_a_waiver_whose_ledger_was_deleted_under_its_checkpoint_is_not_taken_and_says_so
+    id = record
+    assert_equal id, autopilot.waive!("review", guard: "review_gate")
+    File.delete(File.join(autopilot_dir, "#{id}.jsonl"))
+    assert_output(nil, /autopilot #{id} does not cover review: its waiver ledger does not verify \(checkpoint mismatch/) do
+      assert_nil autopilot.waive!("review", guard: "review_gate")
+    end
+    refute File.exist?(File.join(autopilot_dir, "#{id}.jsonl"))
+  end
+
+  def test_a_waiver_whose_checkpoint_write_fails_is_not_taken_and_leaves_no_row
+    id = record
+    assert_equal id, autopilot.waive!("review", guard: "review_gate")
+    File.chmod(0o500, File.join(autopilot_dir, "checkpoints"))
+    assert_output(nil, /not waived/) { assert_nil autopilot.waive!("carve_out", guard: "merge_guard") }
+    assert_equal %w[review], autopilot.ledger(id).map { |row| row["gate"] }
+  ensure
+    File.chmod(0o700, File.join(autopilot_dir, "checkpoints"))
+  end
+
+  def test_two_concurrent_waivers_from_separate_stores_both_land_on_a_valid_chain
+    id = record
+    readers = Array.new(2) { autopilot(autopilots: ChangeAutopilotStore.new) }
+    ids = readers.each_with_index.map { |reader, n| Thread.new { reader.waive!("review", guard: "g#{n}") } }.map(&:value)
+    assert_equal [ id, id ], ids
+    assert_equal %w[g0 g1], autopilot.ledger(id).map { |row| row["guard"] }.sort
+    assert_equal [ true, 2 ], autopilot.verify_ledger(id).to_h.values_at(:ok, :rows)
+  end
+
+  def test_ledger_verify_exits_zero_on_a_sound_chain_and_six_naming_the_first_broken_line
+    id = record
+    3.times { |n| autopilot.waive!("review", guard: "g#{n}") }
+    out = StringIO.new
+    assert_equal 0, ChangeAutopilotCLI.run([ "ledger", id, "--verify" ], out: out, autopilot: autopilot)
+    assert_match(/\Achain ok: 3 rows, last row_sha256 [0-9a-f]{64}\n\z/, out.string)
+    file = File.join(autopilot_dir, "#{id}.jsonl")
+    File.write(file, File.readlines(file).values_at(0, 2).join)
+    out = StringIO.new
+    assert_equal 6, ChangeAutopilotCLI.run([ "ledger", id, "--verify" ], out: out, autopilot: autopilot)
+    assert_equal "chain broken at line 2: prev does not match the previous line\n", out.string
+  end
+
+  def test_ledger_verify_exits_six_on_a_checkpoint_mismatch
+    id = record
+    2.times { autopilot.waive!("review", guard: "g") }
+    file = File.join(autopilot_dir, "#{id}.jsonl")
+    File.write(file, File.readlines(file).first)
+    out = StringIO.new
+    assert_equal 6, ChangeAutopilotCLI.run([ "ledger", id, "--verify" ], out: out, autopilot: autopilot)
+    assert_equal "chain broken: checkpoint mismatch: 1 rows, the checkpoint expects at least 2\n", out.string
+  end
+
+  def test_ledger_verify_refuses_a_missing_or_malformed_id
+    err = StringIO.new
+    assert_equal 2, ChangeAutopilotCLI.run(%w[ledger --verify], out: StringIO.new, err: err, autopilot: autopilot)
+    assert_equal 2, ChangeAutopilotCLI.run(%w[ledger ../x --verify], out: StringIO.new, err: err, autopilot: autopilot)
+    assert_includes err.string, "not an autopilot id"
+  end
+
+  # The window's own approval logged, one carve-out tap inside it, three
+  # waivers: two review_gate reviews and one run_script.
+  def fixture_window
+    id = record
+    payload = JSON.parse(JSON.parse(File.read(stored_file)).dig("proof", "receipt", "payload"))
+    @start = Time.iso8601(payload["accepted_at"])
+    change = File.join(@home, ".claude", "cf", "change")
+    TapLedger.append(repo_id: @repo, event: "requested", type: "carve-out", request_id: "seed", now: T0 - 3600, change_dir: change)
+    TapLedger.append(repo_id: @repo, event: "denied", type: "carve-out", request_id: "seed", now: T0 - 3500, change_dir: change)
+    TapLedger.append(repo_id: @repo, event: "approved", type: "autopilot", request_id: payload["request_id"], now: @start,
+                     approved_at: @start.utc.iso8601, change_dir: change)
+    inside = (@start + 1).utc.iso8601
+    FileUtils.mkdir_p(File.join(change, "carve_outs"))
+    File.write(File.join(change, "carve_outs", "inside.json"),
+               JSON.generate("repo" => @repo, "recorded_at" => inside,
+                             "proof" => { "body" => JSON.generate("request_id" => "inside"),
+                                          "receipt" => { "payload" => JSON.generate("accepted_at" => inside, "request_id" => "inside") } }))
+    TapLedger.append(repo_id: @repo, event: "approved", type: "carve-out", request_id: "inside", now: @start + 1, approved_at: inside, change_dir: change)
+    2.times { autopilot.waive!("review", guard: "review_gate") }
+    autopilot.waive!("run_script", guard: "runner")
+    id
+  end
+
+  def test_report_prints_gates_waivers_chain_and_tap_counts_for_a_fixture_window
+    id = fixture_window
+    out = StringIO.new
+    assert_equal 0, ChangeAutopilotCLI.run([ "report", id ], out: out, autopilot: autopilot)
+    lines = out.string.lines.map(&:chomp)
+    assert_equal "autopilot #{id}: #{ALL.join(', ')}", lines[0]
+    assert_equal "  window: #{@start.utc.iso8601} to #{(T0 + 7200).utc.iso8601}", lines[1]
+    assert_equal "  waivers: review/review_gate 2, run_script/runner 1", lines[2]
+    assert_match(/\A  chain ok: 3 rows, last row_sha256 [0-9a-f]{64}\z/, lines[3])
+    assert_equal "  console taps inside the window: 1", lines[4]
+    assert_equal "  taps for this window: 2", lines[5]
+  end
+
+  def test_report_json_carries_the_same_counts
+    id = fixture_window
+    out = StringIO.new
+    ChangeAutopilotCLI.run([ "report", id, "--json" ], out: out, autopilot: autopilot)
+    report = JSON.parse(out.string)
+    assert_equal [ ALL, {}, false, 1, 2, [] ], report.values_at("gates", "narrowing", "ended", "taps_inside", "taps", "incomplete")
+    assert_equal [ { "gate" => "review", "guard" => "review_gate", "count" => 2 }, { "gate" => "run_script", "guard" => "runner", "count" => 1 } ],
+                 report["waivers"]
+    assert_equal [ true, 3, 0 ], report["chain"].values_at("ok", "rows", "unchained")
+  end
+
+  def test_report_names_a_window_with_no_tap_ledger_as_incomplete
+    id = record
+    out = StringIO.new
+    ChangeAutopilotCLI.run([ "report", id ], out: out, autopilot: autopilot)
+    assert_includes out.string, "  waivers: none\n"
+    assert_includes out.string, "  taps for this window: incomplete (ledger starts after the window began; unlogged receipt inside the window)\n"
+  end
+
+  def test_report_on_an_unknown_window_exits_one
+    err = StringIO.new
+    assert_equal 1, ChangeAutopilotCLI.run([ "report", "c" * 64 ], out: StringIO.new, err: err, autopilot: autopilot)
+    assert_includes err.string, "no autopilot cccccccccccc for this repo"
+  end
+
+  def test_end_prints_the_report_of_each_window_it_ends
+    id = fixture_window
+    out = StringIO.new
+    ender = ->(**) { ChangeProdAutopilotRef::Outcome.new(ok: true, note: nil) }
+    assert_equal 0, ChangeAutopilotCLI.run(%w[end], out: out, err: StringIO.new, autopilot: autopilot, root: @project, ender: ender)
+    assert_includes out.string, "autopilot #{id}: #{ALL.join(', ')}\n  window: #{@start.utc.iso8601} to #{@now.utc.iso8601} (ended)\n"
+    assert_includes out.string, "  taps for this window: 2\n"
+  end
+
   def test_an_unreadable_store_or_a_raise_is_not_covered
     record
     broken = Object.new
@@ -533,7 +664,8 @@ class ChangeAutopilotTest < Minitest::Test
     assert_equal 2, status
     assert_includes err, "already covered by autopilot #{id[0, 12]} (release) until #{(T0 + 7200).utc.iso8601}; no tap needed."
     assert_includes err, "the guard will waive it"
-    assert_includes err, "If your session is not autopilot-eligible, run the action from an eligible session."
+    assert_includes err, "If your session is not autopilot-eligible, run the action from an eligible session.\n"
+    refute_includes err, "session.."
     row = taps.last
     assert_equal %w[covered release], row.values_at("event", "type")
     assert_equal id, row["window_id"]
@@ -543,6 +675,67 @@ class ChangeAutopilotTest < Minitest::Test
     row = taps.last
     assert_equal event, row["event"]
     window_id.nil? ? assert_nil(row["window_id"]) : assert_equal(window_id, row["window_id"])
+  end
+
+  # A release window with two logged waivers; returns [id, ledger path].
+  def release_window_with_ledger
+    id = record(attrs(scope: %w[release]))
+    2.times { |n| ChangeAutopilotStore.new.append_ledger(id, "gate" => "release", "guard" => "tag_guard", "n" => n) }
+    [ id, File.join(autopilot_dir, "#{id}.jsonl") ]
+  end
+
+  # [status, CLI stderr, process stderr] for a skills tag request.
+  def ask_release
+    result = nil
+    _, warned = capture_io { result = ask("release", "--tag", "skills/v1.0.0") }
+    result + [ warned ]
+  end
+
+  def test_a_covered_release_request_with_an_edited_ledger_goes_to_the_phone
+    id, file = release_window_with_ledger
+    File.write(file, File.read(file).sub('"n":0', '"n":9'))
+    status, err, warned = ask_release
+    assert_equal 0, status, err
+    assert_includes warned, "autopilot #{id} does not cover release: its waiver ledger does not verify (line 1: row_sha256 does not match the row)"
+    assert_tap "requested", nil
+  end
+
+  def test_a_covered_release_request_with_its_ledger_deleted_under_a_checkpoint_goes_to_the_phone
+    id, file = release_window_with_ledger
+    File.delete(file)
+    status, err, warned = ask_release
+    assert_equal 0, status, err
+    assert_includes warned, "autopilot #{id} does not cover release: its waiver ledger does not verify " \
+                            "(checkpoint mismatch: 0 rows, the checkpoint expects at least 2)"
+    assert_tap "requested", nil
+  end
+
+  def test_a_covered_release_request_whose_ledger_cannot_be_read_goes_to_the_phone
+    id, file = release_window_with_ledger
+    File.delete("#{file}.lock")
+    Dir.mkdir("#{file}.lock")
+    status, err, warned = ask_release
+    assert_equal 0, status, err
+    assert_includes warned, "autopilot #{id} does not cover release: its waiver ledger cannot be read (Errno::EISDIR"
+    assert_tap "requested", nil
+  end
+
+  def test_a_covered_release_request_with_a_torn_tail_past_the_checkpoint_is_still_refused_as_covered
+    id, file = release_window_with_ledger
+    File.open(file, "a") { |out| out.write("{\"gate\":\"rel") }
+    status, err, = ask_release
+    assert_equal 2, status
+    assert_includes err, "already covered by autopilot #{id[0, 12]} (release)"
+    assert_tap "covered", id
+  end
+
+  def test_a_covered_release_request_with_an_intact_ledger_is_still_refused_as_covered
+    id, = release_window_with_ledger
+    status, err, warned = ask_release
+    assert_equal 2, status
+    assert_includes err, "already covered by autopilot #{id[0, 12]} (release)"
+    refute_includes warned, "does not verify"
+    assert_tap "covered", id
   end
 
   def test_a_release_request_outside_the_window_families_is_posted

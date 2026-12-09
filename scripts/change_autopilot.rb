@@ -12,6 +12,7 @@ require_relative 'change_autopilot_store'
 require_relative 'change_prod_autopilot_ref'
 require_relative 'cf_project_identity'
 require_relative 'model_roles'
+require_relative 'tap_ledger'
 
 # Autopilot: a phone-approved, time-boxed receipt that lets agents on one repo,
 # on one machine, skip the approval gates it lists until its signed end. It is
@@ -129,7 +130,9 @@ class ChangeAutopilot
   # active window that lists the gate and admits `match` (for the release
   # gate, `release_tag: family`). With several, any one that admits is enough.
   def covering(gate, **match)
-    active.find { |autopilot| autopilot.scope_list.include?(gate.to_s) && autopilot.admits?(gate, match) }
+    active.find do |autopilot|
+      autopilot.scope_list.include?(gate.to_s) && autopilot.admits?(gate, match) && ledger_sound?(autopilot.id, gate)
+    end
   end
 
   # One entry per active window, judged on its own: a window is covered when
@@ -163,9 +166,15 @@ class ChangeAutopilot
     return nil unless ModelRoles.autopilot_eligible?(session)
 
     autopilot = covering(gate, **match) or return nil
-    @autopilots.append_ledger(autopilot.id, { 'at' => @now.utc.iso8601, 'gate' => gate.to_s, 'guard' => guard.to_s,
-                                              'command_sha256' => command && Digest::SHA256.hexdigest(command.to_s),
-                                              'detail' => detail, 'session' => session })
+    begin
+      @autopilots.append_ledger(autopilot.id, { 'at' => @now.utc.iso8601, 'gate' => gate.to_s, 'guard' => guard.to_s,
+                                                'command_sha256' => command && Digest::SHA256.hexdigest(command.to_s),
+                                                'detail' => detail, 'session' => session })
+    rescue StandardError => e
+      # No ledger row, no waiver: the action taps as it would with no window.
+      warn "change_autopilot: #{gate} not waived, the waiver ledger refused the row: #{e.message}"
+      return nil
+    end
     autopilot.id
   rescue StandardError
     nil
@@ -181,6 +190,25 @@ class ChangeAutopilot
   end
 
   def ledger(autopilot_id) = @autopilots.ledger(autopilot_id)
+
+  def verify_ledger(autopilot_id) = @autopilots.verify_ledger(autopilot_id)
+
+  # The end-of-window report for one window of this repo, ended or not. Its
+  # start, end and tap counts come from the tap ledger report (phase 1's
+  # metric); `taps` counts the window's own approval. Raises when this repo
+  # has no receipt for the id.
+  def report(autopilot_id)
+    body = receipt_body(autopilot_id) or raise ArgumentError, "no autopilot #{autopilot_id.to_s[0, 12]} for this repo"
+    window = TapLedger.new(repo_id: project_id, change_dir: @autopilots.change_dir).report['windows'].find { |w| w['id'] == autopilot_id }
+    rows = ledger(autopilot_id)
+    waivers = rows.reject { |row| row['corrupt'] }.group_by { |row| row.values_at('gate', 'guard') }
+                  .map { |(gate, guard), each| { 'gate' => gate, 'guard' => guard, 'count' => each.size } }
+    { 'id' => autopilot_id, 'gates' => body['scope_list'], 'narrowing' => body.slice(*ApprovalConsole::Canonical::OPTIONAL.fetch('autopilot', [])),
+      'start' => window&.fetch('start'), 'end' => window ? window['end'] : body['autopilot_expires_at'], 'ended' => @autopilots.ended?(autopilot_id),
+      'waivers' => waivers, 'chain' => verify_ledger(autopilot_id).to_h.transform_keys(&:to_s),
+      'taps_inside' => window && (window['taps'] - 1), 'taps' => window&.fetch('count'),
+      'incomplete' => window ? window['reasons'] : [ 'no tap ledger window for this id' ] }
+  end
 
   # Ended here, but the prod runner has not confirmed its end marker.
   def unannounced = @autopilots.pending(repo: project_id)
@@ -210,6 +238,33 @@ class ChangeAutopilot
 
   def project_id = @project_id ||= CfProjectIdentity.for(@project).id
 
+  # A window whose waiver ledger does not verify covers nothing, so the
+  # action goes to the phone. A torn tail past the checkpoint still covers:
+  # the next append trims it.
+  def ledger_sound?(autopilot_id, gate)
+    verdict = verify_ledger(autopilot_id)
+    return true if verdict.ok || verdict.reason == ChangeAutopilotStore::TORN_TAIL
+
+    where = verdict.broken_line ? "line #{verdict.broken_line}: " : ''
+    warn "change_autopilot: autopilot #{autopilot_id} does not cover #{gate}: its waiver ledger does not verify (#{where}#{verdict.reason})"
+    false
+  rescue StandardError => e
+    warn "change_autopilot: autopilot #{autopilot_id} does not cover #{gate}: its waiver ledger cannot be read (#{e.class}: #{e.message})"
+    false
+  end
+
+  # The signed body of this repo's receipt whose body hash is the id, verified
+  # or not: a report reads what the store holds, as the tap ledger does.
+  def receipt_body(autopilot_id)
+    @autopilots.all.each do |record|
+      body = ApprovalConsole::StandingReceipt.body_of(record, 'autopilot')
+      next unless body && record['repo'] == project_id && body['repo'] == project_id
+
+      return body if ApprovalConsole::Canonical.body_sha256(record['proof']['body']) == autopilot_id
+    end
+    nil
+  end
+
   def load(record, index)
     body = ApprovalConsole::StandingReceipt.body_of(record, 'autopilot')
     id = body ? ApprovalConsole::Canonical.body_sha256(record['proof']['body']) : "record-#{index}"
@@ -236,9 +291,14 @@ end
 # that is a new phone request. `renew-check` only reads; it prints the request
 # command for each window that is due and exits 10 when there is one (`status`
 # only reports a due window and exits 0). The lead is at most 12h.
+# `ledger ID --verify` checks the waiver ledger's chain and checkpoint (exit 6
+# when broken); `report ID [--json]` is the end-of-window report, which `end`
+# also prints for each window it ends.
 class ChangeAutopilotCLI
-  USAGE = 'usage: change_autopilot.rb status [--json] | end [--reason TEXT] | ledger [ID] | renew-check [--lead 12h] [--json]'
+  USAGE = 'usage: change_autopilot.rb status [--json] | end [--reason TEXT] | ledger [ID] | ledger ID --verify | report ID [--json] | ' \
+          'renew-check [--lead 12h] [--json]'
   EXIT_RENEWAL_DUE = 10
+  EXIT_LEDGER_BROKEN = 6
   RENEW_EXPIRES = '72h'
   EXPIRED_NOTICE = 'the autopilot window expired and covers nothing now. An autopilot cannot be extended: ' \
                    'request a new one with `ruby ~/.claude/cf/bin/approval_console.rb request --type autopilot ' \
@@ -252,13 +312,15 @@ class ChangeAutopilotCLI
       o.on('--json') { opts[:json] = true }
       o.on('--reason TEXT') { |value| opts[:reason] = value }
       o.on('--lead DURATION') { |value| opts[:lead] = value }
+      o.on('--verify') { opts[:verify] = true }
     end.parse!(rest)
     autopilot ||= ChangeAutopilot.new
     case verb
     when 'status' then status(autopilot, out, opts[:json])
     when 'renew-check' then renew_check(autopilot, out, opts)
     when 'end' then finish(autopilot, out, err, by, opts[:reason] || 'ended early', root || CfProjectIdentity.for(Dir.pwd).root, ender)
-    when 'ledger' then ledger(autopilot, out, rest.first)
+    when 'ledger' then opts[:verify] ? verify(autopilot, out, err, rest.first) : ledger(autopilot, out, rest.first)
+    when 'report' then report(autopilot, out, err, rest.first, opts[:json])
     else
       err.puts USAGE
       2
@@ -338,6 +400,7 @@ class ChangeAutopilotCLI
   def self.finish(autopilot, out, err, by, reason, root, ender)
     ids = autopilot.end!(by: by, reason: reason)
     out.puts(ids.empty? ? 'no autopilot was active' : "ended autopilot #{ids.map { |id| id[0, 12] }.join(', ')}")
+    ids.each { |id| report(autopilot, out, err, id, false) }
     # Includes ones ended by an earlier `end` whose runner marker never landed.
     autopilot.unannounced.reduce(0) do |status, row|
       published = autopilot.published_root(row['id'])
@@ -356,6 +419,47 @@ class ChangeAutopilotCLI
     ids = id ? [ id ] : autopilot.active.map(&:id)
     ids.each { |each| autopilot.ledger(each).each { |row| out.puts JSON.generate(row.merge('autopilot' => each)) } }
     0
+  end
+
+  # Exit 0 when the chain and checkpoint hold, 6 naming the first broken line
+  # or the checkpoint mismatch, 2 for a missing or malformed id.
+  def self.verify(autopilot, out, err, id)
+    verdict = autopilot.verify_ledger(id.to_s)
+    out.puts chain_line(verdict.to_h.transform_keys(&:to_s))
+    verdict.ok ? 0 : EXIT_LEDGER_BROKEN
+  rescue ArgumentError => e
+    err.puts "change_autopilot: #{e.message}"
+    2
+  end
+
+  def self.chain_line(chain)
+    prefix = chain['unchained'].to_i.positive? ? ", unchained prefix: #{chain['unchained']} rows" : ''
+    return "chain ok: #{chain['rows']} rows#{prefix}, last row_sha256 #{chain['last_row_sha256'] || 'none'}" if chain['ok']
+    return "chain broken at line #{chain['broken_line']}: #{chain['reason']}" if chain['broken_line']
+
+    "chain broken: #{chain['reason']}"
+  end
+
+  # Prints the window report; 1 when this repo has no such window.
+  def self.report(autopilot, out, err, id, json)
+    result = autopilot.report(id.to_s)
+    out.puts(json ? JSON.generate(result) : report_lines(result))
+    0
+  rescue StandardError => e
+    err.puts "change_autopilot: report failed: #{e.message}"
+    1
+  end
+
+  def self.report_lines(result)
+    narrowing = result['narrowing'].map { |key, value| " (#{key}: #{Array(value).join(', ')})" }.join
+    waivers = result['waivers'].map { |row| "#{row['gate']}/#{row['guard']} #{row['count']}" }
+    taps = result['incomplete'].empty? ? result['taps'].to_s : "incomplete (#{result['incomplete'].join('; ')})"
+    [ "autopilot #{result['id']}: #{result['gates'].join(', ')}#{narrowing}",
+      "  window: #{result['start'] || 'unknown'} to #{result['end']}#{result['ended'] ? ' (ended)' : ''}",
+      "  waivers: #{waivers.empty? ? 'none' : waivers.join(', ')}",
+      "  #{chain_line(result['chain'])}",
+      "  console taps inside the window: #{result['taps_inside'] || 'unknown'}",
+      "  taps for this window: #{taps}" ]
   end
 end
 

@@ -366,7 +366,7 @@ module ApprovalConsoleCli
     opts[:covered_by] = window.id
     "already covered by autopilot #{window.id[0, 12]} (#{window.scope_list.join(', ')}) until #{window.expires_at.utc.iso8601}; " \
       'no tap needed. Proceed with the action; the guard will waive it. ' \
-      'If your session is not autopilot-eligible, run the action from an eligible session.'
+      'If your session is not autopilot-eligible, run the action from an eligible session'
   rescue StandardError
     nil
   end
