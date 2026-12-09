@@ -31,7 +31,30 @@ class BoundedCommandTest < Minitest::Test
       assert_equal "#{argv.join(' ')} exceeded its 1s bound and was killed", error.message
       assert_operator elapsed, :<, 5
       grandchild = Integer(File.read(pidfile))
-      assert_raises(Errno::ESRCH, "sleep #{grandchild} survived the bound") { Process.kill(0, grandchild) }
+      refute live?(grandchild), "sleep #{grandchild} survived the bound"
     end
+  end
+
+  # A killed orphan stays a zombie where PID 1 does not reap it (some CI
+  # containers), so signal 0 still succeeds. A zombie runs nothing: count it dead.
+  def test_a_zombie_counts_as_killed
+    pid = Process.spawn("sleep", "30")
+    Process.kill("KILL", pid)
+    sleep 0.05 until process_state(pid)&.start_with?("Z")
+    refute live?(pid)
+  ensure
+    Process.wait(pid) if pid
+  end
+
+  private
+
+  def live?(pid)
+    state = process_state(pid)
+    !state.nil? && !state.start_with?("Z")
+  end
+
+  def process_state(pid)
+    out = `ps -o stat= -p #{Integer(pid)}`.strip
+    out.empty? ? nil : out
   end
 end
