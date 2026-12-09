@@ -16,13 +16,15 @@ require "minitest"
 #   test's limit to its own deadline plus grace, cleanup and a margin, so the
 #   call reaches its own deadline and reports INFRA_FAILURE first. Each
 #   thread has its own slot, so tests run in threads are timed separately.
-# - Whole process: a run that outlives CF_TEST_HANG_SECONDS (default 1200)
-#   prints every thread's backtrace and exits 1.
+# - Whole process: armed only when CF_TEST_HANG_SECONDS is set (CI sets it
+#   per shard). A run that outlives it prints every thread's backtrace and
+#   exits 1. Unset, a long healthy local full suite is never cut off.
+#
+# The per-test timer is armed in every run.
 #
 # Both write to STDERR, the real stream: a test that is capturing $stderr when
 # the limit hits would otherwise take the report down with it.
 module HangWatchdog
-  PROCESS_DEFAULT = 1200
   TEST_DEFAULT = 300
   DOCKER_TIMEOUT = 10
 
@@ -151,4 +153,5 @@ end
 HangWatchdog.run_id
 Minitest::Test.prepend(HangWatchdog::PerTest)
 HangWatchdog.start_per_test(HangWatchdog.limit("CF_TEST_TIMEOUT", HangWatchdog::TEST_DEFAULT))
-HangWatchdog.start(HangWatchdog.limit("CF_TEST_HANG_SECONDS", HangWatchdog::PROCESS_DEFAULT))
+process_limit = ENV.fetch("CF_TEST_HANG_SECONDS", "").to_i
+HangWatchdog.start(process_limit) if process_limit.positive?

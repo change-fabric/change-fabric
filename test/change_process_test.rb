@@ -3,10 +3,20 @@
 require "minitest/autorun"
 require "tmpdir"
 require_relative "../scripts/change_process"
+require_relative "../scripts/change_docker"
 
 # The shared host-step runner: exact environment, merged output, exit code,
 # and a timeout that takes the whole process group down with it.
 class ChangeProcessTest < Minitest::Test
+  def test_infra_failure_reads_the_outcome
+    assert ChangeProcess::Result.new(status: :fail, outcome: ChangeProcess::INFRA_FAILURE).infra_failure?
+    refute ChangeProcess::Result.new(status: :fail, outcome: "TEST_FAILURE").infra_failure?
+    assert ChangeDocker.killed?(ChangeProcess::Result.new(status: :fail, outcome: "INFRA_FAILURE"))
+    status_like = Struct.new(:outcome, :exitstatus).new("INFRA_FAILURE", 1)
+    refute ChangeDocker.killed?(status_like)
+    refute ChangeDocker.killed?(nil)
+  end
+
   ENV_MIN = { "PATH" => "/usr/bin:/bin" }.freeze
 
   def setup

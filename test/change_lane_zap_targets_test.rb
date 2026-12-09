@@ -40,7 +40,27 @@ class ChangeLaneZapTargetsTest < Minitest::Test
       File.write(report, JSON.generate("site" => [ { "alerts" => [ { "riskcode" => "1", "alert" => "x", "name" => "x" } ] } ]))
       rows = lane({}).send(:alerts_findings, "http://app:3000", report, killed, killed.output)
       assert_equal %w[fail warn], rows.map(&:status)
+      assert_equal [ "x", "low" ], [ rows.last.detail, rows.last.severity ]
     end
+  end
+
+  # Through the public run: the Result from ChangeDocker.run reaches the
+  # findings. One target is killed, one scans clean; the lane fails and the
+  # clean target's row is still there.
+  def test_run_fails_a_killed_target_and_keeps_the_clean_one
+    original = ChangeDocker.method(:run)
+    dead = killed
+    ChangeDocker.define_singleton_method(:run) do |args:, **|
+      target = args[args.index("-t") + 1]
+      next [ dead.output, dead ] if target.include?("slow")
+
+      [ "done", ChangeProcess::Result.new(status: :pass, exit_code: 0, outcome: "PASS", output: "done") ]
+    end
+    rows = lane({ "targets" => %w[http://slow:3000 http://fast:3000] }).run
+    assert_equal [ [ "http://slow:3000", "fail" ], [ "http://fast:3000", "pass" ] ], rows.map { |r| [ r.target, r.status ] }
+    assert_equal "no alerts", rows.last.detail
+  ensure
+    ChangeDocker.define_singleton_method(:run, original)
   end
 
   def test_targets_delegates_to_the_config

@@ -17,8 +17,12 @@ module ChangeProcess
   # `outcome` is the run's class for an outcome report: PASS, TEST_FAILURE (the
   # step ran and exited non-zero), or INFRA_FAILURE (killed at its deadline or
   # aborted by its watch). A killed step is never a pass.
+  INFRA_FAILURE = 'INFRA_FAILURE'
+
   Result = Struct.new(:status, :exit_code, :output, :timed_out, :duration, :outcome, keyword_init: true) do
     def success? = status == :pass
+    # Killed at a deadline or aborted by its watch.
+    def infra_failure? = outcome == INFRA_FAILURE
     def exitstatus = exit_code
   end
 
@@ -47,7 +51,7 @@ module ChangeProcess
   def build_result(status, timed_out, output, duration)
     code = status&.exitstatus
     passed = !timed_out && status&.success?
-    outcome = timed_out ? 'INFRA_FAILURE' : 'TEST_FAILURE'
+    outcome = timed_out ? INFRA_FAILURE : 'TEST_FAILURE'
     Result.new(status: passed ? :pass : :fail, exit_code: code, output: output, timed_out: timed_out,
                duration: duration.round(1), outcome: passed ? 'PASS' : outcome)
   end
