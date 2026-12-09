@@ -36,15 +36,17 @@ class TapLedger
   def self.repo_slug(repo_id) = repo_id.to_s.delete_prefix(REPO_PREFIX)
 
   # Appends one row under an exclusive lock. Raises on a failed write; the
-  # callers rescue and print one stderr line.
+  # callers rescue and print one stderr line. `binding` is the type's own key
+  # beside the sha (script sha256, PR URL or tag), when it has one.
   def self.append(repo_id:, event:, type:, request_id: nil, sha: nil, window_id: nil, detail: nil, approved_at: nil,
-                  now: Time.now, change_dir: self.change_dir)
+                  binding: nil, now: Time.now, change_dir: self.change_dir)
     raise ArgumentError, "unknown tap event #{event}" unless EVENTS.include?(event)
 
     row = { 'v' => 1, 'at' => now.utc.iso8601, 'source' => 'console', 'event' => event, 'type' => type,
             'request_id' => request_id, 'repo' => repo_slug(repo_id), 'sha' => sha, 'window_id' => window_id,
             'detail' => detail.to_s[0, 240] }
     row['approved_at'] = approved_at if approved_at
+    row['binding'] = binding if binding
     file = ledger_file(repo_id, change_dir)
     FileUtils.mkdir_p(File.dirname(file))
     File.open("#{file}.lock", File::RDWR | File::CREAT, 0o600) do |lock|

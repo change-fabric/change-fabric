@@ -961,6 +961,8 @@ class ApprovalConsoleRecordVerbTest < Minitest::Test
     healthy_host do
       cli([ "record", rid, "--repo", checkout, "--rerequest-once" ], io: { sleeper: always_expire })
       new_id = @store.rerequested(rid)
+      assert_equal new_id, File.read(@store.path("requests/#{rid}.rerequested"))
+      @store = ApprovalConsole::LocalStore.new # a later process reads only what is on disk
       status, _out, err = cli([ "record", rid, "--repo", checkout, "--rerequest-once" ], io: { sleeper: always_expire })
       assert_equal 4, status
       assert_includes err, "no second re-request: it was re-requested as #{new_id[0, 12]}; run `approval_console.rb record #{new_id}`"
@@ -1036,9 +1038,10 @@ class ApprovalConsoleRecordVerbTest < Minitest::Test
   def test_a_request_with_earlier_expired_ids_for_its_binding_prints_the_link_block_newest_first
     checkout, script = script_checkout
     head = checkout_head(checkout)
-    TapLedger.append(repo_id: REPO, event: "expired", type: "run-script", request_id: "1" * 36, sha: head, now: @now - 7200)
-    TapLedger.append(repo_id: REPO, event: "expired", type: "run-script", request_id: "2" * 36, sha: head, now: @now - 3600)
-    TapLedger.append(repo_id: REPO, event: "expired", type: "run-script", request_id: "3" * 36, sha: "d" * 40, now: @now - 60)
+    key = Digest::SHA256.hexdigest("echo hi\n")
+    TapLedger.append(repo_id: REPO, event: "expired", type: "run-script", request_id: "1" * 36, sha: head, binding: key, now: @now - 7200)
+    TapLedger.append(repo_id: REPO, event: "expired", type: "run-script", request_id: "2" * 36, sha: head, binding: key, now: @now - 3600)
+    TapLedger.append(repo_id: REPO, event: "expired", type: "run-script", request_id: "3" * 36, sha: "d" * 40, binding: key, now: @now - 60)
     healthy_host do
       status, out, err = cli([ "request", "--type", "run-script", "--script", script, "--title", "say hi", "--repo", checkout, "--no-wait" ])
       assert_equal 0, status, err
@@ -1057,5 +1060,64 @@ class ApprovalConsoleRecordVerbTest < Minitest::Test
       assert_equal 0, status, err
       refute_match(/newest link|expired:/, err)
     end
+  end
+
+  def test_a_second_claim_on_the_same_expired_id_loses_across_store_objects
+    rid = submit(override_attrs)
+    assert ApprovalConsole::LocalStore.new.claim_rerequest(rid)
+    refute ApprovalConsole::LocalStore.new.claim_rerequest(rid)
+  end
+
+  def test_a_record_that_loses_the_claim_exits_4_and_posts_nothing
+    checkout, script = script_checkout
+    rid = submit(run_script_attrs(checkout, script))
+    ApprovalConsole::LocalStore.new.claim_rerequest(rid)
+    healthy_host do
+      status, _out, err = cli([ "record", rid, "--repo", checkout, "--rerequest-once" ], io: { sleeper: always_expire })
+      assert_equal 4, status
+      assert_includes err, "no second re-request: another process holds the re-request claim, or stopped between claiming and posting"
+      assert_equal 1, requests_posted
+    end
+  end
+
+  def test_a_failed_re_request_releases_its_claim_so_a_retry_posts
+    checkout, script = script_checkout
+    rid = submit(run_script_attrs(checkout, script))
+    healthy_host do
+      failed, = cli([ "record", rid, "--repo", checkout, "--rerequest-once" ],
+                    io: { client: failing_client(ApprovalConsole::Client::Unreachable.new("down")), sleeper: always_expire })
+      assert_equal 4, failed
+      status, _out, err = cli([ "record", rid, "--repo", checkout, "--rerequest-once" ], io: { sleeper: expire_then_approve(rid) })
+      assert_equal 0, status, err
+      refute_nil @store.rerequested(rid)
+    end
+  end
+
+  def expired_listed(signed, other)
+    first = ApprovalConsole::Remote.build_body(other, @store, now: @now)
+    ledger = ApprovalConsoleCli.ledger_body(Struct.new(:clock, :stderr).new(-> { @now }, StringIO.new), first, "expired")
+    refute_nil ledger
+    ApprovalConsoleCli.expired_ids(ApprovalConsole::Remote.build_body(signed, @store, now: @now)).map(&:first)
+  end
+
+  def test_an_expired_run_script_of_another_script_at_the_same_head_is_not_listed
+    checkout, script = script_checkout
+    attrs = run_script_attrs(checkout, script)
+    other = attrs.merge("script_text" => "echo bye\n", "script_sha256" => Digest::SHA256.hexdigest("echo bye\n"))
+    assert_empty expired_listed(attrs, other)
+  end
+
+  def test_an_expired_carve_out_of_another_pr_at_the_same_sha_is_not_listed
+    assert_empty expired_listed(carve_out_attrs, carve_out_attrs.merge("pr_url" => "https://github.com/acme/widgets/pull/8"))
+  end
+
+  def test_an_expired_release_of_another_tag_at_the_same_sha_is_not_listed
+    release = { "type" => "release", "repo" => REPO, "sha" => SHA, "profile" => nil, "tag" => "skills/v1.0.0", "commit" => SHA }
+    assert_empty expired_listed(release, release.merge("tag" => "spec/v1.0.0"))
+  end
+
+  def test_an_expired_release_of_the_same_tag_and_sha_is_listed
+    release = { "type" => "release", "repo" => REPO, "sha" => SHA, "profile" => nil, "tag" => "skills/v1.0.0", "commit" => SHA }
+    assert_equal 1, expired_listed(release, release).size
   end
 end

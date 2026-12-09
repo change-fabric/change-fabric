@@ -284,6 +284,18 @@ module ApprovalConsole
     # The marker sits beside both saved bodies: the expired one names its
     # re-request, and the re-request names itself, so neither is re-requested
     # again by this or a later process.
+    # Claims the re-request of `request_id` by creating its empty marker
+    # exclusively before anything is posted. False when a marker exists.
+    def claim_rerequest(request_id)
+      write_new(request_path(request_id, 'rerequested'), '')
+      true
+    rescue Errno::EEXIST
+      false
+    end
+
+    # Drops a claim that posted nothing.
+    def release_rerequest(request_id) = FileUtils.rm_f(request_path(request_id, 'rerequested'))
+
     def mark_rerequested(expired_id, new_id)
       [ expired_id, new_id ].each { |id| write_atomic(request_path(id, 'rerequested'), new_id) }
     end

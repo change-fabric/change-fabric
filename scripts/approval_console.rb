@@ -167,13 +167,20 @@ module ApprovalConsoleCli
                     type: opts[:type], window_id: opts[:covered_by], detail: refusal)
   end
 
-  # Expired requests for the same binding (type and signed sha) in the tap
-  # ledger, newest first: [[request_id, at], ...]. An unreadable ledger lists
-  # none.
+  # The type's own key beside the signed sha, so two requests at one sha are
+  # told apart.
+  BINDING_KEYS = { 'run-script' => 'script_sha256', 'carve-out' => 'pr_url', 'release' => 'tag' }.freeze
+
+  def binding_key(parsed) = BINDING_KEYS[parsed['type']]&.then { |key| parsed[key] }
+
+  # Expired requests for the same binding (type, signed sha and the type's
+  # key) in the tap ledger, newest first: [[request_id, at], ...]. An
+  # unreadable ledger lists none.
   def expired_ids(body)
     parsed = ApprovalConsole::Canonical.parse(body)
     rows = TapLedger.new(repo_id: parsed['repo']).rows.select do |row|
-      row['event'] == 'expired' && row['type'] == parsed['type'] && row['sha'] == parsed['sha'] && row['request_id'] != parsed['request_id']
+      row['event'] == 'expired' && row['request_id'] != parsed['request_id'] &&
+        row.values_at('type', 'sha', 'binding') == [ parsed['type'], parsed['sha'], binding_key(parsed) ]
     end
     rows.reverse.uniq { |row| row['request_id'] }.map { |row| [ row['request_id'].to_s, row['at'] ] }
   rescue StandardError
@@ -701,7 +708,7 @@ module ApprovalConsoleCli
     parsed = ApprovalConsole::Canonical.parse(body)
     window = parsed['type'] == 'autopilot' && event == 'approved' ? ApprovalConsole::Canonical.body_sha256(body) : nil
     ledger_row(ctx, repo_id: parsed['repo'], event: event, type: parsed['type'], request_id: parsed['request_id'], sha: parsed['sha'],
-                    window_id: window, approved_at: approved_at)
+                    window_id: window, approved_at: approved_at, binding: binding_key(parsed))
   rescue StandardError => e
     ctx.stderr.puts "[approval_console] tap ledger not written: #{e.message}"
   end
@@ -779,10 +786,9 @@ module ApprovalConsoleCli
     id = parsed['request_id']
     return refuse(ctx.stderr, 'record', "--rerequest-once does not re-request a #{parsed['type']}", code: EXIT_EXPIRED) unless REREQUEST_TYPES.include?(parsed['type'])
 
-    if (marker = ctx.store.rerequested(id))
-      named = marker == id ? 'this is already a re-request' : "it was re-requested as #{marker[0, 12]}; run `approval_console.rb record #{marker}`"
-      return refuse(ctx.stderr, 'record', "no second re-request: #{named}", code: EXIT_EXPIRED)
-    end
+    return refuse(ctx.stderr, 'record', "no second re-request: #{marker_note(id, ctx.store.rerequested(id))}", code: EXIT_EXPIRED) unless ctx.store.claim_rerequest(id)
+
+    claimed = true
     moved = moved_binding(parsed, root, ctx)
     return refuse(ctx.stderr, 'record', "obsolete: #{moved}; nothing was re-requested. Request again for the new head", code: EXIT_OBSOLETE) if moved
 
@@ -796,6 +802,7 @@ module ApprovalConsoleCli
     new_body, url = ApprovalConsole::Remote.submit(parsed.except(*BODY_ONLY), store: ctx.store, client: ctx.client, now: opts[:now], ttl: opts[:ttl])
     new_id = ApprovalConsole::Canonical.parse(new_body)['request_id']
     ctx.store.mark_rerequested(id, new_id)
+    posted = true
     ledger_body(ctx, body, 'expired')
     ledger_body(ctx, new_body, 'requested')
     seen[:body] = new_body
@@ -807,6 +814,16 @@ module ApprovalConsoleCli
     refuse(ctx.stderr, 'record', "#{why}; nothing was re-requested", code: EXIT_EXPIRED)
   rescue ApprovalConsole::Client::Unreachable, ApprovalConsole::Canonical::Invalid => e
     refuse(ctx.stderr, 'record', "the re-request failed (#{e.message}); nothing was re-requested", code: EXIT_EXPIRED)
+  ensure
+    # A claim that posted nothing is released, so a later attempt can retry.
+    ctx.store.release_rerequest(id) if claimed && !posted
+  end
+
+  def marker_note(id, marker)
+    return 'another process holds the re-request claim, or stopped between claiming and posting' if marker.to_s.empty?
+    return 'this is already a re-request' if marker == id
+
+    "it was re-requested as #{marker[0, 12]}; run `approval_console.rb record #{marker}`"
   end
 
   # The request options the saved body was built from, for the refusal chain.
