@@ -8,14 +8,14 @@
 #
 # Refuses unless, after `git fetch origin main`, this checkout's HEAD equals the
 # sha, the sha is an ancestor of origin/main, the working tree is clean, and the
-# AWS account is the expected one (CF_EXPECTED_ACCOUNT, default the state
-# bucket's account). Then it builds with build.sh, plans, checks the plan, applies.
+# AWS account is the expected one (CF_EXPECTED_ACCOUNT, default the account
+# the console Lambda lives in). Then it builds with build.sh, plans, checks the plan, applies.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo="$(cd "$here/../.." && pwd)"
 want="${1:-}"
-expected_account="${CF_EXPECTED_ACCOUNT:-569032832755}"
+expected_account="${CF_EXPECTED_ACCOUNT:-554340864373}"
 
 refuse() { echo "redeploy.sh: refusing: $*" >&2; exit 1; }
 
