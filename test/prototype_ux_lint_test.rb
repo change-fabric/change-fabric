@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "minitest/autorun"
+require_relative "require_docker"
 require "json"
 require "tmpdir"
 require_relative "../scripts/prototype_capture"
@@ -177,7 +178,7 @@ class PrototypeUxLintTest < Minitest::Test
   end
 
   def test_browser_rules_against_fixtures
-    skip "docker not available" unless ChangeDocker.available?
+    require_docker!
     ChangeDocker.with_browserless(network: nil) do |session|
       FIXTURES.each do |name, (body, rules)|
         assert_equal rules, lint(session, body)["findings"].map { |f| f["rule"] }.uniq, name

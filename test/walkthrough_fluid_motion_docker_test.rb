@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "minitest/autorun"
+require_relative "require_docker"
 require "base64"
 require "digest"
 require "fileutils"
@@ -52,7 +53,7 @@ class WalkthroughFluidMotionDockerTest < Minitest::Test
             "ua" => "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148" }.freeze
 
   def setup
-    skip "docker not available" unless ChangeDocker.available?
+    require_docker!
   end
 
   def test_prototype_glide_follows_the_curve_and_the_press_shows_before_the_click

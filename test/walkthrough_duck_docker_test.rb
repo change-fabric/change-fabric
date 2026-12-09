@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "minitest/autorun"
+require_relative "require_docker"
 require "fileutils"
 require "open3"
 require "tmpdir"
@@ -16,7 +17,7 @@ class WalkthroughDuckDockerTest < Minitest::Test
   SPANS = [ { start_ms: 1000, end_ms: 2000, db: -8 }, { start_ms: 2400, end_ms: 3000, db: -8 } ].freeze
 
   def setup
-    skip "docker not available" unless ChangeDocker.available?
+    require_docker!
     @dir = Dir.mktmpdir
   end
 

@@ -286,7 +286,7 @@ module CfExplore
     rescue Error => e
       # Whatever failed after the container started, the container must not
       # outlive the failed start with no daemon to enforce its deadlines.
-      Open3.capture2e('docker', 'rm', '-f', name)
+      ChangeDocker.remove(name)
       patch_session(dir, 'state' => 'failed', 'error' => e.message) unless read_session(dir)['state'] == 'failed'
       raise
     end
@@ -308,7 +308,7 @@ module CfExplore
 
       sleep pause
     end
-    Open3.capture2e('docker', 'rm', '-f', container)
+    ChangeDocker.remove(container)
     patch_session(dir, 'state' => 'failed') unless read_session(dir)['state'] == 'failed'
     raise Error.new('daemon_failed', "the session daemon did not become ready; see #{File.join(dir, 'daemon.log')}", dir: dir)
   end
@@ -505,7 +505,7 @@ module CfExplore
 
       # The daemon is gone but its container may not be: remove it here, the
       # one place a stop request owns it. `recover` itself stays read-only.
-      Open3.capture2e('docker', 'rm', '-f', session['container']) if session['container']
+      ChangeDocker.remove(session['container']) if session['container']
       return recover(dir)
     end
     deadline = Time.now + wait
@@ -522,7 +522,7 @@ module CfExplore
     until_gone = Time.now + 20
     sleep 0.25 while pid_alive?(pid) && Time.now < until_gone
     signal_daemon(pid, 'KILL')
-    Open3.capture2e('docker', 'rm', '-f', session['container']) if session['container']
+    ChangeDocker.remove(session['container']) if session['container']
     TERMINAL_STATES.include?(read_session(dir)['state']) ? status(dir) : recover(dir, reason: 'killed')
   end
 
@@ -567,7 +567,7 @@ module CfExplore
     ChangeDocker.sweep_expired_explore(now: now)
     known = session_dirs.to_h { |dir| [ File.basename(dir), dir ] }
     ChangeDocker.explore_containers.each do |name, _id, _deadline, dir|
-      Open3.capture2e('docker', 'rm', '-f', name) unless File.file?(session_file(dir))
+      ChangeDocker.remove(name) unless File.file?(session_file(dir))
     end
     recovered = []
     known.each do |id, dir|
@@ -575,7 +575,7 @@ module CfExplore
       next unless stranded?(session, now)
 
       signal_daemon(session['pid'], 'KILL')
-      Open3.capture2e('docker', 'rm', '-f', session['container']) if session['container']
+      ChangeDocker.remove(session['container']) if session['container']
       recover(dir, reason: 'reaped')
       recovered << id
     end

@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "minitest/autorun"
+require_relative "require_docker"
 require "base64"
 require "json"
 require "tmpdir"
@@ -182,7 +183,7 @@ class ApprovalConsolePreviewScriptsTest < Minitest::Test
   # ----- end to end (Docker) ---------------------------------------------
 
   def test_the_real_a11y_scan_of_the_preview_has_no_serious_failures
-    skip "docker not available" unless ChangeDocker.available?
+    require_docker!
     results = ApprovalConsole::PreviewHost.with_session { |session, url| A11y.scan(session, url) }
     assert_equal [], A11y.report(results)[0...-1]
     assert_operator results.values.sum(&:size), :>=, 44

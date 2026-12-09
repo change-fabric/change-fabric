@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "minitest/autorun"
+require_relative "require_docker"
 require "digest"
 require "fileutils"
 require "json"
@@ -229,7 +230,7 @@ class WalkthroughElementTest < Minitest::Test
   end
 
   def test_two_captures_give_identical_frames_and_the_beat_lands_on_its_frame
-    skip "docker not available" unless ChangeDocker.available?
+    require_docker!
 
     b = board
     s = b["scenes"].first

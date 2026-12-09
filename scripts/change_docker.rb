@@ -127,8 +127,93 @@ module ChangeDocker
     "#{argv.first(2).join(' ')} did not answer within #{format('%g', timeout)}s; is the Docker daemon running?"
   end
 
+  # Whether containers can run here: the daemon answers `docker info` AND a
+  # one-shot container of a local image starts and exits. A daemon that
+  # answers but leaves containers in Created reads as unavailable. With the
+  # default bound the answer is cached for the process, so the start probe
+  # runs once per run.
   def available?(timeout: PROBE_TIMEOUT)
-    probe('docker', 'info', timeout: timeout).last
+    return docker_status == :ok if timeout == PROBE_TIMEOUT
+
+    docker_status(timeout: timeout, cache: false) == :ok
+  end
+
+  # Bound on the start-and-exit probe container.
+  START_PROBE_TIMEOUT = 30
+  # Images the suite already pulls, smallest first. The probe never pulls:
+  # it uses the first one present locally.
+  PROBE_IMAGES = -> { [ NODE_IMAGE, FFMPEG_IMAGE, BROWSERLESS_IMAGE ] }
+
+  # :ok, :no_daemon (`docker info` did not answer), or :cannot_start (the
+  # daemon answered but a local image's container did not start and exit
+  # within START_PROBE_TIMEOUT). With no probe image present locally, the
+  # start probe cannot run without a pull; `docker info` alone decides, and
+  # a note says so.
+  def docker_status(timeout: PROBE_TIMEOUT, start_timeout: START_PROBE_TIMEOUT, cache: true)
+    return @docker_status if cache && @docker_status
+
+    status = compute_docker_status(timeout, start_timeout)
+    @docker_status = status if cache
+    status
+  end
+
+  def reset_docker_status! = @docker_status = nil
+
+  def compute_docker_status(timeout, start_timeout)
+    return :no_daemon unless probe('docker', 'info', timeout: timeout).last
+
+    image = PROBE_IMAGES.call.find { |img| probe('docker', 'image', 'inspect', img, timeout: timeout, stderr: false).last }
+    unless image
+      warn '[cf] no probe image is present locally; Docker availability rests on docker info alone'
+      return :ok
+    end
+    start_probe(image, start_timeout) ? :ok : :cannot_start
+  end
+
+  def start_probe(image, start_timeout)
+    name = "cf-probe-#{run_id}-#{SecureRandom.hex(3)}"
+    argv = [ 'docker', 'run', '--rm', '--pull', 'never', '--name', name, '--entrypoint', 'true', image ]
+    bounded(argv, name: name, timeout: start_timeout, start_timeout: start_timeout, cleanup_timeout: 10,
+                  grace: 1).success?
+  end
+
+  # Raised when a detached container start was killed at its deadline or its
+  # container never reached running; the message starts INFRA_FAILURE.
+  class InfraFailure < RuntimeError; end
+
+  # Starts a detached container (`docker run -d`) under a deadline, then
+  # requires `docker inspect` to see it running within `start_timeout`.
+  # Either bound passing removes the container (bounded) and raises
+  # InfraFailure. Returns [output, ChangeProcess::Result] of the client call.
+  def start_detached(argv, name:, env: {}, size: :moderate, timeout: nil, start_timeout: START_TIMEOUT,
+                     cleanup_timeout: CLEANUP_TIMEOUT, grace: ChangeProcess::KILL_GRACE_SECONDS)
+    timeout ||= size_seconds(size)
+    result = ChangeProcess.run(Shellwords.join(with_labels(argv)), env: ENV.to_h.merge(env), chdir: Dir.pwd,
+                                                                   timeout: timeout, grace: grace)
+    detached_failure!(name, "deadline #{format('%g', timeout)}s (size #{size}) passed", result,
+                      cleanup_timeout) if result.timed_out
+    return [ result.output, result ] unless result.success?
+
+    state = wait_running(name, start_timeout)
+    detached_failure!(name, "container #{name} stayed #{state || 'absent'} past #{format('%g', start_timeout)}s",
+                      result, cleanup_timeout) unless state == 'running'
+    [ result.output, result ]
+  end
+
+  def wait_running(name, start_timeout)
+    deadline = ChangeProcess.now + start_timeout
+    loop do
+      state = container_state(name)
+      return state if state && state != 'created'
+      return state if ChangeProcess.now >= deadline
+
+      sleep [ INSPECT_INTERVAL, start_timeout / 4.0 ].min
+    end
+  end
+
+  def detached_failure!(name, reason, result, cleanup_timeout)
+    remove_container(name, cleanup_timeout)
+    raise InfraFailure, infra_failure(result, reason, cleanup_timeout).output
   end
 
   # Runs a one-shot container to completion and returns [stdout+stderr, ok?].
@@ -145,16 +230,28 @@ module ChangeDocker
   # the run passed, failed, or was killed (INFRA_FAILURE).
   def run(network:, image:, args:, env: {}, mounts: {}, name: nil, user: nil, workdir: nil, entrypoint: nil,
           size: :moderate, timeout: nil)
-    if native?
-      return Open3.capture2e(child_env(env), *run_command(network: network, image: image, args: args, env: env,
-                                                          mounts: mounts, name: name, user: user, workdir: workdir,
-                                                          entrypoint: entrypoint, inline_env: false))
-    end
-
-    name ||= test_container_name
+    name ||= test_container_name unless native?
     argv = run_command(network: network, image: image, args: args, env: env, mounts: mounts, name: name, user: user,
                        workdir: workdir, entrypoint: entrypoint, inline_env: false)
-    result = bounded(argv, name: name, env: child_env(env), size: size, timeout: timeout)
+    run_argv(argv, env: child_env(env), size: size, timeout: timeout)
+  end
+
+  # Runs an argv from run_command under the same deadline as `run`, for a
+  # caller that builds the argv itself. A docker argv without --name gets a
+  # cf-test name so the deadline can remove its container; a native argv
+  # (its trailing options hash dropped) runs in its own process group under
+  # the size-class deadline. Returns [output, ChangeProcess::Result].
+  def run_argv(argv, env: {}, size: :moderate, timeout: nil)
+    argv = argv.reject { |a| a.is_a?(Hash) }
+    if argv.first == 'docker' && %w[run create].include?(argv[1])
+      name = argv[argv.index('--name') + 1] if argv.include?('--name')
+      argv = argv[0..1] + [ '--name', name = test_container_name ] + argv[2..] unless name
+      result = bounded(argv, name: name, env: env, size: size, timeout: timeout)
+    else
+      timeout ||= size_seconds(size)
+      extend_test_limit(timeout + ChangeProcess::KILL_GRACE_SECONDS)
+      result = ChangeProcess.run(Shellwords.join(argv), env: ENV.to_h.merge(env), chdir: Dir.pwd, timeout: timeout)
+    end
     [ result.output, result ]
   end
 
@@ -162,6 +259,10 @@ module ChangeDocker
   # stuck start (INFRA_FAILURE). A lane must read that as a failure, never as
   # a pass, an empty result, or "nothing found".
   def killed?(status) = status.is_a?(ChangeProcess::Result) && status.infra_failure?
+
+  # Removes a named container with the bounded cleanup, for callers outside
+  # this module. True when `docker rm -f` finished cleanly.
+  def remove(name) = remove_container(name, CLEANUP_TIMEOUT)
 
   # Deadline classes for a container call, after Bazel's test sizes: short
   # 60 s, moderate 300 s (ffmpeg, browserless renders), long 900 s, eternal
@@ -482,7 +583,7 @@ module ChangeDocker
       session.wait_ready or raise 'browserless did not become ready'
       yield session
     ensure
-      Open3.capture2e('docker', 'rm', '-f', name)
+      remove_container(name, CLEANUP_TIMEOUT)
     end
   end
 
@@ -543,7 +644,8 @@ module ChangeDocker
   class PortBindFailed < RuntimeError; end
 
   def run_browserless_start(argv, token)
-    out, status = Open3.capture2e({ 'TOKEN' => token.to_s }, *argv)
+    name = argv[argv.index('--name') + 1]
+    out, status = start_detached(argv, name: name, env: { 'TOKEN' => token.to_s }, size: :moderate)
     return if status.success?
 
     message = "failed to start browserless container: #{out.strip}"
@@ -562,7 +664,7 @@ module ChangeDocker
       yield port
       port
     rescue PortBindFailed
-      Open3.capture2e('docker', 'rm', '-f', name)
+      remove_container(name, CLEANUP_TIMEOUT)
       retry if attempt < PORT_START_ATTEMPTS
       raise
     end

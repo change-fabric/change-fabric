@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "minitest/autorun"
+require_relative "require_docker"
 require_relative "support/capture_evidence"
 require "digest"
 require "fileutils"
@@ -32,7 +33,7 @@ class WalkthroughDiagramLanesCaptureTest < Minitest::Test
   INVARIANT_TIMES = [ 0, 650, 2050, 4850, 8000 ].freeze
 
   def test_lanes_paint_and_the_token_travels_deterministically
-    skip "docker not available" unless ChangeDocker.available?
+    require_docker!
 
     Dir.mktmpdir do |root|
       FileUtils.cp_r("#{FIXTURE}/.", root)
@@ -83,7 +84,7 @@ class WalkthroughDiagramLanesCaptureTest < Minitest::Test
   # its accent border while its own lane is idle, with its React Flow node
   # and handles as wide as the card.
   def test_vertical_rails_standalone_results_and_node_highlight
-    skip "docker not available" unless ChangeDocker.available?
+    require_docker!
 
     Dir.mktmpdir do |root|
       FileUtils.cp_r("#{FIXTURE}/.", root)
@@ -136,7 +137,7 @@ class WalkthroughDiagramLanesCaptureTest < Minitest::Test
   # The lane camera frames the report even when no node joins a lane, and
   # its internal anchors never collide with an authored node id.
   def test_lane_camera_frames_the_report_whatever_the_nodes
-    skip "docker not available" unless ChangeDocker.available?
+    require_docker!
 
     Dir.mktmpdir do |root|
       FileUtils.cp_r("#{FIXTURE}/.", root)

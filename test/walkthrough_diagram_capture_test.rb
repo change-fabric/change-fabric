@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "minitest/autorun"
+require_relative "require_docker"
 require_relative "support/capture_evidence"
 require "digest"
 require "fileutils"
@@ -41,7 +42,7 @@ class WalkthroughDiagramCaptureTest < Minitest::Test
   end
 
   def test_two_captures_produce_identical_frames
-    skip "docker not available" unless ChangeDocker.available?
+    require_docker!
 
     Dir.mktmpdir do |root|
       html = screen
@@ -63,7 +64,7 @@ class WalkthroughDiagramCaptureTest < Minitest::Test
   # The whole path an author takes: a storyboard diagram block, the
   # generator, the storyboard's frames prep, inline_screen, and a capture.
   def test_storyboard_diagram_scene_generates_and_captures
-    skip "docker not available" unless ChangeDocker.available?
+    require_docker!
 
     Dir.mktmpdir do |root|
       FileUtils.cp_r("#{File.expand_path('fixtures/walkthrough/architecture', __dir__)}/.", root)
@@ -97,7 +98,7 @@ class WalkthroughDiagramCaptureTest < Minitest::Test
   # formatted target, the drawn edge is undrawn before its step and whole
   # after it, the page throws nothing, and two captures match.
   def test_count_and_draw_steps_capture_deterministically
-    skip "docker not available" unless ChangeDocker.available?
+    require_docker!
 
     Dir.mktmpdir do |root|
       FileUtils.cp_r("#{File.expand_path('fixtures/walkthrough/architecture', __dir__)}/.", root)
@@ -160,7 +161,7 @@ class WalkthroughDiagramCaptureTest < Minitest::Test
   # never moves once shown (add_node does not reflow), and whenever the
   # camera rests on a fit or a focus its targets sit above the caption band.
   def test_lr_dagre_layout_holds_still_and_clears_the_caption_band
-    skip "docker not available" unless ChangeDocker.available?
+    require_docker!
 
     Dir.mktmpdir do |root|
       FileUtils.cp_r("#{File.expand_path('fixtures/walkthrough/diagram-lr', __dir__)}/.", root)
@@ -199,7 +200,7 @@ class WalkthroughDiagramCaptureTest < Minitest::Test
   # on the edge's own path even while a node moves, and the same placement
   # on a second run.
   def test_flow_dots_glide_along_their_edge_deterministically
-    skip "docker not available" unless ChangeDocker.available?
+    require_docker!
 
     Dir.mktmpdir do |root|
       FileUtils.cp_r("#{File.expand_path('fixtures/walkthrough/diagram-flow', __dir__)}/.", root)
@@ -244,7 +245,7 @@ class WalkthroughDiagramCaptureTest < Minitest::Test
   # a flow step's own colour overrides its edge's; a highlighted coloured
   # edge keeps its colour; and two captures give identical frames.
   def test_coloured_lanes_paint_their_items_deterministically
-    skip "docker not available" unless ChangeDocker.available?
+    require_docker!
 
     Dir.mktmpdir do |root|
       FileUtils.cp_r("#{File.expand_path('fixtures/walkthrough/diagram-colors', __dir__)}/.", root)
@@ -296,7 +297,7 @@ class WalkthroughDiagramCaptureTest < Minitest::Test
   # duotone keeps its second tone at reduced opacity, an icon widens its node
   # by its own width, and two captures give identical frames.
   def test_node_icons_render_in_their_node_colour_deterministically
-    skip "docker not available" unless ChangeDocker.available?
+    require_docker!
 
     Dir.mktmpdir do |root|
       FileUtils.cp_r("#{File.expand_path('fixtures/walkthrough/diagram-icons', __dir__)}/.", root)
@@ -343,7 +344,7 @@ class WalkthroughDiagramCaptureTest < Minitest::Test
   # layout.max_zoom lets a small diagram's fit enlarge past the default 1.25
   # cap, scaling nodes, icons, and labels together; without it the cap holds.
   def test_layout_max_zoom_raises_the_fit_cap
-    skip "docker not available" unless ChangeDocker.available?
+    require_docker!
 
     Dir.mktmpdir do |root|
       FileUtils.cp_r("#{File.expand_path('fixtures/walkthrough/diagram-icons', __dir__)}/.", root)
@@ -370,7 +371,7 @@ class WalkthroughDiagramCaptureTest < Minitest::Test
   end
 
   def test_a_screen_that_never_gets_ready_fails_loudly
-    skip "docker not available" unless ChangeDocker.available?
+    require_docker!
 
     html = "<html><head></head><body><script>window.__cfDiagramReady = false;</script></body></html>"
     stub_const(:DIAGRAM_READY_TIMEOUT_MS, 500) do

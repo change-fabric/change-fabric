@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "minitest/autorun"
+require_relative "require_docker"
 require "tmpdir"
 require "json"
 require_relative "../scripts/change_docker"
@@ -12,7 +13,7 @@ class ExplainerRenderDockerTest < Minitest::Test
   FIXTURES = File.expand_path("fixtures/explainer", __dir__)
 
   def setup
-    skip "docker not available" unless ChangeDocker.available?
+    require_docker!
   end
 
   def test_the_fixture_deck_prints_one_16_by_9_page_per_slide

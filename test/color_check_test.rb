@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "minitest/autorun"
+require_relative "require_docker"
 require "tmpdir"
 require "fileutils"
 require "json"
@@ -534,7 +535,7 @@ class ColorCheckIntegrationTest < Minitest::Test
   end
 
   def setup
-    skip "docker not available" unless ChangeDocker.available?
+    require_docker!
   end
 
   def run_css(css)
@@ -761,7 +762,7 @@ class ColorCheckTailwindIntegrationTest < Minitest::Test
   TAILWIND_VERSION = "4.1.14"
 
   def setup
-    skip "docker not available" unless ChangeDocker.available?
+    require_docker!
   end
 
   def with_dir
@@ -788,7 +789,7 @@ class ColorCheckTailwindIntegrationTest < Minitest::Test
   def test_theme_static_reset_and_inlined_local_import_compile_through_tailwind
     with_dir do |dir|
       _out, status = npm_install(dir)
-      skip "no network/npm access for tailwindcss install" unless status.success?
+      flunk "no network/npm access for tailwindcss install" unless status.success?
 
       write(dir, "extra.css", ":root{--from-import:#abcdef}")
       write(dir, "tokens.css", <<~CSS)

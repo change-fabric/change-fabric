@@ -100,23 +100,12 @@ module CfExploreMedia
   end
 
   def run_docker(argv)
-    # Open3.capture2e waits for its child while unwinding a Timeout, so the
-    # child is run by hand and killed and reaped when the deadline passes.
-    Open3.popen2e(*argv, pgroup: true) do |stdin, out, wait|
-      stdin.close
-      reader = Thread.new { out.read }
-      unless wait.join(VIDEO_TIMEOUT_S)
-        begin
-          Process.kill('KILL', -wait.pid)
-        rescue SystemCallError
-          nil
-        end
-        wait.join
-        reader.kill
-        raise Timeout::Error, "encoder exceeded #{VIDEO_TIMEOUT_S}s"
-      end
-      [ reader.value, wait.value ]
-    end
+    # The bounded path kills the encoder's process group at the deadline and
+    # removes its container; a killed encode raises, so it is never a video.
+    output, result = ChangeDocker.run_argv(argv, timeout: VIDEO_TIMEOUT_S)
+    raise Timeout::Error, result.output.lines.first.to_s.strip if result.outcome == 'INFRA_FAILURE'
+
+    [ output, result ]
   end
 
   # ---- pdf -----------------------------------------------------------------

@@ -49,7 +49,7 @@ module BRoll
   POLL_TIMEOUT = 300
   MIN_PROBE_SECONDS = 0.5
   WORK = '/work'
-  DEFAULT_DOCKER = ->(argv) { Open3.capture2e(*argv) }
+  DEFAULT_DOCKER = ->(argv) { ChangeDocker.run_argv(argv, size: :moderate) }
 
   module_function
 

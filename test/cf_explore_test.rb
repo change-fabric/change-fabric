@@ -39,6 +39,13 @@ class CfExploreTest < Minitest::Test
     object.singleton_class.send(:define_method, name, &original)
   end
 
+  # Container removal goes through ChangeDocker.remove (bounded); other
+  # commands still go through Open3. Both reach the scripted runner.
+  def with_docker_runner(runner, &block)
+    remove = ->(name) { runner.call("docker", "rm", "-f", name).last.success? }
+    with_singleton(ChangeDocker, :remove, remove) { with_singleton(Open3, :capture2e, runner, &block) }
+  end
+
   def charter(overrides = {})
     { "lens" => "qa", "mission" => "Probe checkout", "persona" => "an engineer", "area" => "/checkout",
       "timebox_min" => 20, "step_budget" => 5, "off_limits" => [], "environment" => "local", "allow_writes" => false,
@@ -161,7 +168,7 @@ class CfExploreTest < Minitest::Test
     spawn = ->(*) { raise CfExplore::Error.new("no_node", "cannot launch the session daemon") }
     error = with_singleton(ChangeDocker, :start_persistent_browserless, ->(**) { browser }) do
       with_singleton(CfExplore, :spawn_daemon, spawn) do
-        with_singleton(Open3, :capture2e, runner) { assert_raises(CfExplore::Error, &boot) }
+        with_docker_runner(runner) { assert_raises(CfExplore::Error, &boot) }
       end
     end
     assert_equal "no_node", error.code
@@ -373,7 +380,7 @@ class CfExploreTest < Minitest::Test
       removed << argv.last if argv[0, 3] == %w[docker rm -f]
       [ "", Struct.new(:success?).new(true) ]
     end
-    result = with_singleton(Open3, :capture2e, runner) { CfExplore.stop(dir) }
+    result = with_docker_runner(runner) { CfExplore.stop(dir) }
     assert_equal [ "cf-explore-x" ], removed
     assert_equal "abandoned", result["state"]
     assert File.file?(File.join(dir, "handoff.md"))
@@ -407,7 +414,7 @@ class CfExploreTest < Minitest::Test
     kept = [ "cf-explore-kept", "kept-id", Time.now.to_i + 600, File.join(dir) ]
     with_singleton(ChangeDocker, :sweep_expired_explore, ->(**) { [] }) do
       with_singleton(ChangeDocker, :explore_containers, -> { [ gone, kept ] }) do
-        with_singleton(Open3, :capture2e, runner) do
+        with_docker_runner(runner) do
           assert_equal [ "20260101-000000-abc123" ], CfExplore.reap
         end
       end

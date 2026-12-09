@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "minitest/autorun"
+require_relative "require_docker"
 require "open3"
 require "json"
 require "tmpdir"
@@ -274,7 +275,7 @@ class ChangeDockerTest < Minitest::Test
 
   # The ephemeral-network branch really creates and removes a docker network.
   def test_with_network_creates_and_removes_an_ephemeral_network
-    skip "docker not available" unless ChangeDocker.available?
+    require_docker!
 
     captured = nil
     ChangeDocker.with_network(nil) do |net|
@@ -293,7 +294,7 @@ class ChangeDockerTest < Minitest::Test
   # profile inheriting a local-only network name) surfaced as a bare "failed to
   # start browserless container" with nothing to act on.
   def test_with_browserless_surfaces_dockers_own_error_on_a_bad_network
-    skip "docker not available" unless ChangeDocker.available?
+    require_docker!
 
     error = assert_raises(RuntimeError) do
       ChangeDocker.with_browserless(network: "cf-change-no-such-network-#{SecureRandom.hex(4)}") { |_s| }
@@ -306,7 +307,7 @@ class ChangeDockerTest < Minitest::Test
   # network existed, only to fail confusingly at the first container that tried
   # to join it.
   def test_with_network_raises_with_dockers_output_when_create_fails
-    skip "docker not available" unless ChangeDocker.available?
+    require_docker!
 
     existing = "cf-change-#{SecureRandom.hex(4)}"
     Open3.capture2e("docker", "network", "create", existing)
@@ -325,7 +326,7 @@ class ChangeDockerTest < Minitest::Test
   # only their own per-test prefix, never the global `cf-change-`, so a test run
   # cannot remove a live render's browserless container.
   def test_sweep_removes_an_orphaned_container_and_network
-    skip "docker not available" unless ChangeDocker.available?
+    require_docker!
 
     prefix = test_prefix
     network = "#{prefix}net"
@@ -342,7 +343,7 @@ class ChangeDockerTest < Minitest::Test
   end
 
   def test_sweep_keeps_a_container_whose_owner_pid_is_alive
-    skip "docker not available" unless ChangeDocker.available?
+    require_docker!
 
     prefix = test_prefix
     live = "#{prefix}live"
@@ -402,11 +403,15 @@ class ChangeDockerTest < Minitest::Test
       out = outputs.shift
       [ out.to_s, out ? failed : ok ]
     end
+    start = ->(argv, **) { docker.call(*argv) }
+    remove = ->(name, _timeout) { docker.call("docker", "rm", "-f", name) and true }
     result = with_singleton(ChangeDocker, :free_port, -> { ports.shift }) do
-      with_singleton(Open3, :capture2e, docker) do
-        ChangeDocker.on_free_port("cf-qa-t") { |port| ChangeDocker.start_browserless("cf-qa-t", nil, port, "tok") }
-      rescue RuntimeError => e
-        e
+      with_singleton(ChangeDocker, :start_detached, start) do
+        with_singleton(ChangeDocker, :remove_container, remove) do
+          ChangeDocker.on_free_port("cf-qa-t") { |port| ChangeDocker.start_browserless("cf-qa-t", nil, port, "tok") }
+        rescue RuntimeError => e
+          e
+        end
       end
     end
     [ result, runs, removed ]
@@ -496,7 +501,7 @@ class ChangeDockerTest < Minitest::Test
   end
 
   def test_an_ephemeral_network_is_labeled_and_removed_when_the_block_raises
-    skip "docker not available" unless ChangeDocker.available?
+    require_docker!
 
     names = []
     20.times do
@@ -562,7 +567,7 @@ class ChangeDockerTest < Minitest::Test
   end
 
   def test_an_unlabeled_real_network_survives_the_sweep
-    skip "docker not available" unless ChangeDocker.available?
+    require_docker!
 
     name = "cf-change-test-#{SecureRandom.hex(4)}"
     Open3.capture2e("docker", "network", "create", name)

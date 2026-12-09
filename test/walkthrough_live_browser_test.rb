@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "minitest/autorun"
+require_relative "require_docker"
 require "json"
 require "open3"
 require "securerandom"
@@ -19,7 +20,7 @@ class WalkthroughLiveBrowserTest < Minitest::Test
   JPEG_SOF = (0xC0..0xC3)
 
   def test_login_session_reuse_storage_seed_and_capture
-    skip "docker not available" unless ChangeDocker.available?
+    require_docker!
 
     with_fixture do |network, ip|
       opts = { "network" => network, "add_hosts" => [ "#{HOST}:#{ip}" ] }

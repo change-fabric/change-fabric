@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "minitest/autorun"
+require_relative "require_docker"
 require "json"
 require "stringio"
 require "tmpdir"
@@ -32,7 +33,7 @@ class DiagramLintTest < Minitest::Test
   # Provider fixtures need computed styles, read from the pinned Chromium.
   def lint(name, measurer: nil)
     if measurer.nil? && File.read(fixture(name)).include?("data-provider=")
-      skip "docker not available" unless StyledMeasurer.available?
+      require_docker!
       measurer = StyledMeasurer.new
     end
     DiagramLint.new(measurer: measurer || DiagramMeasure::Static.new, packs: FAKE_PACKS).lint_file(fixture(name))[:findings]

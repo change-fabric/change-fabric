@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "minitest/autorun"
+require_relative "require_docker"
 require "base64"
 require "fileutils"
 require "json"
@@ -32,7 +33,7 @@ class WalkthroughCrispDockerTest < Minitest::Test
   MEASURED = { "input_i" => "-30", "input_tp" => "-30", "input_lra" => "1", "input_thresh" => "-40", "target_offset" => "0" }.freeze
 
   def setup
-    skip "docker not available" unless ChangeDocker.available?
+    require_docker!
     @dir = Dir.mktmpdir
   end
 

@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "minitest/autorun"
+require_relative "require_docker"
 require "base64"
 require "tmpdir"
 require_relative "../scripts/frame_video"
@@ -115,7 +116,7 @@ class FrameVideoTest < Minitest::Test
   # first frame's. The dominant size wins, and an odd stray height no longer
   # fails libx264.
   def test_real_encode_with_a_stray_odd_sized_first_frame_keeps_the_walk_size
-    skip "docker not available" unless ChangeDocker.available?
+    require_docker!
 
     Dir.mktmpdir do |dir|
       src = File.join(dir, "src")
@@ -143,7 +144,7 @@ class FrameVideoTest < Minitest::Test
 
   # Real encode in the pinned image: a few solid JPEGs made by FFmpeg itself.
   def test_real_encode_in_pinned_image
-    skip "docker not available" unless ChangeDocker.available?
+    require_docker!
 
     Dir.mktmpdir do |dir|
       src = File.join(dir, "src")

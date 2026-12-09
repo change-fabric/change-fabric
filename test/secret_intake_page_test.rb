@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require_relative "secret_intake_helpers"
+require_relative "require_docker"
 require "socket"
 require_relative "../scripts/change_docker"
 
@@ -90,7 +91,7 @@ class SecretIntakePageTest < Minitest::Test
   # The real page driven in the pinned browserless Chromium: typing a value and
   # pressing Send PUTs it as text/plain to the embedded URL.
   def test_page_puts_the_value_as_text_plain_against_a_stub
-    skip "docker not available" unless ChangeDocker.available?
+    require_docker!
 
     stub = Stub.new(->(origin) { html("#{origin}/b/incoming/secret?X-Amz-Signature=abc") })
     begin

@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "minitest/autorun"
+require_relative "require_docker"
 require "fileutils"
 require "tmpdir"
 require_relative "../scripts/prototype_capture"
@@ -12,7 +13,7 @@ class PrototypeCaptureViewportDockerTest < Minitest::Test
   PAGE = "<!doctype html><html><body style='margin:0'><p id='size'>size</p></body></html>"
 
   def setup
-    skip "docker not available" unless ChangeDocker.available?
+    require_docker!
   end
 
   def test_every_capture_has_the_viewport_size

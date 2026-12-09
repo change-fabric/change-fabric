@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "minitest/autorun"
+require_relative "require_docker"
 require "tmpdir"
 require "json"
 require "socket"
@@ -44,7 +45,7 @@ class CfExploreDockerTest < Minitest::Test
   TWO = "<!doctype html><title>Two</title><h1>Page two</h1><button>Delete account</button>"
 
   def setup
-    skip "docker not available" unless ChangeDocker.available?
+    require_docker!
     skip "node not available" unless system("node", "--version", out: File::NULL, err: File::NULL)
     # The engine refuses under CI; these tests stand in for a local session, so
     # the daemon and the bundle writer it spawns must not see the CI variables.

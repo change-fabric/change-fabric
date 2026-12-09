@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "minitest/autorun"
+require_relative "require_docker"
 require "fileutils"
 require "json"
 require "tmpdir"
@@ -28,7 +29,7 @@ class WalkthroughDiagramLanesGeneratedTest < Minitest::Test
   def seeds = ((1..Integer(ENV.fetch("CF_LANES_SEEDS", DEFAULT_SEEDS))).to_a | REGRESSION_SEEDS)
 
   def test_generated_specs_hold_the_lane_invariants
-    skip "docker not available" unless ChangeDocker.available?
+    require_docker!
 
     Dir.mktmpdir do |root|
       FileUtils.cp_r("#{FIXTURE}/.", root)

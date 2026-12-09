@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "minitest/autorun"
+require_relative "require_docker"
 require "fileutils"
 require "open3"
 require "tmpdir"
@@ -20,7 +21,7 @@ class WalkthroughPass2DockerTest < Minitest::Test
   TOTAL_MS = SCENES * SCENE_S * 1000
 
   def setup
-    skip "docker not available" unless ChangeDocker.available?
+    require_docker!
     @dir = Dir.mktmpdir
   end
 
@@ -36,7 +37,7 @@ class WalkthroughPass2DockerTest < Minitest::Test
 
   def make!(args)
     out, status = ffmpeg([ "-hide_banner", "-v", "error", "-y" ] + args)
-    skip "could not make fixtures: #{out.lines.last(3).join}" unless status.success?
+    flunk "could not make fixtures: #{out.lines.last(3).join}" unless status.success?
   end
 
   # A WAV whose RIFF and data sizes both read 0xFFFFFFFF, as a streamed or

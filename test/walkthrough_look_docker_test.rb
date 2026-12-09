@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "minitest/autorun"
+require_relative "require_docker"
 require "fileutils"
 require "open3"
 require "tmpdir"
@@ -19,12 +20,12 @@ class WalkthroughLookDockerTest < Minitest::Test
                "input_thresh" => "-33.40", "target_offset" => "0.15" }.freeze
 
   def setup
-    skip "docker not available" unless ChangeDocker.available?
+    require_docker!
     @dir = Dir.mktmpdir
     FileUtils.mkdir_p(File.join(@dir, "f"))
     out, status = ffmpeg([ "-hide_banner", "-v", "error", "-y", "-f", "lavfi", "-i", "color=c=0x334155:s=128x72:r=#{FPS}",
                            "-frames:v", FRAMES.to_s, "-start_number", "1", "f/%06d.png" ])
-    skip "could not make fixtures: #{out.lines.last(3).join}" unless status.success?
+    flunk "could not make fixtures: #{out.lines.last(3).join}" unless status.success?
     FileUtils.cp(File.join(__dir__, "..", "scripts", "vendor", "walkthrough", "cursor.png"), @dir)
     File.write(File.join(@dir, "c.srt"), "1\n00:00:00,000 --> 00:00:00,400\nhi\n")
   end
