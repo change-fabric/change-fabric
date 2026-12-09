@@ -530,6 +530,20 @@ class ChangeMergeGuardCarveOutTest < Minitest::Test
     assert_nil verdict("gh pr merge 612 --squash --match-head-commit #{HEAD}", files: [ "docs/a.md" ])
   end
 
+  # Plan acceptance: under this repo's own CHANGE.md carve_out_paths, a PR
+  # touching only the Rakefile is a carve-out.
+  def test_a_rakefile_only_pr_is_a_carve_out_under_this_repos_change_md
+    front = File.read(File.expand_path("../CHANGE.md", __dir__)).split(/^---\s*$/)[1]
+    paths = YAML.safe_load(front).dig("change_policy", "admin_bypass", "carve_out_paths")
+    event = { "tool_name" => "Bash", "tool_input" => { "command" => "gh pr merge 612 --squash --match-head-commit #{HEAD}" } }
+    io = StringIO.new
+    Guard.new(event, root: @root, pr: [ "main", HEAD, PR_URL ], base_policy: policy(paths: paths), files: [ "Rakefile" ],
+                     proof_store: @store).emit(io)
+    refute_empty io.string
+    assert_match(/carve-out \(Rakefile\): no phone-approved carve-out is recorded/,
+                 JSON.parse(io.string).dig("hookSpecificOutput", "permissionDecisionReason"))
+  end
+
   def test_a_repo_without_a_carve_out_list_is_unaffected
     event = { "tool_name" => "Bash", "tool_input" => { "command" => "gh pr merge 612 --squash --match-head-commit #{HEAD}" } }
     io = StringIO.new

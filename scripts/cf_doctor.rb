@@ -11,6 +11,7 @@ require_relative 'skill_compiler'
 require_relative 'change_apps'
 require_relative 'model_roles'
 require_relative 'cf_version_check'
+require_relative 'cf_project_identity'
 
 # Read-only installation diagnostics. File presence is never called discovery,
 # and configured hooks are never called trusted or active without host evidence.
@@ -55,7 +56,25 @@ class CfDoctor
       'state_root' => CfState.root(home: @home), 'ruby' => RUBY_VERSION,
       'dependencies' => { 'ruby_supported' => Gem::Version.new(RUBY_VERSION) >= Gem::Version.new('3.2'),
                           'git_present' => executable?('git'), 'node_present' => executable?('node') },
-      'model_roles' => { 'drift' => drift }, 'capabilities' => profile, 'install' => install_line(probe), 'change_md' => change_md(project), 'playwright' => playwright(project), 'next_steps' => advice }
+      'model_roles' => { 'drift' => drift }, 'capabilities' => profile, 'install' => install_line(probe), 'change_md' => change_md(project), 'hooks_path' => (hooks_path(project) if project), 'playwright' => playwright(project), 'next_steps' => advice }
+  end
+
+  # The hooks_path check, for a checkout that tracks .githooks/pre-commit:
+  # core.hooksPath must be exactly the relative `.githooks`, which git
+  # resolves per worktree, so every worktree runs its own checkout's hook.
+  # Unset or any other value fails. nil (nothing printed) for any project that
+  # is not the change-fabric repo.
+  def hooks_path(project)
+    return unless File.file?(File.join(project.to_s, '.githooks', 'pre-commit'))
+    return unless CfProjectIdentity.for(project).id == CfProjectIdentity::CHANGE_FABRIC_ID
+
+    value, = Open3.capture2('git', '-C', project.to_s, 'config', '--get', 'core.hooksPath')
+    value = value.strip
+    problem = if value.empty? then 'core.hooksPath is unset'
+    elsif value != '.githooks' then "core.hooksPath is #{value}, not .githooks"
+    end
+    { 'ok' => problem.nil?, 'value' => value, 'problem' => problem,
+      'fix' => problem && "git -C #{project.to_s.shellescape} config core.hooksPath .githooks" }
   end
 
   private
@@ -147,4 +166,18 @@ class CfDoctor
       end
     end
   end
+end
+
+# `ruby scripts/cf_doctor.rb [PROJECT]`: the hooks_path check alone, for the
+# project (default: the current directory). Exit 1 on a failure; silent
+# outside the change-fabric repo.
+if $PROGRAM_NAME == __FILE__
+  project = File.expand_path(ARGV.first || Dir.pwd)
+  check = CfDoctor.new.hooks_path(project)
+  # nil outside the change-fabric repo: nothing printed.
+  if check && !check['ok']
+    puts "hooks_path: FAIL: #{check['problem']}. Fix: #{check['fix']}"
+    exit 1
+  end
+  puts "hooks_path: ok (#{check['value']})" if check
 end

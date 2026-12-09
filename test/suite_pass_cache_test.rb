@@ -68,7 +68,7 @@ end
     FileUtils.mkdir_p(File.join(@repo, "test"))
     FileUtils.mkdir_p(File.join(@repo, "scripts"))
     File.write(File.join(@repo, "test", "ok_test.rb"), "require 'minitest/autorun'\nclass OkTest < Minitest::Test; def test_ok = assert(true); end\n")
-    %w[git_fixture.rb home_fixture.rb hang_watchdog.rb].each { |f| FileUtils.cp(File.expand_path(f, __dir__), File.join(@repo, "test", f)) }
+    %w[git_fixture.rb home_fixture.rb hang_watchdog.rb run_report.rb].each { |f| FileUtils.cp(File.expand_path(f, __dir__), File.join(@repo, "test", f)) }
     FileUtils.cp(File.expand_path("../scripts/suite_pass_cache.rb", __dir__), File.join(@repo, "scripts", "suite_pass_cache.rb"))
     FileUtils.cp(File.expand_path("../Rakefile", __dir__), File.join(@repo, "Rakefile"))
     git("add", "-A")

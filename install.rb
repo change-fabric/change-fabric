@@ -19,6 +19,7 @@ require_relative 'scripts/cf_ruby_path'
 require_relative 'scripts/skill_providers'
 require_relative 'scripts/model_roles'
 require_relative 'scripts/cf_state'
+require_relative 'scripts/cf_project_identity'
 
 # Installs the cf merge-mode shim: hook scripts, the skill symlink, and the
 # settings.json wiring. Internals are namespaced so the file stays one unit.
@@ -633,9 +634,13 @@ module Install
     # default hook limit.
     TIMEOUTS = { 'review_gate.rb' => 9600 }.freeze
 
-    def initialize(paths:, ruby:)
+    # `hooks_repo` is the checkout whose shared git config gets core.hooksPath
+    # `.githooks`; nil (the default, and every test that installs from the live
+    # checkout) leaves git config alone.
+    def initialize(paths:, ruby:, hooks_repo: nil)
       @paths = paths
       @ruby = ruby
+      @hooks_repo = hooks_repo
     end
 
     def install
@@ -658,6 +663,7 @@ module Install
       settings = wire_settings
       wire_native_hooks
       place_launcher
+      place_githooks
       record_installation
       write_model_roles_snapshot
       report(settings)
@@ -910,6 +916,30 @@ module Install
       end
     end
 
+    # Points the checkout's shared config (every worktree reads it) at the
+    # relative `.githooks`. Git resolves a relative hooksPath against the
+    # committing worktree's top, so each worktree runs its own checkout's hook.
+    # Only for a git checkout that tracks .githooks/pre-commit: a Homebrew
+    # install has no hooks to run.
+    #
+    # Only when the install source is itself the top of a change-fabric
+    # checkout: a copy unpacked inside another repo (vendored, a tarball)
+    # resolves to that outer repo, whose config is never touched.
+    def place_githooks
+      repo = @hooks_repo
+      return unless repo
+      return puts("  githooks -> skipped: #{repo} has no .githooks/pre-commit") unless File.file?(File.join(repo, '.githooks', 'pre-commit'))
+
+      top, status = Open3.capture2('git', '-C', repo, 'rev-parse', '--show-toplevel', err: File::NULL)
+      return puts("  githooks -> skipped: #{repo} is not a git checkout") unless status.success?
+      return puts("  githooks -> skipped: #{repo} is inside another repo (#{top.strip})") unless File.realpath(top.strip) == File.realpath(repo)
+      unless CfProjectIdentity.for(repo).id == CfProjectIdentity::CHANGE_FABRIC_ID
+        return puts("  githooks -> skipped: #{repo} is not the change-fabric repo")
+      end
+
+      @hooks_path_set = system('git', '-C', repo, 'config', 'core.hooksPath', '.githooks', exception: true)
+    end
+
     def place_launcher
       # runtime_root is ~/.local/share/change-fabric; launcher is ~/.local/bin/cf.
       path = File.expand_path('../../bin/cf', @paths.runtime_root)
@@ -1030,6 +1060,7 @@ module Install
       puts "  codex hooks -> #{@paths.codex_hooks} (host trust/configuration still applies)"
       puts "  copilot hooks -> #{@paths.copilot_hooks} (CLI only)"
       puts "  settings -> #{@paths.settings} (backup at #{settings.backup_path})"
+      puts "  githooks -> core.hooksPath .githooks in #{@hooks_repo}" if @hooks_path_set
       puts "  #{SkillProviders.report(@required_providers)}"
     end
   end
@@ -1068,5 +1099,5 @@ if __FILE__ == $PROGRAM_NAME
     warn "cf install: #{e.message}"
     exit 1
   end
-  Install::Installer.new(paths: paths, ruby: ruby).install
+  Install::Installer.new(paths: paths, ruby: ruby, hooks_repo: __dir__).install
 end

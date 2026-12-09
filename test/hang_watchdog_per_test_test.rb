@@ -30,11 +30,11 @@ class HangWatchdogPerTestTest < Minitest::Test
 
   def teardown = FileUtils.rm_rf(@dir)
 
-  def run_tests(body, timeout: "1")
+  def run_tests(body, timeout: "1", libs: [ LIB ])
     env = { "PATH" => "#{@dir}:#{ENV.fetch('PATH')}", "FAKE_LOG" => @log, "CF_RUN_REPORT" => @report,
             "CF_TEST_TIMEOUT" => timeout, "CF_TEST_RUN_ID" => "wd-run" }
     code = "require 'minitest/autorun'; class Stuck < Minitest::Test; #{body}; end"
-    Open3.capture2e(env, RbConfig.ruby, "-r", LIB, "-e", code)
+    Open3.capture2e(env, RbConfig.ruby, *libs.flat_map { |lib| [ "-r", lib ] }, "-e", code)
   end
 
   def test_a_test_past_its_limit_is_incomplete_and_its_containers_are_removed
@@ -46,6 +46,16 @@ class HangWatchdogPerTestTest < Minitest::Test
     calls = File.readlines(@log, chomp: true)
     assert_includes calls, "ps -aq --filter label=cf.owner=wd-run"
     assert_includes calls, "rm -f abc123"
+  end
+
+  # run_report removes CF_RUN_REPORT from ENV at startup; the watchdog must
+  # still find the destination.
+  def test_a_timeout_still_writes_the_record_after_run_report_consumes_the_variable
+    run_report = File.expand_path("run_report.rb", __dir__)
+    _out, status = run_tests("def test_sleeps = sleep(5)", libs: [ LIB, run_report ])
+    assert_equal 1, status.exitstatus
+    line = JSON.parse(File.readlines(@report).last)
+    assert_equal({ "test" => "Stuck#test_sleeps", "outcome" => "INCOMPLETE" }, line.slice("test", "outcome"))
   end
 
   def test_a_bounded_call_extends_the_running_test_limit

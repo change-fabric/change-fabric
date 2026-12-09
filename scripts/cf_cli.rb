@@ -91,6 +91,9 @@ class CfCli
           io.puts "CHANGE.md: #{change_md['path']} (#{change_md['ok'] ? 'loads' : 'does not load'})"
           change_md['lines'].each { |line| io.puts "  #{line}" }
         end
+        if (hooks = report['hooks_path'])
+          io.puts(hooks['ok'] ? "hooks_path: ok (#{hooks['value']})" : "hooks_path: FAIL: #{hooks['problem']}. Fix: #{hooks['fix']}")
+        end
         report['next_steps'].each { |step| io.puts step }
       end
     when 'mode'
