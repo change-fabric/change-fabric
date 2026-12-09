@@ -280,6 +280,17 @@ module ApprovalConsole
 
     def saved_request(request_id) = request_file(request_id, 'json')
 
+    # `record --rerequest-once` re-requests an expired request at most once.
+    # The marker sits beside both saved bodies: the expired one names its
+    # re-request, and the re-request names itself, so neither is re-requested
+    # again by this or a later process.
+    def mark_rerequested(expired_id, new_id)
+      [ expired_id, new_id ].each { |id| write_atomic(request_path(id, 'rerequested'), new_id) }
+    end
+
+    # The id of the re-request a marker names, or nil when there is none.
+    def rerequested(request_id) = request_file(request_id, 'rerequested')&.strip
+
     # Checks `code` against the seed under the lock and, on success, commits the
     # fence (`last_step`) and the optional `entry` for the sync queue in the
     # same locked write. Fails closed: any error is :error and nothing is

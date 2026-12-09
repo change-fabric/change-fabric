@@ -20,6 +20,11 @@ class ApprovalWatchRemindTest < Minitest::Test
     assert_includes text, "run `record <request_id>` again while the window is open"
   end
 
+  def test_a_foreground_no_wait_request_is_told_to_post_only_the_newest_link
+    text = note("ruby scripts/approval_console.rb request --type release --tag skills/v1 --no-wait")
+    assert_includes text, "Post only the newest link block from approval_console; never re-post an expired link."
+  end
+
   def test_the_installed_path_and_a_leading_option_are_recognised
     refute_nil note("ruby ~/.claude/cf/bin/approval_console.rb request --no-wait --type carve-out")
   end

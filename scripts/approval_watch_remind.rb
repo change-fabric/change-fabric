@@ -23,7 +23,8 @@ class ApprovalWatchRemind
                  '`approval_console.rb record <request_id>` as a background Bash task (run_in_background: true). ' \
                  'It blocks until the phone approves, denies or the request expires, records the receipt, and ' \
                  'wakes this session on exit (0 recorded, 3 denied, 4 expired). If a watcher ends with no decision, ' \
-                 'run `record <request_id>` again while the window is open. Never ask the human to type "approved".'
+                 'run `record <request_id>` again while the window is open. Never ask the human to type "approved". ' \
+                 'Post only the newest link block from approval_console; never re-post an expired link.'
   RECORD_NOTE = '[cf] `approval_console.rb record` blocks until the phone decides. Run it with ' \
                 'run_in_background: true so the turn is not blocked and the session is woken on exit ' \
                 '(0 recorded, 3 denied, 4 expired).'

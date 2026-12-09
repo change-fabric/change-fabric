@@ -107,7 +107,7 @@ module ApprovalConsoleCli
     stderr.puts 'usage: approval_console.rb totp-enroll | enroll --url URL --profile NAME | ' \
                 'request --type carve-out|release|override|run-script|grant|autopilot [--summary TEXT] [--expires 8h|ISO --scope a,b (grant, autopilot) [--release-tags skills,spec (autopilot with release)] | --renew AUTOPILOT_ID (autopilot)] [--script PATH --title TEXT [--account ID]] [--pr-url URL [--bind-patch]] [--tag TAG] ' \
                 '[--reason TEXT] [--no-ready-check --reason TEXT (carve-out, release)] [--scope merge|tag] [--profile NAME] [--sha SHA] [--no-wait] [-- argv...] | ' \
-                'wait <request_id> [--repo PATH] | record <request_id> [--repo PATH] | sync [--repo PATH] | ' \
+                'wait <request_id> [--repo PATH] | record <request_id> [--repo PATH] [--rerequest-once] | sync [--repo PATH] | ' \
                 'verify <sha> [--repo PATH] [--profile NAME] | status [--repo PATH] | migrate | unlock'
     1
   end
@@ -120,7 +120,8 @@ module ApprovalConsoleCli
   # JSON on stdout and exits 0 only when the console approved it.
   # Exit codes of `request`, `wait` and `record`: 0 approved (and recorded),
   # 2 refused or failed, 3 the phone denied it, 4 it expired or timed out,
-  # 5 (record only) obsolete: the PR head or tag commit moved while waiting.
+  # 5 (record only) obsolete: the PR head or tag commit moved while waiting,
+  # or the binding moved before a `--rerequest-once` re-request.
   EXIT_DENIED = 3
   EXIT_EXPIRED = 4
   EXIT_OBSOLETE = 5
@@ -133,8 +134,7 @@ module ApprovalConsoleCli
 
     refusal = resolve_renewal(opts, ctx) || request_refusal(opts, ctx)
     if refusal
-      ledger_row(ctx, repo_id: CfProjectIdentity.for(File.expand_path(opts[:repo] || Dir.pwd)).id, event: opts[:covered_by] ? 'covered' : 'refused',
-                      type: opts[:type], window_id: opts[:covered_by], detail: refusal)
+      refusal_row(ctx, opts, refusal)
       return refuse(ctx.stderr, 'request', refusal)
     end
 
@@ -145,6 +145,8 @@ module ApprovalConsoleCli
     ctx.stderr.puts "[approval_console] #{window_line(body)}"
     mark_renewal(opts, body, ctx)
     ledger_body(ctx, body, 'requested')
+    # stdout carries the request's JSON, so the block goes to stderr here.
+    link_block(body, url, ctx.stderr) unless expired_ids(body).empty?
     if opts[:no_wait]
       id = ApprovalConsole::Canonical.parse(body)['request_id']
       ctx.stdout.puts JSON.generate('request_id' => id, 'url' => url)
@@ -159,6 +161,32 @@ module ApprovalConsoleCli
   end
 
   RequestRefused = Class.new(StandardError)
+
+  def refusal_row(ctx, opts, refusal)
+    ledger_row(ctx, repo_id: CfProjectIdentity.for(File.expand_path(opts[:repo] || Dir.pwd)).id, event: opts[:covered_by] ? 'covered' : 'refused',
+                    type: opts[:type], window_id: opts[:covered_by], detail: refusal)
+  end
+
+  # Expired requests for the same binding (type and signed sha) in the tap
+  # ledger, newest first: [[request_id, at], ...]. An unreadable ledger lists
+  # none.
+  def expired_ids(body)
+    parsed = ApprovalConsole::Canonical.parse(body)
+    rows = TapLedger.new(repo_id: parsed['repo']).rows.select do |row|
+      row['event'] == 'expired' && row['type'] == parsed['type'] && row['sha'] == parsed['sha'] && row['request_id'] != parsed['request_id']
+    end
+    rows.reverse.uniq { |row| row['request_id'] }.map { |row| [ row['request_id'].to_s, row['at'] ] }
+  rescue StandardError
+    []
+  end
+
+  # The newest link first, then one line per expired id for the same binding,
+  # so an agent posts only the link that can still be tapped.
+  def link_block(body, url, out)
+    parsed = ApprovalConsole::Canonical.parse(body)
+    out.puts "[approval_console] newest link: #{url} (request #{parsed['request_id'][0, 12]}, tap window until #{parsed['expires_at']})"
+    expired_ids(body).each { |id, at| out.puts "[approval_console] expired: #{id[0, 12]} at #{at}" }
+  end
 
   RESUME_HINT = 'If a watcher ends with no decision, run `approval_console.rb record <id>` again; ' \
                 'an approval tapped inside the window stays recordable for 24 hours.'
@@ -693,7 +721,9 @@ module ApprovalConsoleCli
   end
 
   def record_flow(args, ctx, seen)
-    root = repo_opt(args = args.dup)
+    args = args.dup
+    rerequest = args.delete('--rerequest-once') ? true : false
+    root = repo_opt(args)
     body = ctx.store.saved_request(args.first)
     return refuse(ctx.stderr, 'record', 'no request with that id was made from this machine') unless body
 
@@ -708,6 +738,16 @@ module ApprovalConsoleCli
     expected = ApprovalConsole::Remote.expected_from_body(body)
     waited = ApprovalConsole::Remote.wait(body, expected: expected, store: ctx.store, client: ctx.client,
                                                 sleeper: head_watch(body, root, ctx), clock: ctx.clock)
+    if rerequest && waited.outcome == :expired
+      ctx.stderr.puts "[approval_console] #{waited.error}"
+      stop = rerequest_once(body, root, ctx, seen)
+      return stop if stop
+
+      body = seen[:body]
+      expected = ApprovalConsole::Remote.expected_from_body(body)
+      waited = ApprovalConsole::Remote.wait(body, expected: expected, store: ctx.store, client: ctx.client,
+                                                  sleeper: head_watch(body, root, ctx), clock: ctx.clock)
+    end
     return refuse(ctx.stderr, 'record', waited.error, code: wait_code(waited)) unless waited.ok?
 
     seen[:proof] = waited.proof
@@ -724,6 +764,82 @@ module ApprovalConsoleCli
     refuse(ctx.stderr, 'record', "cannot read the authoritative approval policy (#{e.message})")
   rescue OptionParser::ParseError
     usage(ctx.stderr)
+  end
+
+  # What `record --rerequest-once` may re-request: the types whose binding it
+  # can re-resolve. Others keep exit 4.
+  REREQUEST_TYPES = %w[carve-out release run-script].freeze
+  BODY_ONLY = %w[v machine_id request_id created_at expires_at].freeze
+
+  # Re-requests an expired request once with the same type and arguments,
+  # through the same refusal chain as `request`. Returns nil with the new body
+  # in seen[:body], or the exit code to stop with.
+  def rerequest_once(body, root, ctx, seen)
+    parsed = ApprovalConsole::Canonical.parse(body)
+    id = parsed['request_id']
+    return refuse(ctx.stderr, 'record', "--rerequest-once does not re-request a #{parsed['type']}", code: EXIT_EXPIRED) unless REREQUEST_TYPES.include?(parsed['type'])
+
+    if (marker = ctx.store.rerequested(id))
+      named = marker == id ? 'this is already a re-request' : "it was re-requested as #{marker[0, 12]}; run `approval_console.rb record #{marker}`"
+      return refuse(ctx.stderr, 'record', "no second re-request: #{named}", code: EXIT_EXPIRED)
+    end
+    moved = moved_binding(parsed, root, ctx)
+    return refuse(ctx.stderr, 'record', "obsolete: #{moved}; nothing was re-requested. Request again for the new head", code: EXIT_OBSOLETE) if moved
+
+    opts = rerequest_opts(parsed, root, ctx)
+    refusal = request_refusal(opts, ctx)
+    if refusal
+      refusal_row(ctx, opts, refusal)
+      return refuse(ctx.stderr, 'record', "re-request refused: #{refusal}", code: EXIT_EXPIRED)
+    end
+
+    new_body, url = ApprovalConsole::Remote.submit(parsed.except(*BODY_ONLY), store: ctx.store, client: ctx.client, now: opts[:now], ttl: opts[:ttl])
+    new_id = ApprovalConsole::Canonical.parse(new_body)['request_id']
+    ctx.store.mark_rerequested(id, new_id)
+    ledger_body(ctx, body, 'expired')
+    ledger_body(ctx, new_body, 'requested')
+    seen[:body] = new_body
+    link_block(new_body, url, ctx.stdout)
+    watch_note(new_body, ctx.stderr)
+    nil
+  rescue ApprovalConsole::Client::Refused => e
+    why = e.status == 429 ? "the console's rate limit (20 requests an hour per machine) refused the re-request" : e.message
+    refuse(ctx.stderr, 'record', "#{why}; nothing was re-requested", code: EXIT_EXPIRED)
+  rescue ApprovalConsole::Client::Unreachable, ApprovalConsole::Canonical::Invalid => e
+    refuse(ctx.stderr, 'record', "the re-request failed (#{e.message}); nothing was re-requested", code: EXIT_EXPIRED)
+  end
+
+  # The request options the saved body was built from, for the refusal chain.
+  def rerequest_opts(parsed, root, ctx)
+    ttl = (ApprovalConsole::Canonical.parse_time(parsed['expires_at']) - ApprovalConsole::Canonical.parse_time(parsed['created_at'])).to_i
+    opts = { type: parsed['type'], repo: root, sha: parsed['sha'], profile: parsed['profile'], argv: [], now: ctx.clock.call, ttl: ttl }
+    case parsed['type']
+    when 'carve-out' then opts.merge(pr_url: parsed['pr_url'], summary: parsed['summary'], bind_patch: parsed.key?('patch_sha256') || nil)
+    when 'release' then opts.merge(tag: parsed['tag'])
+    else opts.merge(script: parsed['script_path'], title: parsed['title'], account: parsed['account'])
+    end
+  end
+
+  # What moved since the body was signed, or nil when nothing did. A read
+  # that fails counts as unmoved, so the phone still gets the request.
+  def moved_binding(parsed, root, ctx)
+    return moved_script(parsed, root) if parsed['type'] == 'run-script'
+
+    current = head_reader(parsed, root, ctx).call
+    signed = parsed['type'] == 'release' ? parsed['commit'] : parsed['sha']
+    "#{parsed['type'] == 'release' ? 'tag commit' : 'PR head'} moved from #{signed[0, 7]} to #{current[0, 7]}" if current && current != signed
+  rescue StandardError => e
+    ctx.stderr.puts "[approval_console] could not re-read what the request is bound to (#{e.message}); re-requesting"
+    nil
+  end
+
+  # The runner refuses unless both the script bytes and HEAD match the signed
+  # ones, so either moving makes a re-request approve nothing.
+  def moved_script(parsed, root)
+    return 'the script changed since it was signed' unless Digest::SHA256.hexdigest(File.binread(parsed['script_path'])) == parsed['script_sha256']
+
+    head = git_rev(root, 'HEAD')
+    "HEAD moved from #{parsed['sha'][0, 7]} to #{head[0, 7]}" if head && head != parsed['sha']
   end
 
   HeadMoved = Class.new(StandardError)
