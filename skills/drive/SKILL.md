@@ -209,7 +209,9 @@ would-be-approved local state, and since nothing landed, also skips step
    go/no-go; a yes there is the explicit acceptance that lets any
    `needsHuman` or `conflicts` thread stand as an exception. By default:
    skip the question, but if the gate above is unmet for any reason, stop
-   and report it: no push, no approval. Either way, the push is
+   and report it: no push, no approval. Before pushing, and again after
+   any rebase, run `ruby scripts/ci_local.rb` (a consumer repo: its CI
+   proxy) so stage 1 finds the tree already passed. Either way, the push is
    additionally gated by the active cf merge mode: Local only means stop
    here and report (see Merge mode above); Merge ready/Admin bypass/Yolo
    proceed per their own normal push semantics (`cf:drive` only ever
