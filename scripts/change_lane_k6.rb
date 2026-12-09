@@ -170,6 +170,12 @@ class ChangeLaneK6 < ChangeLane
   end
 
   def findings(summary, out, status)
+    if ChangeDocker.killed?(status)
+      # Killed at its deadline: any summary is partial, so the run fails.
+      return [ Finding.new(lane: 'k6', check: 'k6 run', target: base_url, status: 'fail', severity: 'high',
+                           detail: "k6 did not finish: #{out.to_s.lines.first.to_s.strip}") ]
+    end
+
     rows = threshold_findings(summary)
     return rows unless rows.empty?
 

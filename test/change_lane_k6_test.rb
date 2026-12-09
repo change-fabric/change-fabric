@@ -31,6 +31,20 @@ class ChangeLaneK6Test < Minitest::Test
     end
   end
 
+  # A run killed at its deadline fails even when a summary with passing
+  # thresholds is on disk.
+  def test_a_killed_run_fails_whatever_the_summary_says
+    killed = ChangeProcess::Result.new(status: :fail, exit_code: nil, timed_out: true, outcome: "INFRA_FAILURE",
+                              output: "INFRA_FAILURE: deadline 3600s (size eternal) passed\n")
+    Dir.mktmpdir do |dir|
+      summary = File.join(dir, "summary.json")
+      File.write(summary, JSON.generate("metrics" => { "http_req_failed" => { "thresholds" => { "rate<0.01" => false } } }))
+      rows = lane("base_url" => "http://app:3000").send(:findings, summary, killed.output, killed)
+      assert_equal [ "fail" ], rows.map(&:status)
+      assert_match(/did not finish/, rows.first.detail)
+    end
+  end
+
   def test_held_threshold_bare_false_is_pass
     findings = findings_for("http_req_duration" => { "thresholds" => { "p(95)<500" => false } })
     assert_equal 1, findings.size

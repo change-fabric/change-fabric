@@ -158,6 +158,11 @@ module ChangeDocker
     [ result.output, result ]
   end
 
+  # True when a run's result says the call was killed at a deadline or a
+  # stuck start (INFRA_FAILURE). A lane must read that as a failure, never as
+  # a pass, an empty result, or "nothing found".
+  def killed?(status) = status.respond_to?(:outcome) && status.outcome == 'INFRA_FAILURE'
+
   # Deadline classes for a container call, after Bazel's test sizes: short
   # 60 s, moderate 300 s (ffmpeg, browserless renders), long 900 s, eternal
   # 3600 s.

@@ -113,6 +113,21 @@ class IncidentReportTest < Minitest::Test
     FileUtils.remove_entry(@tmp)
   end
 
+  # A killed OCR container is not text: Ocr#container reports it as not ok,
+  # so the screen is recorded unavailable, never as empty OCR output.
+  def test_a_killed_ocr_container_is_not_ok
+    killed = ChangeProcess::Result.new(status: :fail, exit_code: nil, timed_out: true, outcome: "INFRA_FAILURE",
+                              output: "INFRA_FAILURE: deadline 3600s (size eternal) passed\n")
+    originals = { available?: ChangeDocker.method(:available?), run: ChangeDocker.method(:run) }
+    ChangeDocker.define_singleton_method(:available?) { |**| true }
+    ChangeDocker.define_singleton_method(:run) { |**| [ killed.output, killed ] }
+    text, ok = IncidentReport::Ocr.new.read("/tmp/shot.png")
+    refute ok
+    assert_match(/\AINFRA_FAILURE/, text)
+  ensure
+    originals.each { |name, method| ChangeDocker.define_singleton_method(name, method) }
+  end
+
   def ocr = IncidentReport::Ocr.new(runner: ->(path) { [ @ocr_text[File.basename(path)], @ocr_ok ] })
 
   def report(client_template: nil, ocr_override: nil, **opts)

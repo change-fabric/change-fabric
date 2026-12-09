@@ -3,6 +3,8 @@
 require "minitest/autorun"
 require_relative "../scripts/change_config"
 require_relative "../scripts/change_lane_zap"
+require "json"
+require "tmpdir"
 
 # The zap lane's own #targets must delegate to ChangeConfig::LaneConfig#targets
 # rather than resolve the list itself, so the lane and `doctor`'s resolved
@@ -16,6 +18,29 @@ class ChangeLaneZapTargetsTest < Minitest::Test
   def lane(config_hash, target_url: "http://app:3000")
     config = ChangeConfig::LaneConfig.new("zap", config_hash, "/repo")
     ChangeLaneZap.new(config, Ctx.new("net", target_url))
+  end
+
+  def killed = ChangeProcess::Result.new(status: :fail, exit_code: nil, timed_out: true, outcome: "INFRA_FAILURE",
+                              output: "INFRA_FAILURE: deadline 3600s (size eternal) passed\n")
+
+  # A scan killed at its deadline never finished: no report means a failing
+  # finding, never "no alerts", and a partial report keeps its alerts but
+  # still fails.
+  def test_a_killed_scan_without_a_report_fails
+    Dir.mktmpdir do |dir|
+      rows = lane({}).send(:alerts_findings, "http://app:3000", File.join(dir, "report.json"), killed, killed.output)
+      assert_equal [ "fail" ], rows.map(&:status)
+      assert_match(/did not finish: INFRA_FAILURE/, rows.first.detail)
+    end
+  end
+
+  def test_a_killed_scan_with_a_partial_report_still_fails
+    Dir.mktmpdir do |dir|
+      report = File.join(dir, "report.json")
+      File.write(report, JSON.generate("site" => [ { "alerts" => [ { "riskcode" => "1", "alert" => "x", "name" => "x" } ] } ]))
+      rows = lane({}).send(:alerts_findings, "http://app:3000", report, killed, killed.output)
+      assert_equal %w[fail warn], rows.map(&:status)
+    end
   end
 
   def test_targets_delegates_to_the_config

@@ -132,7 +132,12 @@ module CiLocal
     return false unless ctx[:reports]
 
     floor = ctx.dig(:suite, 'runs') ? TestShards::MIN_RUNS : 0
-    errors = Dir.chdir(ctx[:root]) { TestShards.problems(ctx[:reports], TestShards.files, min_runs: floor) }
+    # The local suite runs in one process, so every run is counted on shard 1
+    # and shards 2 to 4 carry 0: the per-shard floor applies only to CI's
+    # real shards. The total floor above still holds.
+    errors = Dir.chdir(ctx[:root]) do
+      TestShards.problems(ctx[:reports], TestShards.files, min_runs: floor, min_shard_runs: 0)
+    end
     errors.each { |e| ctx[:out].puts "  test shards: #{e}" }
     errors.empty?
   end

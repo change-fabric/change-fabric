@@ -85,6 +85,9 @@ class ChangeLaneZap < ChangeLane
 
   def alerts_findings(target, report, status, out)
     alerts = parse_alerts(report)
+    # A scan killed at its deadline never finished: whatever report exists is
+    # partial, so the lane fails, keeping any alerts it did record.
+    return [ killed_finding(target, out) ] + alerts.map { |a| alert_finding(target, a) } if ChangeDocker.killed?(status)
     return [ no_alert_finding(target, status, out) ] if alerts.empty?
 
     alerts.map { |alert| alert_finding(target, alert) }
@@ -103,6 +106,11 @@ class ChangeLaneZap < ChangeLane
     Finding.new(lane: 'zap', check: "#{mode} scan", target: target,
                 status: errored ? 'fail' : 'pass', severity: errored ? 'high' : 'info',
                 detail: errored ? "ZAP could not scan the target: #{output_tail(out)}" : 'no alerts')
+  end
+
+  def killed_finding(target, out)
+    Finding.new(lane: 'zap', check: "#{mode} scan", target: target, status: 'fail', severity: 'high',
+                detail: "ZAP scan did not finish: #{out.to_s.lines.first.to_s.strip}")
   end
 
   # The last few non-empty lines of ZAP's combined output, which name the real
