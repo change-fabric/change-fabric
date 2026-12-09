@@ -70,6 +70,13 @@ Acknowledge both choices in one line, then proceed.
   branch you're working against. Never run `gh pr create`; `gh pr merge` on
   an existing PR is unrestricted.
 
+Before any push, run `ruby scripts/ci_local.rb` (in a consumer repo, its CI
+proxy) so the suite pass cache holds the exact tree and stage 1 returns at
+once. After a rebase, run it again: the tree hash changed. Full CI stays the
+final gate. To know whether an autopilot window is active, run
+`ruby ~/.claude/cf/bin/change_autopilot.rb status --json`; no exported
+variable exists or will.
+
 A `PreToolUse` hook (`cf_host_hook.rb`) backs these rules by denying the
 obvious violating Bash commands for the active mode: `git push` under Local
 only, `gh pr merge` under Local only or Merge ready, a direct push to the

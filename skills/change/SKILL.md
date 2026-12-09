@@ -207,6 +207,25 @@ branch; omitted, every registered enabled app is required. See the frontmatter
 spec's `change_config.apps` section for the full field set and a worked
 example, and `reference/CHANGE.app.template.yml` for the app-file template.
 
+### Diff-scoped command lane (consumer recipe)
+
+A slow suite can run only what the branch touched as one command-lane entry:
+
+```yaml
+lanes:
+  command:
+    enabled: true
+    commands:
+      - name: affected
+        run: "pnpm turbo run test --filter=...[origin/main]"
+        timeout_seconds: 900
+```
+
+The entry is trusted because its definition matches the base branch. CI still
+runs the full suite and stays the final gate. Limit: a repo that declares
+`boot.up` skips the command lane in stage 1 today, so this helps only repos
+without `boot.up`.
+
 ## Policy (CHANGE.md body and `change_policy:`)
 
 `reference/CHANGE.template.md` is the template. Below its two frontmatter blocks
