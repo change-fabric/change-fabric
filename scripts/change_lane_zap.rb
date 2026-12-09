@@ -76,6 +76,9 @@ class ChangeLaneZap < ChangeLane
       args: [ SCRIPTS.fetch(mode), '-t', target, '-J', report, '-r', 'report.html' ],
       mounts: { dir => '/zap/wrk' },
       name: "#{ChangeDocker::RESOURCE_PREFIX}zap-#{SecureRandom.hex(4)}",
+      # The lane config sets no ZAP time limit (only mode and targets), so the
+      # bound is the :eternal class, 3600 s per target; a longer scan is killed
+      # and reported as INFRA_FAILURE.
       size: :eternal
     )
   end

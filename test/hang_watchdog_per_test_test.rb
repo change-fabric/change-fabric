@@ -54,6 +54,24 @@ class HangWatchdogPerTestTest < Minitest::Test
     refute_path_exists @report
   end
 
+  # A bounded container call whose deadline is past the per-test limit must
+  # end on its own deadline with INFRA_FAILURE; the watchdog must not exit!
+  # the process first.
+  def test_a_bounded_call_reaches_its_own_deadline_before_the_watchdog
+    File.write(File.join(@dir, "docker"), "#!/bin/sh\necho \"$*\" >> \"$FAKE_LOG\"\n[ \"$1\" = run ] && exec sleep 30\nexit 0\n")
+    lib = File.expand_path("../scripts/change_docker", __dir__)
+    out, status = run_tests(<<~RUBY.tr("\n", ";"))
+      def test_hung_call
+      require #{lib.inspect}
+      r = ChangeDocker.bounded(%w[docker run --name cf-test-wd img], name: "cf-test-wd", timeout: 2, start_timeout: 10, cleanup_timeout: 1, grace: 0.2)
+      puts "OUTCOME=" + r.outcome
+      end
+    RUBY
+    assert_equal 0, status.exitstatus, out
+    assert_includes out, "OUTCOME=INFRA_FAILURE"
+    refute_includes out, "INCOMPLETE"
+  end
+
   def test_tests_inside_the_limit_pass_untouched
     out, status = run_tests("def test_quick = assert(true); def test_also_quick = sleep(0.2)", timeout: "2")
     assert_equal 0, status.exitstatus, out

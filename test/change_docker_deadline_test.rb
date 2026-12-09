@@ -25,7 +25,13 @@ class ChangeDockerDeadlineTest < Minitest::Test
       inspect)
         [ "$FAKE_STATE" = absent ] && { echo "No such object" >&2; exit 1; }
         echo "${FAKE_STATE:-running}" ;;
-      rm) [ "$FAKE_RM" = hang ] && exec sleep 30; echo removed ;;
+      rm)
+        case "$FAKE_RM" in
+          hang) exec sleep 30 ;;
+          absent) echo "Error response from daemon: No such container: $3" >&2; exit 1 ;;
+          fail) echo "Error response from daemon: removal already in progress" >&2; exit 1 ;;
+          *) echo removed ;;
+        esac ;;
       ps) echo "NAMES"; echo "cf-test-left" ;;
     esac
   SH
@@ -97,6 +103,22 @@ class ChangeDockerDeadlineTest < Minitest::Test
     assert_equal "INFRA_FAILURE", result.outcome
     assert_operator took, :<, 6
     assert_includes calls, "rm -f cf-test-x"
+    assert_includes result.output, "cleanup failed: container cf-test-x may remain"
+  end
+
+  # A deadline hit during a pull leaves no container: rm saying so is clean.
+  def test_an_absent_container_at_cleanup_is_not_a_cleanup_failure
+    ENV["FAKE_RUN"] = "hang"
+    ENV["FAKE_RM"] = "absent"
+    result, = bounded
+    assert_equal "INFRA_FAILURE", result.outcome
+    refute_includes result.output, "cleanup failed"
+  end
+
+  def test_a_failed_rm_is_a_cleanup_failure
+    ENV["FAKE_RUN"] = "hang"
+    ENV["FAKE_RM"] = "fail"
+    result, = bounded
     assert_includes result.output, "cleanup failed: container cf-test-x may remain"
   end
 

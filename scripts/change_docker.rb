@@ -144,7 +144,7 @@ module ChangeDocker
   # The second element is a ChangeProcess::Result; its `outcome` says whether
   # the run passed, failed, or was killed (INFRA_FAILURE).
   def run(network:, image:, args:, env: {}, mounts: {}, name: nil, user: nil, workdir: nil, entrypoint: nil,
-          size: :moderate)
+          size: :moderate, timeout: nil)
     if native?
       return Open3.capture2e(child_env(env), *run_command(network: network, image: image, args: args, env: env,
                                                           mounts: mounts, name: name, user: user, workdir: workdir,
@@ -154,7 +154,7 @@ module ChangeDocker
     name ||= test_container_name
     argv = run_command(network: network, image: image, args: args, env: env, mounts: mounts, name: name, user: user,
                        workdir: workdir, entrypoint: entrypoint, inline_env: false)
-    result = bounded(argv, name: name, env: child_env(env), size: size)
+    result = bounded(argv, name: name, env: child_env(env), size: size, timeout: timeout)
     [ result.output, result ]
   end
 
@@ -267,9 +267,13 @@ module ChangeDocker
   end
 
   # True when `docker rm -f` finished cleanly within the bound.
+  # True when the container is gone: `docker rm -f` finished cleanly, or
+  # reported that no such container exists (the deadline hit during a pull,
+  # before anything was created). A hung or otherwise failed rm is false.
   def remove_container(name, cleanup_timeout)
-    ChangeProcess.run(Shellwords.join([ 'docker', 'rm', '-f', name ]), env: ENV.to_h, chdir: Dir.pwd,
-                                                                       timeout: cleanup_timeout, grace: 1).success?
+    result = ChangeProcess.run(Shellwords.join([ 'docker', 'rm', '-f', name ]), env: ENV.to_h, chdir: Dir.pwd,
+                                                                                timeout: cleanup_timeout, grace: 1)
+    result.success? || (!result.timed_out && result.output.match?(/no such container/i))
   rescue SystemCallError
     false
   end

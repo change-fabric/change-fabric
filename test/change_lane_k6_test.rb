@@ -66,6 +66,14 @@ class ChangeLaneK6Test < Minitest::Test
     assert_equal "/api/health", ChangeLaneK6.new(config, ctx).send(:env)["HEALTH_PATH"]
   end
 
+  # The deadline is the :long class unless the lane's DURATION needs more.
+  def test_deadline_covers_the_configured_duration
+    assert_equal 900, lane({}).send(:deadline_seconds)
+    assert_equal 900, lane("env" => { "DURATION" => "5m" }).send(:deadline_seconds)
+    assert_equal 3600 + 600 + 300, lane("env" => { "DURATION" => "1h10m" }).send(:deadline_seconds)
+    assert_equal 900, lane("env" => { "DURATION" => "soon" }).send(:deadline_seconds)
+  end
+
   def test_env_leaves_health_path_unset_without_a_boot_health_url
     config = ChangeConfig::LaneConfig.new("k6", {}, "/repo")
     ctx = Ctx.new("net", "http://app:3000", nil)

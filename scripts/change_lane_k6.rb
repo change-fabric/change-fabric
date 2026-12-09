@@ -110,8 +110,36 @@ class ChangeLaneK6 < ChangeLane
       env: env,
       mounts: { dir => '/work' },
       name: "#{ChangeDocker::RESOURCE_PREFIX}k6-#{SecureRandom.hex(4)}",
-      size: :long
+      timeout: deadline_seconds
     )
+  end
+
+  # Margin past the configured load duration for k6 start-up, the ramp-down
+  # and the summary export.
+  DEADLINE_MARGIN_S = 300
+
+  # The schema puts no cap on the load duration: the default script reads
+  # DURATION from the lane env (30s when unset). The deadline is the :long
+  # class (900 s), raised to DURATION plus DEADLINE_MARGIN_S when the lane
+  # sets a longer one. A project script that runs longer than 900 s without
+  # setting DURATION must set it, or it is killed as INFRA_FAILURE.
+  def deadline_seconds
+    long = ChangeDocker.size_seconds(:long)
+    seconds = k6_duration_seconds(env['DURATION'])
+    seconds ? [ long, seconds + DEADLINE_MARGIN_S ].max : long
+  end
+
+  # k6's duration string (`90s`, `10m`, `1h30m`, a bare number of seconds) in
+  # seconds; nil when unset or unreadable.
+  def k6_duration_seconds(value)
+    text = value.to_s.strip
+    return nil if text.empty?
+    return text.to_f if text.match?(/\A\d+(\.\d+)?\z/)
+
+    parts = text.scan(/(\d+(?:\.\d+)?)(ms|h|m|s)/)
+    return nil if parts.empty? || parts.map(&:join).join != text
+
+    parts.sum { |n, unit| n.to_f * { 'h' => 3600, 'm' => 60, 's' => 1, 'ms' => 0.001 }.fetch(unit) }
   end
 
   # Lane env, defaulting BASE_URL to the run's target so the default script has a
