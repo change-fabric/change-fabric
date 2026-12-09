@@ -1,0 +1,3183 @@
+# Test inventory: one entry per test/*_test.rb, keyed by file name.
+# scripts/test_manifest.rb loads and checks it; test/test_manifest_test.rb
+# fails a test file with no entry. scripts/test_run.rb runs the lanes and
+# scripts/test_shards.rb splits CI shards by weight_s.
+#
+# Fields:
+#   system     one of guards, approval, grants, critic, capture, installer,
+#              schema, compute, shared: the part of the toolkit the file guards.
+#   resources  what the file reaches: pure, subprocess, network, docker,
+#              browser, machine_global. machine_global means real HOME
+#              writes, fixed ports, git hooks, credentials or fixed /tmp paths.
+#              At run time CF_TEST_CAPS carries this list, and ChangeDocker
+#              raises UndeclaredResource for a file without docker.
+#   lane       container if docker or browser is listed; serial for
+#              machine_global, network, or anything not yet investigated;
+#              parallel only for pure or subprocess-only files. Lanes still
+#              run one after another in this phase.
+#   weight_s   seconds from one serial MacBook run (minitest -v), summed per
+#              file; a file not in that run gets 30.
+#   covers     source globs the file tests, for the changed-file selector.
+#   env_skip   optional. node: the file skips when the node or typescript
+#              toolchain is absent. On the MacBook baseline only
+#              test_signals_test.rb skipped for this (31 tests), so that
+#              baseline did not cover those tests.
+#   note       optional: why the file is serial, and whether it was measured.
+#
+# The first classification is from greps of each file and the test helpers
+# it requires, so it errs toward serial and container. Move a file to a
+# wider lane only with evidence.
+
+agent_contract_test.rb:
+  system: installer
+  resources: [subprocess]
+  lane: parallel
+  weight_s: 93.1
+  covers: [scripts/cf_host_hook.rb, scripts/skill_compiler.rb]
+agent_smoke_test.rb:
+  system: installer
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 0.1
+  covers: []
+  note: 'machine_global: home'
+approval_console_bind_patch_test.rb:
+  system: approval
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 6.6
+  covers: [scripts/approval_console.rb]
+  note: 'machine_global: home, hooks'
+approval_console_canonical_test.rb:
+  system: approval
+  resources: [pure]
+  lane: parallel
+  weight_s: 0.1
+  covers: [scripts/approval_console/canonical.rb, scripts/emit_digest.rb]
+approval_console_cbor_test.rb:
+  system: approval
+  resources: [pure]
+  lane: parallel
+  weight_s: 0.1
+  covers: [scripts/approval_console/cbor.rb]
+approval_console_claim_trust_test.rb:
+  system: approval
+  resources: [pure]
+  lane: parallel
+  weight_s: 0.1
+  covers: []
+approval_console_cli_test.rb:
+  system: approval
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 21.9
+  covers: [scripts/approval_console.rb, scripts/approval_console/terminal_prompt.rb, scripts/pulse_grants.rb]
+  note: 'machine_global: home, creds'
+approval_console_lambda_test.rb:
+  system: approval
+  resources: [machine_global]
+  lane: serial
+  weight_s: 0.2
+  covers: [scripts/change_pr_facts.rb]
+  note: 'machine_global: creds'
+approval_console_multi_console_test.rb:
+  system: approval
+  resources: [machine_global]
+  lane: serial
+  weight_s: 0.7
+  covers: [scripts/approval_console.rb]
+  note: 'machine_global: home, creds'
+approval_console_pages_test.rb:
+  system: approval
+  resources: [machine_global]
+  lane: serial
+  weight_s: 0.1
+  covers: [scripts/approval_console/canonical.rb]
+  note: 'machine_global: creds'
+approval_console_preview_scripts_test.rb:
+  system: approval
+  resources: [docker]
+  lane: container
+  weight_s: 14.0
+  covers: [scripts/approval_console/preview_a11y.rb, scripts/approval_console/preview_capture.rb]
+approval_console_preview_test.rb:
+  system: approval
+  resources: [network, machine_global]
+  lane: serial
+  weight_s: 0.1
+  covers: []
+  note: 'machine_global: port, creds'
+approval_console_recorder_test.rb:
+  system: approval
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 1.1
+  covers: [scripts/cf_project_identity.rb]
+  note: 'machine_global: home, creds'
+approval_console_redeploy_test.rb:
+  system: approval
+  resources: [subprocess]
+  lane: parallel
+  weight_s: 2.4
+  covers: []
+approval_console_remote_test.rb:
+  system: approval
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 7.1
+  covers: [scripts/approval_console.rb, scripts/approval_console/terminal_prompt.rb, scripts/change_approve.rb, scripts/change_gate_check.rb]
+  note: 'machine_global: home, creds'
+approval_console_totp_test.rb:
+  system: approval
+  resources: [pure]
+  lane: parallel
+  weight_s: 0.1
+  covers: [scripts/approval_console/totp.rb]
+approval_console_transitions_test.rb:
+  system: approval
+  resources: [subprocess, docker, browser, machine_global]
+  lane: container
+  weight_s: 16.5
+  covers: [scripts/change_docker.rb]
+  note: 'machine_global: creds'
+approval_console_verifier_test.rb:
+  system: approval
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 0.1
+  covers: [scripts/approval_console/canonical.rb, scripts/approval_console/proof_check.rb, scripts/approval_console/verifier.rb]
+  note: 'machine_global: creds'
+approval_watch_remind_test.rb:
+  system: approval
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 0.1
+  covers: [scripts/approval_watch_remind.rb]
+  note: 'machine_global: home, hooks'
+away_test.rb:
+  system: shared
+  resources: [machine_global]
+  lane: serial
+  weight_s: 0.1
+  covers: ['skills/away/**']
+  note: 'machine_global: home'
+b_roll_test.rb:
+  system: capture
+  resources: [subprocess, network, docker, machine_global]
+  lane: container
+  weight_s: 9.2
+  covers: [scripts/b_roll.rb, 'skills/b-roll/**']
+  note: 'machine_global: home'
+brainstorm_skill_test.rb:
+  system: critic
+  resources: [subprocess]
+  lane: parallel
+  weight_s: 0.1
+  covers: []
+branch_classify_test.rb:
+  system: guards
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 5.2
+  covers: [scripts/branch_classify.rb]
+  note: 'machine_global: home, hooks'
+browserless_js_test.rb:
+  system: capture
+  resources: [subprocess, docker, browser]
+  lane: container
+  weight_s: 0.3
+  covers: [scripts/browserless_js.rb, scripts/change_config.rb, scripts/change_lane_browserless.rb]
+  env_skip: [node]
+browserless_pdf_test.rb:
+  system: capture
+  resources: [docker, browser]
+  lane: container
+  weight_s: 0.1
+  covers: [scripts/browserless_pdf.rb]
+capture_evidence_test.rb:
+  system: capture
+  resources: [pure]
+  lane: parallel
+  weight_s: 0.1
+  covers: []
+cf_doctor_test.rb:
+  system: installer
+  resources: [subprocess, browser]
+  lane: container
+  weight_s: 13.5
+  covers: [install.rb, scripts/cf_cli.rb, scripts/cf_doctor.rb, scripts/cf_install_manifest.rb, scripts/model_roles.rb]
+cf_explore_docker_test.rb:
+  system: capture
+  resources: [subprocess, network, docker, browser]
+  lane: container
+  weight_s: 124.1
+  covers: [scripts/cf_explore.rb]
+  env_skip: [node]
+cf_explore_handoff_docker_test.rb:
+  system: capture
+  resources: [subprocess, network, docker, browser, machine_global]
+  lane: container
+  weight_s: 22.8
+  covers: [scripts/cf_explore.rb]
+  env_skip: [node]
+  note: 'machine_global: creds'
+cf_explore_handoff_test.rb:
+  system: capture
+  resources: [subprocess, docker, machine_global]
+  lane: container
+  weight_s: 26.4
+  covers: [scripts/cf_explore.rb, scripts/cf_explore_handoff.rb]
+  env_skip: [node]
+  note: 'machine_global: port'
+cf_explore_never_in_ci_test.rb:
+  system: capture
+  resources: [subprocess]
+  lane: parallel
+  weight_s: 1.8
+  covers: [scripts/cf_explore.rb, scripts/change_config.rb]
+cf_explore_test.rb:
+  system: capture
+  resources: [subprocess, network, docker, browser, machine_global]
+  lane: container
+  weight_s: 2.3
+  covers: [scripts/cf_explore.rb]
+  note: 'machine_global: port'
+cf_host_hook_test.rb:
+  system: guards
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 2.3
+  covers: [install.rb, scripts/away_guard.rb, scripts/cf_host_hook.rb, scripts/native_hook_install.rb, scripts/review_queue.rb, scripts/skill_registry.rb]
+  note: 'machine_global: home'
+cf_key_expiry_test.rb:
+  system: grants
+  resources: [pure]
+  lane: parallel
+  weight_s: 0.1
+  covers: [scripts/cf_key_expiry.rb]
+cf_keys_test.rb:
+  system: grants
+  resources: [machine_global]
+  lane: serial
+  weight_s: 8.1
+  covers: [scripts/cf_keys.rb]
+  note: 'machine_global: home'
+cf_pids_test.rb:
+  system: shared
+  resources: [pure]
+  lane: parallel
+  weight_s: 0.1
+  covers: [scripts/cf_pids.rb]
+cf_project_identity_test.rb:
+  system: shared
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 1.8
+  covers: [scripts/cf_project_identity.rb]
+  note: 'machine_global: home, hooks'
+cf_provider_error_test.rb:
+  system: shared
+  resources: [machine_global]
+  lane: serial
+  weight_s: 0.7
+  covers: [scripts/cf_provider_error.rb, scripts/walkthrough_env.rb]
+  note: 'machine_global: home'
+cf_provider_registry_test.rb:
+  system: shared
+  resources: [pure]
+  lane: parallel
+  weight_s: 0.1
+  covers: [scripts/cf_provider_registry.rb]
+cf_run_approved_test.rb:
+  system: shared
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 13.8
+  covers: [scripts/approval_console/recorder.rb, scripts/cf_run_approved.rb]
+  note: 'machine_global: home, creds'
+cf_runtime_test.rb:
+  system: shared
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 2.6
+  covers: [scripts/cf_runtime.rb]
+  note: 'machine_global: home'
+cf_secret_store_test.rb:
+  system: grants
+  resources: [machine_global]
+  lane: serial
+  weight_s: 0.1
+  covers: [scripts/cf_project_identity.rb, scripts/cf_secret_store.rb, scripts/inbox_remote.rb]
+  note: 'machine_global: home'
+cf_secrets_test.rb:
+  system: grants
+  resources: [machine_global]
+  lane: serial
+  weight_s: 6.5
+  covers: [scripts/cf_secrets.rb]
+  note: 'machine_global: home, fixed_tmp'
+cf_state_test.rb:
+  system: shared
+  resources: [pure]
+  lane: parallel
+  weight_s: 0.1
+  covers: [scripts/cf_state.rb]
+cf_version_check_test.rb:
+  system: installer
+  resources: [pure]
+  lane: parallel
+  weight_s: 0.1
+  covers: [scripts/cf_version_check.rb]
+change_approval_store_test.rb:
+  system: approval
+  resources: [pure]
+  lane: parallel
+  weight_s: 0.1
+  covers: [scripts/change_approval_store.rb]
+change_approve_test.rb:
+  system: shared
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 13.0
+  covers: [scripts/change_approve.rb]
+  note: 'machine_global: home, hooks, creds'
+change_apps_test.rb:
+  system: shared
+  resources: [subprocess]
+  lane: parallel
+  weight_s: 0.8
+  covers: [scripts/change_apps.rb]
+change_artifact_test.rb:
+  system: shared
+  resources: [subprocess, network, browser, machine_global]
+  lane: container
+  weight_s: 1.3
+  covers: [scripts/change_artifact.rb, scripts/change_artifact_bundle.rb, scripts/change_artifact_manifest.rb, scripts/change_artifact_publish.rb, scripts/change_artifact_templates.rb, scripts/change_artifact_view.rb, scripts/change_artifacts_config.rb, scripts/change_findings.rb, scripts/change_media.rb]
+  note: 'machine_global: creds, fixed_tmp'
+change_autopilot_store_test.rb:
+  system: guards
+  resources: [pure]
+  lane: serial
+  weight_s: 0.1
+  covers: [scripts/change_autopilot_store.rb]
+  note: 'serial by default: signals, fork or threads'
+change_autopilot_test.rb:
+  system: guards
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 16.4
+  covers: [install.rb, scripts/approval_console.rb, scripts/change_autopilot.rb]
+  note: 'machine_global: home, creds'
+change_backup_probe_gen_test.rb:
+  system: shared
+  resources: [subprocess]
+  lane: parallel
+  weight_s: 0.1
+  covers: [scripts/change_apps.rb, scripts/change_backup_probe_gen.rb]
+change_backup_test.rb:
+  system: shared
+  resources: [pure]
+  lane: parallel
+  weight_s: 0.6
+  covers: [scripts/change_backup.rb]
+change_boot_trust_test.rb:
+  system: guards
+  resources: [subprocess]
+  lane: parallel
+  weight_s: 0.1
+  covers: [scripts/change_boot.rb, scripts/change_process.rb]
+change_carve_out_store_test.rb:
+  system: guards
+  resources: [machine_global]
+  lane: serial
+  weight_s: 0.1
+  covers: [scripts/change_carve_out_store.rb]
+  note: 'machine_global: home'
+change_case_draft_test.rb:
+  system: capture
+  resources: [subprocess, browser, machine_global]
+  lane: container
+  weight_s: 33.5
+  covers: [scripts/change_case_draft.rb]
+  note: 'machine_global: creds'
+change_case_result_test.rb:
+  system: capture
+  resources: [pure]
+  lane: parallel
+  weight_s: 0.1
+  covers: [scripts/change_case_result.rb]
+change_case_selection_test.rb:
+  system: capture
+  resources: [subprocess]
+  lane: parallel
+  weight_s: 0.1
+  covers: [scripts/change_case_selection.rb, scripts/change_run.rb, scripts/change_suite.rb]
+change_changed_selection_test.rb:
+  system: shared
+  resources: [subprocess]
+  lane: parallel
+  weight_s: 4.0
+  covers: [scripts/change_case_selection.rb, scripts/change_run.rb, scripts/change_suite.rb]
+change_config_command_test.rb:
+  system: schema
+  resources: [pure]
+  lane: parallel
+  weight_s: 0.1
+  covers: [scripts/change_command_config.rb]
+change_config_test.rb:
+  system: schema
+  resources: [subprocess, docker, browser, machine_global]
+  lane: container
+  weight_s: 0.2
+  covers: [scripts/change_config.rb]
+  note: 'machine_global: home'
+change_config_testcases_test.rb:
+  system: schema
+  resources: [subprocess, browser, machine_global]
+  lane: container
+  weight_s: 0.1
+  covers: [scripts/change_config.rb, scripts/change_gate_store.rb, scripts/change_policy.rb]
+  note: 'machine_global: home'
+change_delivery_schema_test.rb:
+  system: schema
+  resources: [subprocess]
+  lane: parallel
+  weight_s: 0.3
+  covers: [scripts/change_apps.rb, scripts/change_delivery_schema.rb, scripts/change_schema.rb]
+change_delivery_test.rb:
+  system: shared
+  resources: [subprocess]
+  lane: parallel
+  weight_s: 9.8
+  covers: [scripts/change_delivery.rb]
+change_docker_deadline_test.rb:
+  system: capture
+  resources: [subprocess, docker]
+  lane: container
+  weight_s: 30
+  covers: [scripts/change_docker.rb]
+  note: 'unmeasured'
+change_docker_native_test.rb:
+  system: capture
+  resources: [subprocess, network, docker, browser, machine_global]
+  lane: container
+  weight_s: 2.3
+  covers: [scripts/b_roll.rb, scripts/change_docker.rb, scripts/ffmpeg_watchdog.rb, scripts/walkthrough_loudness.rb]
+  note: 'machine_global: port'
+change_docker_start_test.rb:
+  system: capture
+  resources: [subprocess, docker]
+  lane: container
+  weight_s: 30
+  covers: [scripts/change_docker.rb]
+  note: 'unmeasured'
+change_docker_test.rb:
+  system: capture
+  resources: [subprocess, network, docker, browser, machine_global]
+  lane: container
+  weight_s: 4.4
+  covers: [scripts/change_docker.rb]
+  note: 'machine_global: port, fixed_tmp'
+change_env_test.rb:
+  system: shared
+  resources: [pure]
+  lane: parallel
+  weight_s: 0.1
+  covers: [scripts/change_env.rb]
+change_findings_test.rb:
+  system: shared
+  resources: [browser]
+  lane: container
+  weight_s: 0.1
+  covers: [scripts/change_findings.rb]
+change_flags_protocol_test.rb:
+  system: shared
+  resources: [subprocess]
+  lane: serial
+  weight_s: 1.3
+  covers: [scripts/change_flags_fixture.rb, scripts/change_flags_protocol.rb]
+  note: 'serial by default: signals, fork or threads'
+change_flake_triage_test.rb:
+  system: shared
+  resources: [subprocess]
+  lane: parallel
+  weight_s: 0.6
+  covers: [scripts/change_flake_triage.rb, scripts/change_suite.rb, scripts/change_testcases_report.rb]
+change_flow_compiler_test.rb:
+  system: capture
+  resources: [subprocess, docker, browser, machine_global]
+  lane: container
+  weight_s: 1.7
+  covers: [scripts/change_config.rb, scripts/change_flow_compiler.rb, scripts/change_lane_browserless.rb, scripts/change_suite.rb]
+  env_skip: [node]
+  note: 'machine_global: creds'
+change_flow_run_test.rb:
+  system: capture
+  resources: [docker, browser, machine_global]
+  lane: container
+  weight_s: 0.1
+  covers: [scripts/change_flow_run.rb]
+  note: 'machine_global: port, creds'
+change_flow_waits_docker_test.rb:
+  system: capture
+  resources: [docker, browser]
+  lane: container
+  weight_s: 7.4
+  covers: [scripts/change_docker.rb, scripts/change_flow_compiler.rb]
+change_gate_check_trust_test.rb:
+  system: guards
+  resources: [subprocess, docker, machine_global]
+  lane: container
+  weight_s: 1.0
+  covers: [scripts/change_gate_check.rb, scripts/change_gate_store.rb]
+  note: 'machine_global: home, hooks'
+change_gate_store_test.rb:
+  system: guards
+  resources: [machine_global]
+  lane: serial
+  weight_s: 0.1
+  covers: [scripts/change_gate_store.rb]
+  note: 'machine_global: home'
+change_k6_narrative_test.rb:
+  system: capture
+  resources: [pure]
+  lane: parallel
+  weight_s: 0.1
+  covers: [scripts/change_k6_narrative.rb]
+change_lane_a11y_auth_test.rb:
+  system: capture
+  resources: [browser, machine_global]
+  lane: container
+  weight_s: 0.1
+  covers: [scripts/change_config.rb, scripts/change_lane_a11y.rb]
+  note: 'machine_global: creds'
+change_lane_a11y_status_guard_test.rb:
+  system: guards
+  resources: [subprocess, browser]
+  lane: container
+  weight_s: 0.1
+  covers: [scripts/change_config.rb, scripts/change_lane_a11y.rb]
+change_lane_basic_auth_test.rb:
+  system: capture
+  resources: [browser, machine_global]
+  lane: container
+  weight_s: 0.1
+  covers: [scripts/change_config.rb, scripts/change_lane_a11y.rb, scripts/change_lane_browserless.rb]
+  note: 'machine_global: creds'
+change_lane_browserless_auth_diagnostics_test.rb:
+  system: capture
+  resources: [subprocess, browser, machine_global]
+  lane: container
+  weight_s: 0.1
+  covers: [scripts/change_config.rb, scripts/change_lane_browserless.rb]
+  note: 'machine_global: creds'
+change_lane_browserless_auth_figma_test.rb:
+  system: capture
+  resources: [docker, browser, machine_global]
+  lane: container
+  weight_s: 0.1
+  covers: [scripts/change_config.rb, scripts/change_figma.rb, scripts/change_lane_browserless.rb]
+  note: 'machine_global: creds'
+change_lane_browserless_per_viewport_test.rb:
+  system: capture
+  resources: [subprocess, browser]
+  lane: container
+  weight_s: 0.1
+  covers: [scripts/change_config.rb, scripts/change_lane_browserless.rb]
+change_lane_browserless_recording_test.rb:
+  system: capture
+  resources: [browser]
+  lane: container
+  weight_s: 0.1
+  covers: [scripts/change_config.rb, scripts/change_lane_browserless.rb, scripts/change_media.rb]
+change_lane_browserless_timing_test.rb:
+  system: capture
+  resources: [docker, browser]
+  lane: container
+  weight_s: 0.1
+  covers: [scripts/change_config.rb, scripts/change_lane_browserless.rb]
+change_lane_command_test.rb:
+  system: capture
+  resources: [subprocess]
+  lane: parallel
+  weight_s: 0.1
+  covers: [scripts/change_artifact_publish.rb, scripts/change_lane_command.rb, scripts/change_run.rb, scripts/change_trust.rb]
+change_lane_determinism_test.rb:
+  system: capture
+  resources: [docker, browser]
+  lane: container
+  weight_s: 0.1
+  covers: [scripts/change_config.rb, scripts/change_lane_a11y.rb, scripts/change_lane_browserless.rb]
+change_lane_k6_test.rb:
+  system: capture
+  resources: [subprocess, docker, browser, machine_global]
+  lane: container
+  weight_s: 0.1
+  covers: [scripts/change_config.rb, scripts/change_lane_k6.rb]
+  note: 'machine_global: port'
+change_lane_redirect_test.rb:
+  system: capture
+  resources: [browser]
+  lane: container
+  weight_s: 0.1
+  covers: [scripts/change_config.rb, scripts/change_lane_a11y.rb, scripts/change_lane_browserless.rb]
+change_lane_testcases_playwright_docker_test.rb:
+  system: capture
+  resources: [subprocess, network, docker, browser]
+  lane: container
+  weight_s: 49.9
+  covers: [scripts/change_config.rb, scripts/change_docker.rb, scripts/change_lane_testcases.rb]
+change_lane_testcases_playwright_test.rb:
+  system: capture
+  resources: [subprocess, docker, browser, machine_global]
+  lane: container
+  weight_s: 2.9
+  covers: [scripts/cf_doctor.rb, scripts/change_config.rb, scripts/change_lane_testcases.rb, scripts/change_lane_testcases_playwright.rb, scripts/change_testcases_report.rb]
+  note: 'machine_global: port'
+change_lane_testcases_test.rb:
+  system: capture
+  resources: [subprocess, docker, browser]
+  lane: container
+  weight_s: 1.4
+  covers: [install.rb, scripts/change_config.rb, scripts/change_lane_testcases.rb, scripts/change_run.rb]
+  env_skip: [node]
+change_lane_zap_full_test.rb:
+  system: capture
+  resources: [docker]
+  lane: container
+  weight_s: 30
+  covers: [scripts/change_config.rb, scripts/change_lane_zap.rb]
+  note: 'unmeasured'
+change_lane_zap_targets_test.rb:
+  system: capture
+  resources: [subprocess, docker, browser]
+  lane: container
+  weight_s: 0.1
+  covers: [scripts/change_config.rb, scripts/change_lane_zap.rb]
+change_local_tls_test.rb:
+  system: shared
+  resources: [machine_global]
+  lane: serial
+  weight_s: 0.1
+  covers: [scripts/change_flow_compiler.rb, scripts/change_local_tls.rb]
+  note: 'machine_global: port'
+change_maintenance_test.rb:
+  system: shared
+  resources: [subprocess]
+  lane: parallel
+  weight_s: 39.3
+  covers: [scripts/change_maintenance.rb]
+change_measured_shapes_docker_test.rb:
+  system: capture
+  resources: [docker, browser]
+  lane: container
+  weight_s: 66.1
+  covers: [scripts/change_docker.rb, scripts/change_flow_compiler.rb, scripts/change_suite.rb]
+change_merge_guard_test.rb:
+  system: guards
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 150.4
+  covers: [scripts/change_gate_store.rb, scripts/change_merge_guard.rb, scripts/change_override_store.rb]
+  note: 'machine_global: home, creds'
+change_override_store_test.rb:
+  system: guards
+  resources: [machine_global]
+  lane: serial
+  weight_s: 0.1
+  covers: [scripts/change_override_store.rb]
+  note: 'machine_global: home'
+change_override_test.rb:
+  system: guards
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 1.0
+  covers: [scripts/change_override.rb, scripts/change_override_store.rb]
+  note: 'machine_global: home, creds'
+change_policy_authority_test.rb:
+  system: guards
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 11.8
+  covers: [scripts/change_policy.rb]
+  note: 'machine_global: home, hooks'
+change_policy_source_test.rb:
+  system: guards
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 13.2
+  covers: []
+  note: 'machine_global: home, hooks, fixed_tmp'
+change_policy_test.rb:
+  system: guards
+  resources: [subprocess]
+  lane: parallel
+  weight_s: 2.8
+  covers: [scripts/change_policy.rb]
+change_pr_facts_test.rb:
+  system: shared
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 30.1
+  covers: [scripts/change_pr_facts.rb]
+  note: 'machine_global: home'
+change_process_test.rb:
+  system: shared
+  resources: [subprocess, docker]
+  lane: container
+  weight_s: 3.4
+  covers: [scripts/change_docker.rb, scripts/change_process.rb]
+change_prod_approve_test.rb:
+  system: guards
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 2.2
+  covers: [scripts/change_prod_approve.rb, scripts/change_prod_gate.rb]
+  note: 'machine_global: home, hooks'
+change_prod_autopilot_ref_test.rb:
+  system: guards
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 2.3
+  covers: [scripts/approval_console.rb, scripts/change_autopilot.rb, scripts/change_prod_autopilot_ref.rb]
+  note: 'machine_global: home, hooks, creds'
+change_prod_classes_test.rb:
+  system: guards
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 0.2
+  covers: [scripts/change_apps.rb, scripts/change_prod_classes.rb]
+  note: 'machine_global: home, hooks'
+change_prod_envelope_test.rb:
+  system: guards
+  resources: [pure]
+  lane: parallel
+  weight_s: 0.1
+  covers: [scripts/change_prod_envelope.rb]
+change_prod_gate_autopilot_test.rb:
+  system: guards
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 20.0
+  covers: [scripts/change_prod_gate.rb]
+  note: 'machine_global: home, hooks, creds'
+change_prod_gate_test.rb:
+  system: guards
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 23.2
+  covers: [scripts/change_prod_gate.rb]
+  note: 'machine_global: home, hooks, creds'
+change_prod_recovery_test.rb:
+  system: guards
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 0.6
+  covers: [scripts/change_prod_recovery.rb]
+  note: 'machine_global: home, hooks'
+change_prod_redeploy_test.rb:
+  system: guards
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 0.7
+  covers: [scripts/change_prod_redeploy.rb, scripts/change_prod_schema.rb]
+  note: 'machine_global: home, hooks'
+change_prod_request_test.rb:
+  system: guards
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 5.0
+  covers: [scripts/change_prod_gate.rb, scripts/change_prod_request.rb]
+  note: 'machine_global: home, hooks'
+change_prod_runner_gen_test.rb:
+  system: guards
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 0.2
+  covers: [scripts/change_prod_runner_gen.rb]
+  note: 'machine_global: creds'
+change_prod_schema_test.rb:
+  system: schema
+  resources: [pure]
+  lane: parallel
+  weight_s: 0.3
+  covers: [scripts/change_apps.rb, scripts/change_prod_envelope.rb, scripts/change_prod_runner_gen.rb, scripts/change_prod_schema.rb, scripts/change_schema.rb]
+change_prod_sql_test.rb:
+  system: guards
+  resources: [pure]
+  lane: parallel
+  weight_s: 0.1
+  covers: [scripts/change_prod_sql.rb]
+change_prod_store_test.rb:
+  system: guards
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 2.3
+  covers: [scripts/change_prod_store.rb]
+  note: 'machine_global: home, hooks'
+change_reconcile_gen_test.rb:
+  system: shared
+  resources: [pure]
+  lane: parallel
+  weight_s: 0.1
+  covers: [scripts/change_apps.rb, scripts/change_reconcile_gen.rb]
+change_release_store_test.rb:
+  system: guards
+  resources: [machine_global]
+  lane: serial
+  weight_s: 0.1
+  covers: [scripts/change_release_store.rb]
+  note: 'machine_global: home'
+change_report_test.rb:
+  system: shared
+  resources: [browser]
+  lane: container
+  weight_s: 0.1
+  covers: [scripts/change_findings.rb, scripts/change_report.rb]
+change_route_states_test.rb:
+  system: capture
+  resources: [subprocess, docker, browser]
+  lane: container
+  weight_s: 2.2
+  covers: [scripts/change_config.rb, scripts/change_docker.rb, scripts/change_lane_browserless.rb, scripts/change_route_states.rb]
+  env_skip: [node]
+change_run_schedule_test.rb:
+  system: shared
+  resources: [subprocess, docker, machine_global]
+  lane: container
+  weight_s: 30
+  covers: [scripts/change_gate_check.rb, scripts/change_run.rb, scripts/change_schedule_store.rb]
+  note: 'machine_global: home, hooks, fixed_tmp; unmeasured'
+change_run_test.rb:
+  system: shared
+  resources: [subprocess, docker, browser, machine_global]
+  lane: container
+  weight_s: 2.5
+  covers: [scripts/change_gate_store.rb, scripts/change_run.rb]
+  note: 'machine_global: home, hooks, fixed_tmp'
+change_schedule_config_test.rb:
+  system: shared
+  resources: [pure]
+  lane: parallel
+  weight_s: 0.1
+  covers: [scripts/change_apps.rb, scripts/change_config.rb, scripts/change_schedule_config.rb]
+change_schedule_store_test.rb:
+  system: shared
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 0.2
+  covers: [scripts/change_schedule_store.rb]
+  note: 'machine_global: home, hooks'
+change_schema_spec_test.rb:
+  system: schema
+  resources: [subprocess]
+  lane: parallel
+  weight_s: 0.1
+  covers: [scripts/change_schema.rb]
+change_screenshot_capture_test.rb:
+  system: capture
+  resources: [subprocess, docker, browser, machine_global]
+  lane: container
+  weight_s: 0.2
+  covers: [scripts/change_config.rb, scripts/change_screenshot_capture.rb]
+  env_skip: [node]
+  note: 'machine_global: creds'
+change_screenshot_test.rb:
+  system: capture
+  resources: [docker, browser, machine_global]
+  lane: container
+  weight_s: 0.1
+  covers: [scripts/change_screenshot.rb]
+  note: 'machine_global: port'
+change_screenshot_upload_test.rb:
+  system: capture
+  resources: [subprocess, network]
+  lane: serial
+  weight_s: 0.1
+  covers: [scripts/change_screenshot_upload.rb]
+  note: 'serial by default: network'
+change_selector_suggestions_docker_test.rb:
+  system: capture
+  resources: [docker, browser]
+  lane: container
+  weight_s: 20.2
+  covers: [scripts/change_docker.rb, scripts/change_flow_compiler.rb, scripts/change_selector_suggestions.rb]
+change_selector_suggestions_test.rb:
+  system: shared
+  resources: [docker, machine_global]
+  lane: container
+  weight_s: 1.5
+  covers: [scripts/change_selector_suggestions.rb]
+  note: 'machine_global: creds'
+change_stale_content_check_test.rb:
+  system: shared
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 2.2
+  covers: [scripts/change_stale_content_check.rb]
+  note: 'machine_global: home, hooks'
+change_step_timing_test.rb:
+  system: capture
+  resources: [subprocess, browser]
+  lane: container
+  weight_s: 1.3
+  covers: [scripts/change_config.rb, scripts/change_findings.rb, scripts/change_flow_compiler.rb, scripts/change_lane_testcases.rb, scripts/change_report.rb, scripts/change_run.rb, scripts/change_suite.rb]
+  env_skip: [node]
+change_suite_render_test.rb:
+  system: compute
+  resources: [pure]
+  lane: parallel
+  weight_s: 0.1
+  covers: [scripts/change_suite.rb, scripts/change_suite_render.rb]
+change_suite_schema_spec_test.rb:
+  system: schema
+  resources: [subprocess]
+  lane: parallel
+  weight_s: 0.1
+  covers: [install.rb, scripts/change_suite.rb, scripts/change_suite_schema.rb]
+change_tag_guard_test.rb:
+  system: guards
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 28.5
+  covers: [scripts/change_tag_guard.rb]
+  note: 'machine_global: home, hooks, creds'
+change_tag_refs_test.rb:
+  system: guards
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 4.9
+  covers: [scripts/change_tag_refs.rb]
+  note: 'machine_global: home, hooks'
+change_testcases_evidence_docker_test.rb:
+  system: capture
+  resources: [docker, browser]
+  lane: container
+  weight_s: 19.5
+  covers: [scripts/change_config.rb, scripts/change_docker.rb, scripts/change_lane_testcases.rb]
+change_testcases_evidence_test.rb:
+  system: capture
+  resources: [pure]
+  lane: parallel
+  weight_s: 0.1
+  covers: [scripts/change_testcases_evidence.rb]
+change_testcases_migrate_test.rb:
+  system: capture
+  resources: [browser]
+  lane: container
+  weight_s: 1.0
+  covers: [scripts/change_testcases_migrate.rb, scripts/incident_report.rb, scripts/overnight_plan.rb]
+change_testcases_personas_test.rb:
+  system: capture
+  resources: [pure]
+  lane: serial
+  weight_s: 0.1
+  covers: [scripts/change_testcases_personas.rb]
+  note: 'serial by default: signals, fork or threads'
+change_testcases_report_test.rb:
+  system: capture
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 0.1
+  covers: [scripts/change_testcases_report.rb]
+  note: 'machine_global: home'
+change_trust_files_test.rb:
+  system: guards
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 15.7
+  covers: [scripts/change_config.rb, scripts/change_trust.rb, scripts/change_trust_files.rb]
+  note: 'machine_global: home, hooks'
+change_trust_test.rb:
+  system: guards
+  resources: [subprocess, docker, machine_global]
+  lane: container
+  weight_s: 9.3
+  covers: [scripts/change_trust.rb]
+  note: 'machine_global: home, hooks'
+change_verdict_test.rb:
+  system: guards
+  resources: [pure]
+  lane: parallel
+  weight_s: 0.1
+  covers: [scripts/change_verdict.rb]
+change_visual_baseline_docker_test.rb:
+  system: capture
+  resources: [subprocess, docker, browser]
+  lane: container
+  weight_s: 54.6
+  covers: [scripts/change_docker.rb, scripts/change_flow_compiler.rb, scripts/change_visual_baseline.rb]
+change_visual_baseline_test.rb:
+  system: capture
+  resources: [docker]
+  lane: container
+  weight_s: 0.1
+  covers: [scripts/change_flow_compiler.rb, scripts/change_suite.rb, scripts/change_visual_baseline.rb]
+changed_tests_test.rb:
+  system: shared
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 1.3
+  covers: [scripts/changed_tests.rb]
+  note: 'machine_global: home, hooks'
+chart_lint_test.rb:
+  system: capture
+  resources: [docker]
+  lane: container
+  weight_s: 0.5
+  covers: [scripts/chart_lint.rb]
+chart_render_test.rb:
+  system: compute
+  resources: [pure]
+  lane: parallel
+  weight_s: 0.1
+  covers: [scripts/chart_render.rb]
+ci_local_test.rb:
+  system: shared
+  resources: [subprocess]
+  lane: parallel
+  weight_s: 0.9
+  covers: [scripts/ci_local.rb]
+client_name_guard_test.rb:
+  system: guards
+  resources: [machine_global]
+  lane: serial
+  weight_s: 0.1
+  covers: [scripts/client_name_guard.rb]
+  note: 'machine_global: home'
+cloud_icons_test.rb:
+  system: compute
+  resources: [docker, machine_global]
+  lane: container
+  weight_s: 0.1
+  covers: [scripts/cloud_icons.rb]
+  note: 'machine_global: fixed_tmp'
+code_review_skill_test.rb:
+  system: guards
+  resources: [subprocess]
+  lane: parallel
+  weight_s: 0.1
+  covers: [scripts/plan_check.rb]
+color_check_test.rb:
+  system: capture
+  resources: [subprocess, docker, browser]
+  lane: container
+  weight_s: 253.9
+  covers: [scripts/change_docker.rb, scripts/color_check.rb]
+color_compile_test.rb:
+  system: capture
+  resources: [docker, machine_global]
+  lane: container
+  weight_s: 0.1
+  covers: [scripts/change_docker.rb, scripts/color_compile.rb]
+  note: 'machine_global: fixed_tmp'
+color_math_test.rb:
+  system: capture
+  resources: [pure]
+  lane: parallel
+  weight_s: 0.1
+  covers: [scripts/color_math.rb]
+color_tokens_test.rb:
+  system: capture
+  resources: [pure]
+  lane: parallel
+  weight_s: 0.1
+  covers: [scripts/color_tokens.rb]
+ctx_expiry_test.rb:
+  system: shared
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 5.0
+  covers: [scripts/ctx_expiry.rb]
+  note: 'machine_global: home, hooks'
+ctx_length_test.rb:
+  system: shared
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 0.1
+  covers: []
+  note: 'machine_global: home, hooks'
+ctx_paths_test.rb:
+  system: shared
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 0.1
+  covers: [scripts/ctx_paths.rb]
+  note: 'machine_global: home, hooks, fixed_tmp'
+ctx_retention_test.rb:
+  system: shared
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 0.3
+  covers: [scripts/ctx_retention.rb]
+  note: 'machine_global: home, hooks'
+ctx_store_test.rb:
+  system: shared
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 0.1
+  covers: [scripts/ctx_store.rb]
+  note: 'machine_global: home, hooks'
+ctx_surface_test.rb:
+  system: shared
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 0.1
+  covers: [scripts/ctx_surface.rb]
+  note: 'machine_global: home, hooks'
+deep_research_cli_test.rb:
+  system: shared
+  resources: [pure]
+  lane: parallel
+  weight_s: 0.1
+  covers: []
+deep_research_parse_test.rb:
+  system: shared
+  resources: [pure]
+  lane: parallel
+  weight_s: 0.1
+  covers: [scripts/deep_research_parse.rb]
+deep_research_prompt_test.rb:
+  system: shared
+  resources: [subprocess]
+  lane: parallel
+  weight_s: 0.1
+  covers: [scripts/deep_research_prompt.rb]
+deep_research_schema_test.rb:
+  system: schema
+  resources: [pure]
+  lane: parallel
+  weight_s: 0.1
+  covers: [scripts/deep_research_schema.rb]
+deep_research_store_test.rb:
+  system: shared
+  resources: [pure]
+  lane: parallel
+  weight_s: 0.1
+  covers: [scripts/deep_research_store.rb]
+deep_research_verify_test.rb:
+  system: shared
+  resources: [pure]
+  lane: parallel
+  weight_s: 0.1
+  covers: [scripts/deep_research_verify.rb]
+deferred_caller_test.rb:
+  system: shared
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 2.7
+  covers: [scripts/image.rb]
+  note: 'machine_global: home'
+design_config_test.rb:
+  system: capture
+  resources: [browser]
+  lane: container
+  weight_s: 0.1
+  covers: [scripts/design_config.rb]
+design_parity_test.rb:
+  system: capture
+  resources: [pure]
+  lane: parallel
+  weight_s: 0.1
+  covers: [scripts/design_parity.rb, scripts/design_tokens.rb]
+design_tokens_test.rb:
+  system: capture
+  resources: [subprocess, docker]
+  lane: container
+  weight_s: 0.1
+  covers: [scripts/design_tokens.rb]
+desktop_wm_selector_test.rb:
+  system: installer
+  resources: [pure]
+  lane: parallel
+  weight_s: 0.1
+  covers: []
+diagram_lint_test.rb:
+  system: capture
+  resources: [subprocess, docker, browser]
+  lane: container
+  weight_s: 131.1
+  covers: [scripts/diagram_lint.rb]
+diagram_measure_test.rb:
+  system: capture
+  resources: [docker, browser]
+  lane: container
+  weight_s: 17.1
+  covers: [scripts/diagram_lint.rb, scripts/diagram_measure.rb]
+diagram_palette_test.rb:
+  system: capture
+  resources: [pure]
+  lane: parallel
+  weight_s: 0.1
+  covers: [scripts/diagram_palette.rb]
+diagram_provider_test.rb:
+  system: capture
+  resources: [subprocess, docker, browser]
+  lane: container
+  weight_s: 37.8
+  covers: [scripts/diagram_lint.rb]
+diagram_render_test.rb:
+  system: compute
+  resources: [docker, browser]
+  lane: container
+  weight_s: 0.1
+  covers: [scripts/diagram_render.rb]
+diagram_svg_test.rb:
+  system: capture
+  resources: [pure]
+  lane: parallel
+  weight_s: 1.0
+  covers: [scripts/diagram_svg.rb]
+diagram_text_fit_test.rb:
+  system: capture
+  resources: [pure]
+  lane: parallel
+  weight_s: 0.1
+  covers: [scripts/diagram_text_fit.rb, scripts/walkthrough_diagram.rb]
+docker_doctrine_guard_test.rb:
+  system: guards
+  resources: [docker]
+  lane: container
+  weight_s: 0.1
+  covers: [scripts/docker_doctrine_guard.rb]
+docker_probe_timeout_test.rb:
+  system: capture
+  resources: [subprocess, docker]
+  lane: container
+  weight_s: 1.5
+  covers: [scripts/change_docker.rb, scripts/resource_probe.rb]
+docs_check_test.rb:
+  system: schema
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 0.3
+  covers: [scripts/docs_check.rb]
+  note: 'machine_global: home, hooks'
+doctrine_digest_test.rb:
+  system: shared
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 0.1
+  covers: [scripts/doctrine_digest.rb]
+  note: 'machine_global: home, hooks'
+doctrine_level_test.rb:
+  system: shared
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 0.6
+  covers: [install.rb]
+  note: 'machine_global: home, hooks'
+doctrine_review_surface_test.rb:
+  system: guards
+  resources: [machine_global]
+  lane: serial
+  weight_s: 0.1
+  covers: [scripts/doctrine_review_surface.rb, scripts/triage/inbox_items.rb]
+  note: 'machine_global: home'
+drive_lane_prompts_test.rb:
+  system: capture
+  resources: [subprocess]
+  lane: parallel
+  weight_s: 0.2
+  covers: [scripts/model_roles.rb]
+  env_skip: [node]
+drive_simplicity_lane_test.rb:
+  system: capture
+  resources: [pure]
+  lane: parallel
+  weight_s: 0.1
+  covers: []
+drive_test_signals_lane_test.rb:
+  system: capture
+  resources: [subprocess]
+  lane: parallel
+  weight_s: 0.1
+  covers: []
+drive_thorough_template_test.rb:
+  system: critic
+  resources: [subprocess]
+  lane: parallel
+  weight_s: 0.1
+  covers: [scripts/plan_check.rb]
+elevenlabs_test.rb:
+  system: capture
+  resources: [machine_global]
+  lane: serial
+  weight_s: 93.7
+  covers: [scripts/elevenlabs.rb]
+  note: 'machine_global: home'
+emit_digest_test.rb:
+  system: shared
+  resources: [pure]
+  lane: parallel
+  weight_s: 0.1
+  covers: [scripts/emit_digest.rb, scripts/walkthrough_cache.rb]
+enroll_install_layout_test.rb:
+  system: grants
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 4.9
+  covers: []
+  note: 'machine_global: home'
+enroll_skill_test.rb:
+  system: grants
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 0.1
+  covers: []
+  note: 'machine_global: home'
+epic_check_test.rb:
+  system: shared
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 0.1
+  covers: [scripts/epic_check.rb]
+  note: 'machine_global: home, hooks'
+epic_drift_test.rb:
+  system: shared
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 0.1
+  covers: [scripts/epic_drift.rb]
+  note: 'machine_global: home, hooks'
+epic_graph_test.rb:
+  system: shared
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 0.1
+  covers: [scripts/epic_graph.rb]
+  note: 'machine_global: home, hooks'
+epic_replan_test.rb:
+  system: critic
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 1.2
+  covers: [scripts/epic_replan.rb]
+  note: 'machine_global: home, hooks'
+epic_skill_test.rb:
+  system: installer
+  resources: [subprocess]
+  lane: parallel
+  weight_s: 0.1
+  covers: []
+epic_status_test.rb:
+  system: shared
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 0.7
+  covers: [scripts/epic_status.rb]
+  note: 'machine_global: home, hooks'
+epic_store_test.rb:
+  system: shared
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 0.1
+  covers: [scripts/epic_store.rb]
+  note: 'machine_global: home, hooks'
+execution_config_schema_test.rb:
+  system: schema
+  resources: [machine_global]
+  lane: serial
+  weight_s: 0.1
+  covers: [scripts/execution_config_schema.rb, scripts/tracker_policy.rb]
+  note: 'machine_global: home'
+explain_skill_test.rb:
+  system: critic
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 0.1
+  covers: []
+  note: 'machine_global: home'
+explainer_check_test.rb:
+  system: critic
+  resources: [pure]
+  lane: parallel
+  weight_s: 0.1
+  covers: [scripts/explainer_check.rb]
+explainer_quiz_test.rb:
+  system: critic
+  resources: [pure]
+  lane: parallel
+  weight_s: 6.7
+  covers: [scripts/explainer_quiz.rb]
+explainer_render_docker_test.rb:
+  system: compute
+  resources: [docker, browser]
+  lane: container
+  weight_s: 7.2
+  covers: [scripts/change_docker.rb, scripts/explainer_render.rb]
+explainer_render_test.rb:
+  system: compute
+  resources: [machine_global]
+  lane: serial
+  weight_s: 0.2
+  covers: [scripts/explainer_render.rb]
+  note: 'machine_global: home'
+explainer_sources_test.rb:
+  system: critic
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 0.1
+  covers: [scripts/explainer_sources.rb]
+  note: 'machine_global: home, fixed_tmp'
+fail_before_fix_test.rb:
+  system: shared
+  resources: [subprocess, browser, machine_global]
+  lane: container
+  weight_s: 14.0
+  covers: [scripts/fail_before_fix.rb]
+  note: 'machine_global: home, hooks'
+ffmpeg_square_docker_test.rb:
+  system: capture
+  resources: [subprocess, docker]
+  lane: container
+  weight_s: 3.0
+  covers: [scripts/change_docker.rb, scripts/ffmpeg_square.rb, scripts/walkthrough_ffmpeg.rb]
+ffmpeg_watchdog_test.rb:
+  system: capture
+  resources: [docker]
+  lane: container
+  weight_s: 0.6
+  covers: [scripts/ffmpeg_watchdog.rb]
+figma_url_test.rb:
+  system: capture
+  resources: [subprocess]
+  lane: parallel
+  weight_s: 0.3
+  covers: [scripts/figma_url.rb]
+force_push_guard_test.rb:
+  system: guards
+  resources: [subprocess]
+  lane: parallel
+  weight_s: 0.3
+  covers: [scripts/force_push_guard.rb]
+frame_clock_test.rb:
+  system: capture
+  resources: [subprocess, browser]
+  lane: container
+  weight_s: 1.9
+  covers: [scripts/browserless_js.rb]
+  env_skip: [node]
+frame_video_test.rb:
+  system: capture
+  resources: [subprocess, docker, browser, machine_global]
+  lane: container
+  weight_s: 5.9
+  covers: [scripts/frame_video.rb]
+  note: 'machine_global: fixed_tmp'
+full_auto_default_test.rb:
+  system: shared
+  resources: [pure]
+  lane: parallel
+  weight_s: 0.1
+  covers: [scripts/plan_check.rb]
+gh_stdout_only_test.rb:
+  system: shared
+  resources: [pure]
+  lane: parallel
+  weight_s: 1.3
+  covers: [scripts/change_policy.rb, scripts/change_pr_facts.rb, scripts/change_prod_redeploy.rb, scripts/merge_confirmation.rb, scripts/stack_watch.rb]
+glyph_guard_test.rb:
+  system: guards
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 0.2
+  covers: [scripts/glyph_guard.rb]
+  note: 'machine_global: home, hooks'
+guard_events_test.rb:
+  system: guards
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 1.2
+  covers: [scripts/guard_events.rb]
+  note: 'machine_global: home, hooks'
+guarded_command_test.rb:
+  system: guards
+  resources: [machine_global]
+  lane: serial
+  weight_s: 0.1
+  covers: [scripts/guarded_command.rb]
+  note: 'machine_global: fixed_tmp'
+hang_watchdog_per_test_test.rb:
+  system: shared
+  resources: [subprocess, docker]
+  lane: container
+  weight_s: 30
+  covers: []
+  note: 'unmeasured'
+hang_watchdog_test.rb:
+  system: shared
+  resources: [subprocess, network]
+  lane: serial
+  weight_s: 3.0
+  covers: []
+  note: 'serial by default: network'
+history_scrub_test.rb:
+  system: guards
+  resources: [pure]
+  lane: parallel
+  weight_s: 0.1
+  covers: [scripts/history_scrub.rb]
+home_fixture_test.rb:
+  system: installer
+  resources: [machine_global]
+  lane: serial
+  weight_s: 0.1
+  covers: [scripts/cf_secret_store.rb]
+  note: 'machine_global: home'
+hook_event_record_test.rb:
+  system: guards
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 0.1
+  covers: [scripts/hook_event.rb]
+  note: 'machine_global: home, hooks'
+host_capabilities_test.rb:
+  system: installer
+  resources: [pure]
+  lane: parallel
+  weight_s: 0.1
+  covers: [scripts/host_capabilities.rb]
+image_plate_test.rb:
+  system: capture
+  resources: [subprocess, network, docker, machine_global]
+  lane: container
+  weight_s: 38.0
+  covers: [scripts/image_plate.rb, scripts/key_project.rb]
+  env_skip: [node]
+  note: 'machine_global: home'
+image_test.rb:
+  system: capture
+  resources: [subprocess, network, machine_global]
+  lane: serial
+  weight_s: 5.9
+  covers: [scripts/image.rb, scripts/key_project.rb, 'skills/image/**']
+  note: 'machine_global: home'
+image_text_mode_test.rb:
+  system: capture
+  resources: [pure]
+  lane: parallel
+  weight_s: 0.1
+  covers: [scripts/image_text_mode.rb]
+imagine_paths_test.rb:
+  system: capture
+  resources: [machine_global]
+  lane: serial
+  weight_s: 0.1
+  covers: [scripts/imagine_paths.rb]
+  note: 'machine_global: home'
+inbox_paths_test.rb:
+  system: shared
+  resources: [machine_global]
+  lane: serial
+  weight_s: 0.1
+  covers: [scripts/inbox_paths.rb]
+  note: 'machine_global: home, fixed_tmp'
+inbox_prompt_hook_test.rb:
+  system: guards
+  resources: [machine_global]
+  lane: serial
+  weight_s: 0.1
+  covers: [scripts/inbox_prompt_hook.rb, scripts/inbox_store.rb]
+  note: 'machine_global: home'
+inbox_remote_lambda_test.rb:
+  system: compute
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 0.1
+  covers: [scripts/inbox_remote.rb, scripts/inbox_remote/memory_dynamo.rb, scripts/inbox_remote/server.rb]
+  note: 'machine_global: creds'
+inbox_remote_onboard_test.rb:
+  system: compute
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 0.1
+  covers: [scripts/inbox_remote_onboard.rb]
+  note: 'machine_global: home'
+inbox_remote_sync_test.rb:
+  system: compute
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 0.4
+  covers: [scripts/cf_secret_store.rb, scripts/inbox_remote_sync.rb, scripts/inbox_store.rb]
+  note: 'machine_global: home'
+inbox_remote_test.rb:
+  system: compute
+  resources: [network, machine_global]
+  lane: serial
+  weight_s: 0.1
+  covers: [scripts/inbox_remote.rb, 'scripts/inbox_remote/**']
+  note: 'machine_global: home'
+inbox_roster_test.rb:
+  system: shared
+  resources: [pure]
+  lane: parallel
+  weight_s: 0.1
+  covers: [scripts/inbox_roster.rb]
+inbox_store_test.rb:
+  system: shared
+  resources: [machine_global]
+  lane: serial
+  weight_s: 0.1
+  covers: [scripts/inbox_remote_sync.rb, scripts/inbox_store.rb]
+  note: 'machine_global: home'
+incident_report_test.rb:
+  system: shared
+  resources: [subprocess, network, docker, machine_global]
+  lane: container
+  weight_s: 17.4
+  covers: [scripts/incident_report.rb, scripts/roast.rb]
+  env_skip: [node]
+  note: 'machine_global: home, hooks, creds, fixed_tmp'
+incident_skill_test.rb:
+  system: installer
+  resources: [subprocess]
+  lane: parallel
+  weight_s: 0.1
+  covers: [scripts/incident_store.rb]
+incident_store_test.rb:
+  system: shared
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 81.1
+  covers: [scripts/incident_store.rb]
+  note: 'machine_global: home, hooks'
+install_matchers_test.rb:
+  system: installer
+  resources: [subprocess, docker, machine_global]
+  lane: container
+  weight_s: 21.7
+  covers: [scripts/hook_event.rb, scripts/review_stage1.rb]
+  note: 'machine_global: home, hooks'
+install_providers_test.rb:
+  system: installer
+  resources: [subprocess]
+  lane: parallel
+  weight_s: 4.7
+  covers: [scripts/skill_providers.rb]
+install_test.rb:
+  system: installer
+  resources: [subprocess, docker, machine_global]
+  lane: container
+  weight_s: 117.7
+  covers: [install.rb, scripts/cf_state.rb, scripts/change_lane_a11y.rb, scripts/pulse_stamp.rb, scripts/walkthrough_diagram.rb, scripts/walkthrough_render.rb]
+  note: 'machine_global: home'
+install_upgrade_test.rb:
+  system: installer
+  resources: [subprocess]
+  lane: parallel
+  weight_s: 150.0
+  covers: []
+install_usage_test.rb:
+  system: installer
+  resources: [subprocess]
+  lane: parallel
+  weight_s: 1.2
+  covers: [install.rb]
+key_docs_cutover_test.rb:
+  system: grants
+  resources: [subprocess]
+  lane: parallel
+  weight_s: 0.1
+  covers: []
+key_paste_guard_test.rb:
+  system: grants
+  resources: [subprocess]
+  lane: parallel
+  weight_s: 2.9
+  covers: [scripts/key_paste_guard.rb]
+key_project_e2e_test.rb:
+  system: grants
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 2.0
+  covers: [scripts/elevenlabs.rb]
+  note: 'machine_global: home'
+key_project_test.rb:
+  system: grants
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 0.3
+  covers: [scripts/key_project.rb]
+  note: 'machine_global: fixed_tmp'
+leased_inbox_test.rb:
+  system: compute
+  resources: [pure]
+  lane: parallel
+  weight_s: 0.1
+  covers: [scripts/leased_inbox.rb, scripts/triage/inbox_items.rb]
+merge_command_test.rb:
+  system: guards
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 0.1
+  covers: [scripts/merge_command.rb]
+  note: 'machine_global: fixed_tmp'
+merge_confirmation_test.rb:
+  system: guards
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 0.1
+  covers: [scripts/merge_confirmation.rb]
+  note: 'machine_global: home, hooks'
+merge_mode_test.rb:
+  system: guards
+  resources: [machine_global]
+  lane: serial
+  weight_s: 0.1
+  covers: []
+  note: 'machine_global: home'
+mode_slug_parity_test.rb:
+  system: shared
+  resources: [subprocess]
+  lane: parallel
+  weight_s: 0.3
+  covers: [scripts/merge_mode_slug.rb]
+  env_skip: [node]
+model_role_guard_test.rb:
+  system: guards
+  resources: [subprocess]
+  lane: parallel
+  weight_s: 0.4
+  covers: [scripts/model_role_guard.rb]
+model_roles_lint_test.rb:
+  system: shared
+  resources: [subprocess]
+  lane: parallel
+  weight_s: 0.2
+  covers: []
+model_roles_test.rb:
+  system: shared
+  resources: [pure]
+  lane: parallel
+  weight_s: 3.7
+  covers: [install.rb, scripts/model_roles.rb, scripts/skill_compiler.rb]
+mutation_report_test.rb:
+  system: critic
+  resources: [pure]
+  lane: parallel
+  weight_s: 0.1
+  covers: [scripts/mutation_report.rb]
+noreply_guard_test.rb:
+  system: guards
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 0.1
+  covers: [scripts/noreply_guard.rb]
+  note: 'machine_global: home, hooks'
+opencode_hook_context_test.rb:
+  system: guards
+  resources: [subprocess]
+  lane: parallel
+  weight_s: 0.1
+  covers: []
+overnight_plan_test.rb:
+  system: critic
+  resources: [subprocess, browser, machine_global]
+  lane: container
+  weight_s: 0.6
+  covers: [scripts/overnight_plan.rb]
+  note: 'machine_global: creds'
+overnight_skill_test.rb:
+  system: installer
+  resources: [subprocess]
+  lane: parallel
+  weight_s: 0.1
+  covers: [scripts/overnight_plan.rb, scripts/overnight_store.rb]
+overnight_store_test.rb:
+  system: shared
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 0.5
+  covers: [scripts/overnight_store.rb]
+  note: 'machine_global: home, creds'
+paid_handoff_test.rb:
+  system: shared
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 1.3
+  covers: []
+  note: 'machine_global: home'
+paid_script_project_flag_test.rb:
+  system: shared
+  resources: [subprocess]
+  lane: parallel
+  weight_s: 1.3
+  covers: [scripts/elevenlabs.rb, scripts/image.rb, scripts/incident_report.rb, scripts/key_project.rb, scripts/roast.rb, scripts/roast_video.rb]
+path_canon_test.rb:
+  system: shared
+  resources: [pure]
+  lane: parallel
+  weight_s: 0.1
+  covers: [scripts/path_canon.rb]
+path_containment_lint_test.rb:
+  system: shared
+  resources: [pure]
+  lane: parallel
+  weight_s: 0.2
+  covers: []
+pi_hook_context_test.rb:
+  system: guards
+  resources: [pure]
+  lane: parallel
+  weight_s: 0.1
+  covers: []
+plan_check_test.rb:
+  system: critic
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 0.1
+  covers: [scripts/plan_check.rb]
+  note: 'machine_global: home, hooks'
+plan_handoff_prompt_test.rb:
+  system: critic
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 0.1
+  covers: []
+  note: 'machine_global: home, hooks'
+plan_judge_mode_test.rb:
+  system: critic
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 0.1
+  covers: []
+  note: 'machine_global: home, hooks'
+plan_lenses_test.rb:
+  system: critic
+  resources: [subprocess, docker]
+  lane: container
+  weight_s: 5.4
+  covers: [scripts/plan_lenses.rb]
+plan_paths_test.rb:
+  system: critic
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 0.4
+  covers: [scripts/plan_paths.rb]
+  note: 'machine_global: home, hooks'
+plan_phase_trailer_test.rb:
+  system: critic
+  resources: [pure]
+  lane: parallel
+  weight_s: 0.1
+  covers: [scripts/plan_phase_trailer.rb]
+plan_visuals_test.rb:
+  system: capture
+  resources: [subprocess, docker, machine_global]
+  lane: container
+  weight_s: 0.8
+  covers: [scripts/plan_visuals.rb]
+  note: 'machine_global: home, hooks'
+prod_approval_guard_test.rb:
+  system: approval
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 0.1
+  covers: [scripts/prod_approval_guard.rb]
+  note: 'machine_global: home'
+prototype_capture_interactions_test.rb:
+  system: capture
+  resources: [pure]
+  lane: parallel
+  weight_s: 0.1
+  covers: [scripts/prototype_capture.rb, scripts/walkthrough_storyboard.rb]
+prototype_capture_test.rb:
+  system: capture
+  resources: [docker, browser]
+  lane: container
+  weight_s: 0.2
+  covers: [scripts/prototype_capture.rb]
+prototype_capture_viewport_docker_test.rb:
+  system: capture
+  resources: [docker, browser]
+  lane: container
+  weight_s: 19.0
+  covers: [scripts/prototype_capture.rb]
+prototype_capture_viewport_test.rb:
+  system: capture
+  resources: [browser]
+  lane: container
+  weight_s: 0.1
+  covers: [scripts/prototype_capture.rb, scripts/walkthrough_live.rb]
+prototype_flats_figma_test.rb:
+  system: capture
+  resources: [pure]
+  lane: parallel
+  weight_s: 0.1
+  covers: [scripts/prototype_flats.rb]
+prototype_flats_test.rb:
+  system: capture
+  resources: [subprocess, docker, browser]
+  lane: container
+  weight_s: 0.1
+  covers: [scripts/prototype_flats.rb]
+prototype_icons_test.rb:
+  system: capture
+  resources: [docker]
+  lane: container
+  weight_s: 0.1
+  covers: [scripts/prototype_icons.rb]
+  env_skip: [node]
+prototype_imagegen_test.rb:
+  system: capture
+  resources: [network, machine_global]
+  lane: serial
+  weight_s: 2.8
+  covers: [scripts/prototype_imagegen.rb]
+  note: 'machine_global: home'
+prototype_kit_test.rb:
+  system: capture
+  resources: [docker]
+  lane: container
+  weight_s: 0.1
+  covers: [scripts/prototype_kit.rb]
+  note: 'docker: reaches ChangeDocker.run_command through scripts/prototype_kit.rb (found at run time)'
+prototype_reference_test.rb:
+  system: capture
+  resources: [subprocess, browser]
+  lane: container
+  weight_s: 0.2
+  covers: [scripts/prototype_reference.rb]
+prototype_ux_lint_test.rb:
+  system: capture
+  resources: [subprocess, docker, browser]
+  lane: container
+  weight_s: 60.0
+  covers: [scripts/prototype_capture.rb, scripts/prototype_ux_lint.rb]
+  env_skip: [node]
+prune_remind_test.rb:
+  system: shared
+  resources: [pure]
+  lane: parallel
+  weight_s: 0.6
+  covers: [scripts/prune_remind.rb]
+pulse_act_test.rb:
+  system: critic
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 0.8
+  covers: [scripts/cf_state.rb, scripts/pulse_act.rb]
+  note: 'machine_global: home'
+pulse_budget_test.rb:
+  system: critic
+  resources: [machine_global]
+  lane: serial
+  weight_s: 1.6
+  covers: [scripts/pulse_store.rb]
+  note: 'machine_global: home'
+pulse_dispatch_spike_test.rb:
+  system: critic
+  resources: [machine_global]
+  lane: serial
+  weight_s: 0.1
+  covers: [scripts/pulse_scope.rb, scripts/pulse_watch.rb]
+  note: 'machine_global: home'
+pulse_grants_test.rb:
+  system: grants
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 52.4
+  covers: [scripts/approval_console.rb, scripts/cf_state.rb, scripts/pulse_act.rb, scripts/pulse_grants.rb]
+  note: 'machine_global: home, creds'
+pulse_integration_test.rb:
+  system: critic
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 25.8
+  covers: [scripts/pulse_store.rb]
+  note: 'machine_global: home'
+pulse_integrity_test.rb:
+  system: critic
+  resources: [machine_global]
+  lane: serial
+  weight_s: 0.1
+  covers: [scripts/pulse_integrity.rb, scripts/pulse_scope.rb, scripts/pulse_store.rb]
+  note: 'machine_global: home'
+pulse_precheck_test.rb:
+  system: critic
+  resources: [machine_global]
+  lane: serial
+  weight_s: 0.1
+  covers: [scripts/pulse_precheck.rb]
+  note: 'machine_global: home'
+pulse_scope_test.rb:
+  system: critic
+  resources: [machine_global]
+  lane: serial
+  weight_s: 0.1
+  covers: [scripts/pulse_scope.rb, scripts/pulse_store.rb]
+  note: 'machine_global: home'
+pulse_skill_test.rb:
+  system: critic
+  resources: [pure]
+  lane: parallel
+  weight_s: 0.1
+  covers: []
+pulse_stamp_test.rb:
+  system: critic
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 20.1
+  covers: [scripts/cf_project_identity.rb, scripts/native_hook_install.rb, scripts/pulse_scope.rb, scripts/pulse_stamp.rb]
+  note: 'machine_global: home'
+pulse_store_test.rb:
+  system: critic
+  resources: [machine_global]
+  lane: serial
+  weight_s: 0.1
+  covers: [scripts/pulse_precheck.rb, scripts/pulse_store.rb]
+  note: 'machine_global: home'
+pulse_watch_test.rb:
+  system: critic
+  resources: [machine_global]
+  lane: serial
+  weight_s: 0.1
+  covers: [scripts/pulse_watch.rb]
+  note: 'machine_global: home'
+ready_bar_test.rb:
+  system: guards
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 1.2
+  covers: [scripts/cf_project_identity.rb, scripts/change_override_store.rb, scripts/ready_bar.rb]
+  note: 'machine_global: home, creds'
+release_image_workflow_test.rb:
+  system: guards
+  resources: [subprocess, docker, browser]
+  lane: container
+  weight_s: 0.1
+  covers: [scripts/change_docker.rb]
+render_finding_comment_test.rb:
+  system: compute
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 0.1
+  covers: [scripts/render_finding_comment.rb]
+  note: 'machine_global: home, hooks'
+render_round_review_test.rb:
+  system: guards
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 0.1
+  covers: [scripts/render_round_review.rb]
+  note: 'machine_global: home, hooks'
+resolve_threads_workflow_test.rb:
+  system: capture
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 0.6
+  covers: [scripts/plan_check.rb, scripts/thread_history.rb]
+  env_skip: [node]
+  note: 'machine_global: home'
+resource_floor_guard_test.rb:
+  system: guards
+  resources: [subprocess]
+  lane: parallel
+  weight_s: 1.0
+  covers: [scripts/resource_floor_guard.rb]
+resource_gate_lint_test.rb:
+  system: guards
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 0.1
+  covers: [scripts/resource_gate_lint.rb]
+  note: 'machine_global: home, hooks'
+resource_gate_test.rb:
+  system: guards
+  resources: [docker]
+  lane: container
+  weight_s: 0.8
+  covers: [scripts/cf_pids.rb, scripts/resource_gate.rb]
+resource_probe_test.rb:
+  system: compute
+  resources: [subprocess, docker, machine_global]
+  lane: container
+  weight_s: 4.6
+  covers: [scripts/resource_probe.rb]
+  note: 'machine_global: home, creds'
+review_ack_test.rb:
+  system: guards
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 0.8
+  covers: [scripts/review_ack.rb]
+  note: 'machine_global: home, hooks'
+review_findings_test.rb:
+  system: guards
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 0.1
+  covers: [scripts/review_findings.rb, scripts/review_prompt.rb]
+  note: 'machine_global: home, hooks'
+review_gate_test.rb:
+  system: guards
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 3.0
+  covers: [scripts/review_gate.rb]
+  note: 'machine_global: home, hooks'
+review_key_test.rb:
+  system: guards
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 1.2
+  covers: [scripts/hook_event.rb, scripts/review_key.rb]
+  note: 'machine_global: home, hooks'
+review_prompt_test.rb:
+  system: guards
+  resources: [subprocess, docker, machine_global]
+  lane: container
+  weight_s: 0.1
+  covers: [scripts/review_prompt.rb]
+  note: 'machine_global: home, hooks'
+review_queue_test.rb:
+  system: guards
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 0.1
+  covers: [scripts/review_queue.rb]
+  note: 'machine_global: home, hooks'
+review_stage1_test.rb:
+  system: guards
+  resources: [subprocess, docker, machine_global]
+  lane: container
+  weight_s: 22.3
+  covers: [scripts/review_stage1.rb]
+  note: 'machine_global: home, hooks'
+roast_audio_batch_test.rb:
+  system: critic
+  resources: [subprocess, network, docker, machine_global]
+  lane: container
+  weight_s: 7.1
+  covers: [scripts/roast.rb, scripts/roast_audio.rb, scripts/roast_audio_batch.rb]
+  note: 'machine_global: home'
+roast_audio_gate_test.rb:
+  system: guards
+  resources: [docker]
+  lane: container
+  weight_s: 0.1
+  covers: [scripts/roast_audio_gate.rb, scripts/roast_audio_words.rb]
+roast_audio_ledger_test.rb:
+  system: critic
+  resources: [pure]
+  lane: serial
+  weight_s: 0.4
+  covers: [scripts/roast_audio_ledger.rb]
+  note: 'serial by default: signals, fork or threads'
+roast_audio_test.rb:
+  system: critic
+  resources: [subprocess, network, docker, machine_global]
+  lane: container
+  weight_s: 1.5
+  covers: [scripts/roast_audio.rb]
+  note: 'machine_global: home'
+roast_audio_words_test.rb:
+  system: critic
+  resources: [network, docker, machine_global]
+  lane: container
+  weight_s: 4.8
+  covers: [scripts/roast_audio.rb, scripts/roast_audio_words.rb]
+  note: 'machine_global: home'
+roast_codex_test.rb:
+  system: critic
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 1.1
+  covers: [scripts/roast.rb, scripts/roast_codex.rb]
+  note: 'machine_global: fixed_tmp'
+roast_followups_test.rb:
+  system: critic
+  resources: [pure]
+  lane: parallel
+  weight_s: 0.1
+  covers: [scripts/roast_followups.rb]
+roast_kind_test.rb:
+  system: critic
+  resources: [network, machine_global]
+  lane: serial
+  weight_s: 16.0
+  covers: [scripts/roast.rb, scripts/roast_kind.rb]
+  note: 'machine_global: home'
+roast_lens_test.rb:
+  system: critic
+  resources: [subprocess, docker]
+  lane: container
+  weight_s: 6.7
+  covers: [scripts/change_schema.rb, scripts/roast.rb, scripts/roast_kind.rb, scripts/roast_lens.rb, scripts/skill_route.rb]
+roast_p1_pass_test.rb:
+  system: critic
+  resources: [subprocess]
+  lane: parallel
+  weight_s: 0.1
+  covers: [scripts/roast.rb, scripts/roast_followups.rb]
+roast_response_test.rb:
+  system: critic
+  resources: [subprocess]
+  lane: parallel
+  weight_s: 0.1
+  covers: [scripts/roast.rb, scripts/roast_response.rb]
+roast_scope_test.rb:
+  system: critic
+  resources: [network, machine_global]
+  lane: serial
+  weight_s: 1.9
+  covers: [scripts/roast.rb, scripts/walkthrough_roast.rb]
+  note: 'machine_global: home'
+roast_test.rb:
+  system: critic
+  resources: [subprocess, network, docker, machine_global]
+  lane: container
+  weight_s: 23.2
+  covers: [scripts/key_project.rb, scripts/roast.rb, scripts/roast_audio.rb, scripts/roast_video.rb, 'skills/roast/**']
+  note: 'machine_global: home'
+roast_text_test.rb:
+  system: critic
+  resources: [network, machine_global]
+  lane: serial
+  weight_s: 4.3
+  covers: [scripts/roast.rb, scripts/walkthrough_storyboard.rb]
+  note: 'machine_global: home'
+roast_video_test.rb:
+  system: critic
+  resources: [subprocess, network, docker, machine_global]
+  lane: container
+  weight_s: 5.9
+  covers: [scripts/key_project.rb, scripts/roast_video.rb]
+  note: 'machine_global: home'
+roast_vtt_test.rb:
+  system: critic
+  resources: [pure]
+  lane: parallel
+  weight_s: 0.1
+  covers: [scripts/roast_vtt.rb]
+rubric_budget_test.rb:
+  system: critic
+  resources: [subprocess, docker, machine_global]
+  lane: container
+  weight_s: 1.0
+  covers: []
+  note: 'machine_global: home, hooks'
+scheduled_lane_cli_test.rb:
+  system: capture
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 8.7
+  covers: [scripts/scheduled_lane.rb]
+  note: 'machine_global: creds'
+scheduled_lane_flag_matrix_test.rb:
+  system: capture
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 0.1
+  covers: [scripts/scheduled_lane/command_runner.rb, scripts/scheduled_lane/flag_matrix.rb]
+  note: 'machine_global: creds'
+scheduled_lane_run_test.rb:
+  system: capture
+  resources: [pure]
+  lane: parallel
+  weight_s: 0.1
+  covers: [scripts/scheduled_lane/command_runner.rb, scripts/scheduled_lane/lane_run.rb]
+scheduled_lane_schema_test.rb:
+  system: schema
+  resources: [machine_global]
+  lane: serial
+  weight_s: 0.1
+  covers: [scripts/change_schema.rb, scripts/scheduled_lane/lane_config.rb]
+  note: 'machine_global: creds'
+scheduled_lane_sinks_test.rb:
+  system: capture
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 0.1
+  covers: [scripts/scheduled_lane/sinks.rb]
+  note: 'machine_global: creds'
+screencast_sampler_test.rb:
+  system: capture
+  resources: [subprocess, browser]
+  lane: container
+  weight_s: 1.0
+  covers: [scripts/browserless_js.rb, scripts/walkthrough_live.rb]
+  env_skip: [node]
+secret_intake_away_floor_test.rb:
+  system: grants
+  resources: [pure]
+  lane: parallel
+  weight_s: 0.1
+  covers: [scripts/away_guard.rb, scripts/cf_runtime.rb]
+secret_intake_bucket_test.rb:
+  system: grants
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 0.1
+  covers: []
+  note: 'machine_global: home, creds'
+secret_intake_cf_key_test.rb:
+  system: grants
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 0.2
+  covers: [scripts/cf_secrets.rb]
+  note: 'machine_global: home, creds'
+secret_intake_env_file_test.rb:
+  system: grants
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 0.2
+  covers: []
+  note: 'machine_global: home, creds'
+secret_intake_gitignore_append_test.rb:
+  system: grants
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 0.2
+  covers: []
+  note: 'machine_global: home, creds'
+secret_intake_page_test.rb:
+  system: grants
+  resources: [subprocess, network, docker, browser, machine_global]
+  lane: container
+  weight_s: 9.8
+  covers: [scripts/change_docker.rb]
+  note: 'machine_global: home, creds'
+secret_intake_presigner_test.rb:
+  system: grants
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 0.1
+  covers: []
+  note: 'machine_global: home, creds'
+secret_intake_push_status_test.rb:
+  system: grants
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 0.5
+  covers: []
+  note: 'machine_global: home, creds'
+secret_intake_redaction_test.rb:
+  system: grants
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 0.2
+  covers: []
+  note: 'machine_global: home, creds'
+secret_intake_redirect_test.rb:
+  system: grants
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 3.2
+  covers: []
+  note: 'machine_global: home, creds'
+secret_intake_ssm_test.rb:
+  system: grants
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 0.1
+  covers: []
+  note: 'machine_global: home, creds'
+secret_intake_staging_test.rb:
+  system: grants
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 0.2
+  covers: []
+  note: 'machine_global: home, creds'
+secret_intake_teardown_test.rb:
+  system: grants
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 0.2
+  covers: []
+  note: 'machine_global: home, creds'
+secrets_read_guard_test.rb:
+  system: grants
+  resources: [subprocess, docker, machine_global]
+  lane: container
+  weight_s: 0.6
+  covers: [scripts/cf_host_hook.rb, scripts/secrets_read_guard.rb]
+  note: 'machine_global: home'
+sensitive_terms_test.rb:
+  system: guards
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 0.3
+  covers: [scripts/ctx_paths.rb, scripts/sensitive_terms.rb]
+  note: 'machine_global: home'
+simplicity_lens_test.rb:
+  system: critic
+  resources: [pure]
+  lane: parallel
+  weight_s: 0.5
+  covers: [scripts/roast_lens.rb, scripts/skill_registry.rb]
+simplicity_signals_test.rb:
+  system: critic
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 22.9
+  covers: [scripts/simplicity_signals.rb]
+  note: 'machine_global: home, hooks'
+simplicity_signals_ts_test.rb:
+  system: critic
+  resources: [subprocess, docker, machine_global]
+  lane: container
+  weight_s: 1.8
+  covers: [scripts/simplicity_signals.rb]
+  note: 'machine_global: home, hooks'
+simplicity_verdict_test.rb:
+  system: guards
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 2.5
+  covers: [scripts/simplicity_signals.rb]
+  note: 'machine_global: home, hooks'
+site_color_pairs_test.rb:
+  system: capture
+  resources: [pure]
+  lane: parallel
+  weight_s: 0.1
+  covers: [scripts/color_tokens.rb]
+site_design_doc_test.rb:
+  system: capture
+  resources: [subprocess]
+  lane: parallel
+  weight_s: 0.1
+  covers: []
+site_media_publish_test.rb:
+  system: shared
+  resources: [subprocess, docker, machine_global]
+  lane: container
+  weight_s: 0.1
+  covers: [scripts/site_media_publish.rb]
+  note: 'machine_global: fixed_tmp'
+skill_ci_idiom_test.rb:
+  system: installer
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 2.2
+  covers: []
+  note: 'machine_global: home, hooks'
+skill_compiler_test.rb:
+  system: installer
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 0.3
+  covers: [scripts/review_prompt.rb, scripts/skill_compiler.rb]
+  env_skip: [node]
+  note: 'machine_global: home'
+skill_detect_test.rb:
+  system: installer
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 0.1
+  covers: [scripts/skill_detect.rb]
+  note: 'machine_global: home, hooks'
+skill_inject_test.rb:
+  system: installer
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 4.6
+  covers: [scripts/skill_inject.rb]
+  note: 'machine_global: home, hooks'
+skill_length_test.rb:
+  system: installer
+  resources: [subprocess]
+  lane: parallel
+  weight_s: 0.1
+  covers: []
+skill_php_laravel_gate_test.rb:
+  system: guards
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 0.1
+  covers: []
+  note: 'machine_global: home, hooks'
+skill_registry_dep_test.rb:
+  system: installer
+  resources: [subprocess, browser, machine_global]
+  lane: container
+  weight_s: 0.1
+  covers: []
+  note: 'machine_global: home, hooks'
+skill_registry_exclude_test.rb:
+  system: installer
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 0.1
+  covers: []
+  note: 'machine_global: home, hooks'
+skill_registry_paths_test.rb:
+  system: installer
+  resources: [subprocess, docker, machine_global]
+  lane: container
+  weight_s: 0.1
+  covers: []
+  note: 'machine_global: home, hooks'
+skill_registry_require_test.rb:
+  system: installer
+  resources: [subprocess, docker, machine_global]
+  lane: container
+  weight_s: 0.1
+  covers: []
+  note: 'machine_global: home, hooks'
+skill_registry_test.rb:
+  system: installer
+  resources: [subprocess, docker, machine_global]
+  lane: container
+  weight_s: 0.1
+  covers: [scripts/skill_registry.rb]
+  note: 'machine_global: home, hooks'
+skill_review_test.rb:
+  system: guards
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 1.6
+  covers: [scripts/skill_review.rb]
+  note: 'machine_global: home, hooks'
+skill_route_test.rb:
+  system: capture
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 0.1
+  covers: [scripts/skill_route.rb]
+  note: 'machine_global: home, hooks'
+skill_store_test.rb:
+  system: installer
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 0.1
+  covers: [scripts/skill_store.rb]
+  note: 'machine_global: home, hooks'
+skip_allowlist_test.rb:
+  system: shared
+  resources: [docker]
+  lane: container
+  weight_s: 30
+  covers: [scripts/test_shards.rb]
+  note: 'unmeasured'
+slop_remind_test.rb:
+  system: critic
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 0.1
+  covers: [scripts/slop_remind.rb]
+  note: 'machine_global: home, hooks'
+stack_store_test.rb:
+  system: shared
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 43.9
+  covers: [scripts/ctx_session_start.rb, scripts/prune_remind.rb, scripts/stack_store.rb]
+  note: 'machine_global: home, hooks'
+stack_watch_test.rb:
+  system: shared
+  resources: [pure]
+  lane: parallel
+  weight_s: 4.5
+  covers: [scripts/stack_watch.rb]
+status_store_test.rb:
+  system: shared
+  resources: [machine_global]
+  lane: serial
+  weight_s: 0.1
+  covers: [scripts/status_store.rb]
+  note: 'machine_global: home'
+suite_lock_test.rb:
+  system: shared
+  resources: [subprocess]
+  lane: serial
+  weight_s: 11.8
+  covers: [scripts/review_stage1.rb, scripts/suite_lock.rb]
+  note: 'serial by default: signals, fork or threads'
+suite_pass_cache_test.rb:
+  system: shared
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 8.6
+  covers: [scripts/review_stage1.rb, scripts/suite_pass_cache.rb]
+  note: 'machine_global: home, hooks'
+sweep_skill_test.rb:
+  system: critic
+  resources: [subprocess]
+  lane: parallel
+  weight_s: 0.1
+  covers: []
+sweep_stack_skill_test.rb:
+  system: critic
+  resources: [subprocess]
+  lane: parallel
+  weight_s: 0.1
+  covers: [scripts/stack_watch.rb]
+sweep_trust_store_test.rb:
+  system: guards
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 0.3
+  covers: [scripts/sweep_trust_store.rb]
+  note: 'machine_global: home, hooks'
+tap_drift_test.rb:
+  system: approval
+  resources: [pure]
+  lane: parallel
+  weight_s: 0.1
+  covers: [scripts/tap_drift.rb]
+tap_ledger_test.rb:
+  system: approval
+  resources: [subprocess]
+  lane: serial
+  weight_s: 0.1
+  covers: [scripts/tap_ledger.rb]
+  note: 'serial by default: signals, fork or threads'
+test_manifest_test.rb:
+  system: shared
+  resources: [pure]
+  lane: parallel
+  weight_s: 30
+  covers: [scripts/test_manifest.rb, test/manifest.yml]
+  note: 'unmeasured'
+test_quality_skill_test.rb:
+  system: critic
+  resources: [pure]
+  lane: parallel
+  weight_s: 0.2
+  covers: [scripts/roast_lens.rb, scripts/skill_registry.rb]
+test_run_test.rb:
+  system: shared
+  resources: [subprocess]
+  lane: parallel
+  weight_s: 30
+  covers: [scripts/test_run.rb, test/test_caps.rb, Rakefile]
+  note: 'unmeasured'
+test_shards_test.rb:
+  system: shared
+  resources: [pure]
+  lane: parallel
+  weight_s: 0.4
+  covers: [scripts/test_shards.rb]
+test_shards_verify_test.rb:
+  system: shared
+  resources: [docker]
+  lane: container
+  weight_s: 30
+  covers: [scripts/test_shards.rb]
+  note: 'unmeasured'
+test_signals_test.rb:
+  system: critic
+  resources: [subprocess, browser, machine_global]
+  lane: container
+  weight_s: 17.2
+  covers: [scripts/skill_registry.rb, scripts/test_signals.rb]
+  env_skip: [node]
+  note: 'machine_global: home, hooks'
+thread_history_test.rb:
+  system: guards
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 0.1
+  covers: [scripts/thread_history.rb]
+  note: 'machine_global: home, hooks, creds'
+tracker_policy_test.rb:
+  system: guards
+  resources: [pure]
+  lane: parallel
+  weight_s: 0.1
+  covers: [scripts/change_policy.rb, scripts/execution_config_schema.rb, scripts/tracker_policy.rb]
+triage_actions_test.rb:
+  system: shared
+  resources: [subprocess]
+  lane: parallel
+  weight_s: 0.7
+  covers: []
+triage_gh_live_contract_test.rb:
+  system: shared
+  resources: [subprocess]
+  lane: parallel
+  weight_s: 0.1
+  covers: [scripts/triage/gh_live.rb]
+triage_heartbeat_test.rb:
+  system: shared
+  resources: [pure]
+  lane: parallel
+  weight_s: 0.1
+  covers: [scripts/triage/heartbeat.rb]
+triage_host_map_test.rb:
+  system: installer
+  resources: [pure]
+  lane: parallel
+  weight_s: 0.1
+  covers: [scripts/triage/host_map.rb]
+triage_launcher_test.rb:
+  system: shared
+  resources: [subprocess]
+  lane: parallel
+  weight_s: 0.5
+  covers: []
+triage_limits_test.rb:
+  system: shared
+  resources: [pure]
+  lane: parallel
+  weight_s: 0.1
+  covers: [scripts/triage/limits.rb]
+triage_liveness_test.rb:
+  system: shared
+  resources: [pure]
+  lane: parallel
+  weight_s: 0.1
+  covers: [scripts/triage/liveness.rb]
+triage_publish_test.rb:
+  system: shared
+  resources: [pure]
+  lane: parallel
+  weight_s: 0.3
+  covers: [scripts/triage.rb, scripts/triage/publisher.rb]
+triage_reassign_test.rb:
+  system: shared
+  resources: [subprocess]
+  lane: parallel
+  weight_s: 0.1
+  covers: [scripts/triage.rb, scripts/triage/answer.rb]
+triage_reconcile_test.rb:
+  system: shared
+  resources: [subprocess]
+  lane: parallel
+  weight_s: 0.1
+  covers: []
+triage_report_test.rb:
+  system: shared
+  resources: [pure]
+  lane: parallel
+  weight_s: 0.1
+  covers: []
+triage_scheduler_test.rb:
+  system: shared
+  resources: [docker, machine_global]
+  lane: container
+  weight_s: 0.1
+  covers: [scripts/docker_doctrine_guard.rb, scripts/triage.rb]
+  note: 'machine_global: home'
+triage_snapshot_test.rb:
+  system: shared
+  resources: [machine_global]
+  lane: serial
+  weight_s: 0.3
+  covers: [scripts/triage/snapshot.rb]
+  note: 'machine_global: home'
+triage_unit_cap_test.rb:
+  system: shared
+  resources: [pure]
+  lane: serial
+  weight_s: 0.1
+  covers: [scripts/triage/unit_cap.rb]
+  note: 'serial by default: signals, fork or threads'
+unattended_gates_test.rb:
+  system: guards
+  resources: [subprocess]
+  lane: parallel
+  weight_s: 0.1
+  covers: []
+walkthrough_acceptance_docker_test.rb:
+  system: capture
+  resources: [subprocess, docker, browser]
+  lane: container
+  weight_s: 34.1
+  covers: [scripts/change_docker.rb, scripts/prototype_capture.rb, scripts/walkthrough_cache.rb, scripts/walkthrough_clipcheck.rb, scripts/walkthrough_ffmpeg.rb, scripts/walkthrough_loudness.rb, scripts/walkthrough_storyboard.rb]
+walkthrough_assumptions_test.rb:
+  system: capture
+  resources: [pure]
+  lane: parallel
+  weight_s: 0.1
+  covers: [scripts/walkthrough_assumptions.rb]
+walkthrough_browser_frame_test.rb:
+  system: capture
+  resources: [docker]
+  lane: container
+  weight_s: 0.1
+  covers: [scripts/walkthrough_browser_frame.rb, scripts/walkthrough_live.rb, scripts/walkthrough_storyboard.rb]
+walkthrough_cache_test.rb:
+  system: capture
+  resources: [pure]
+  lane: parallel
+  weight_s: 0.1
+  covers: [scripts/design_config.rb, scripts/walkthrough_cache.rb]
+walkthrough_captions_test.rb:
+  system: capture
+  resources: [pure]
+  lane: parallel
+  weight_s: 0.1
+  covers: [scripts/walkthrough_captions.rb]
+walkthrough_clipcheck_test.rb:
+  system: capture
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 0.6
+  covers: [scripts/walkthrough_clipcheck.rb]
+  note: 'machine_global: home'
+walkthrough_compose_test.rb:
+  system: capture
+  resources: [pure]
+  lane: parallel
+  weight_s: 0.1
+  covers: [scripts/walkthrough_assumptions.rb, scripts/walkthrough_compose.rb]
+walkthrough_craft_test.rb:
+  system: capture
+  resources: [subprocess]
+  lane: parallel
+  weight_s: 0.2
+  covers: [scripts/walkthrough_craft.rb]
+walkthrough_crisp_docker_test.rb:
+  system: capture
+  resources: [subprocess, docker, browser]
+  lane: container
+  weight_s: 30
+  covers: [scripts/walkthrough_render.rb]
+  note: 'unmeasured'
+walkthrough_deliverables_test.rb:
+  system: capture
+  resources: [subprocess]
+  lane: parallel
+  weight_s: 0.1
+  covers: [scripts/walkthrough_deliverables.rb, scripts/walkthrough_draft_board.rb]
+walkthrough_device_test.rb:
+  system: capture
+  resources: [pure]
+  lane: parallel
+  weight_s: 0.1
+  covers: [scripts/walkthrough_device.rb, scripts/walkthrough_ffmpeg.rb, scripts/walkthrough_live.rb, scripts/walkthrough_storyboard.rb]
+walkthrough_diagram_capture_test.rb:
+  system: capture
+  resources: [subprocess, docker, browser]
+  lane: container
+  weight_s: 177.5
+  covers: [scripts/change_docker.rb, scripts/prototype_capture.rb, scripts/walkthrough_diagram.rb, scripts/walkthrough_storyboard.rb]
+walkthrough_diagram_lanes_capture_test.rb:
+  system: capture
+  resources: [subprocess, docker, browser]
+  lane: container
+  weight_s: 118.7
+  covers: [scripts/change_docker.rb, scripts/prototype_capture.rb, scripts/walkthrough_diagram.rb, scripts/walkthrough_storyboard.rb]
+walkthrough_diagram_lanes_generated_test.rb:
+  system: capture
+  resources: [subprocess, docker, browser]
+  lane: container
+  weight_s: 21.8
+  covers: [scripts/change_docker.rb, scripts/walkthrough_diagram.rb, scripts/walkthrough_storyboard.rb]
+walkthrough_diagram_lanes_test.rb:
+  system: capture
+  resources: [subprocess]
+  lane: parallel
+  weight_s: 0.1
+  covers: [scripts/walkthrough_assumptions.rb, scripts/walkthrough_diagram.rb, scripts/walkthrough_storyboard.rb]
+walkthrough_diagram_test.rb:
+  system: capture
+  resources: [subprocess]
+  lane: parallel
+  weight_s: 1.1
+  covers: [scripts/phosphor_vendor.rb, scripts/walkthrough_diagram.rb, scripts/walkthrough_storyboard.rb]
+walkthrough_duck_docker_test.rb:
+  system: capture
+  resources: [subprocess, docker]
+  lane: container
+  weight_s: 4.3
+  covers: [scripts/change_docker.rb, scripts/walkthrough_duck.rb]
+walkthrough_duck_test.rb:
+  system: capture
+  resources: [pure]
+  lane: parallel
+  weight_s: 0.1
+  covers: [scripts/walkthrough_duck.rb]
+walkthrough_element_test.rb:
+  system: capture
+  resources: [docker, browser]
+  lane: container
+  weight_s: 24.4
+  covers: [scripts/change_docker.rb, scripts/prototype_capture.rb, scripts/walkthrough_cache.rb, scripts/walkthrough_clipcheck.rb, scripts/walkthrough_element.rb, scripts/walkthrough_storyboard.rb]
+walkthrough_env_test.rb:
+  system: capture
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 5.5
+  covers: [scripts/key_project.rb, scripts/walkthrough_env.rb]
+  note: 'machine_global: home'
+walkthrough_environment_capture_test.rb:
+  system: capture
+  resources: [docker, browser]
+  lane: container
+  weight_s: 90.9
+  covers: [scripts/change_docker.rb, scripts/prototype_capture.rb, scripts/walkthrough_storyboard.rb]
+walkthrough_environment_test.rb:
+  system: capture
+  resources: [subprocess]
+  lane: parallel
+  weight_s: 0.1
+  covers: [scripts/walkthrough_assumptions.rb, scripts/walkthrough_environment.rb, scripts/walkthrough_storyboard.rb]
+walkthrough_ffmpeg_test.rb:
+  system: capture
+  resources: [pure]
+  lane: parallel
+  weight_s: 0.1
+  covers: [scripts/walkthrough_ffmpeg.rb]
+walkthrough_fixtures_test.rb:
+  system: capture
+  resources: [docker]
+  lane: container
+  weight_s: 0.1
+  covers: [scripts/design_tokens.rb, scripts/prototype_capture.rb, scripts/walkthrough_cache.rb, scripts/walkthrough_ffmpeg.rb, scripts/walkthrough_storyboard.rb]
+walkthrough_fluid_motion_docker_test.rb:
+  system: capture
+  resources: [subprocess, docker, browser]
+  lane: container
+  weight_s: 136.8
+  covers: [scripts/walkthrough_render.rb]
+walkthrough_fluid_motion_test.rb:
+  system: capture
+  resources: [pure]
+  lane: parallel
+  weight_s: 0.1
+  covers: [scripts/walkthrough_render.rb]
+walkthrough_fonts_test.rb:
+  system: capture
+  resources: [pure]
+  lane: parallel
+  weight_s: 0.1
+  covers: [scripts/prototype_capture.rb, scripts/walkthrough_fonts.rb]
+walkthrough_housekeeping_test.rb:
+  system: capture
+  resources: [docker]
+  lane: container
+  weight_s: 0.1
+  covers: [scripts/walkthrough_housekeeping.rb]
+walkthrough_inset_test.rb:
+  system: capture
+  resources: [subprocess, docker]
+  lane: container
+  weight_s: 5.1
+  covers: [scripts/walkthrough_inset.rb, scripts/walkthrough_storyboard.rb]
+walkthrough_live_browser_test.rb:
+  system: capture
+  resources: [subprocess, docker, browser, machine_global]
+  lane: container
+  weight_s: 30
+  covers: [scripts/walkthrough_live.rb]
+  note: 'machine_global: port; unmeasured'
+walkthrough_live_test.rb:
+  system: capture
+  resources: [subprocess, docker, browser, machine_global]
+  lane: container
+  weight_s: 2.7
+  covers: [scripts/walkthrough_live.rb, scripts/walkthrough_render.rb]
+  note: 'machine_global: port, creds'
+walkthrough_look_docker_test.rb:
+  system: capture
+  resources: [subprocess, docker]
+  lane: container
+  weight_s: 8.7
+  covers: [scripts/change_docker.rb, scripts/walkthrough_ffmpeg.rb, scripts/walkthrough_look.rb]
+walkthrough_look_test.rb:
+  system: capture
+  resources: [subprocess]
+  lane: parallel
+  weight_s: 0.1
+  covers: [scripts/walkthrough_ffmpeg.rb, scripts/walkthrough_look.rb, scripts/walkthrough_storyboard.rb]
+walkthrough_loudness_docker_test.rb:
+  system: capture
+  resources: [subprocess, docker]
+  lane: container
+  weight_s: 72.0
+  covers: [scripts/change_docker.rb, scripts/walkthrough_ffmpeg.rb, scripts/walkthrough_loudness.rb]
+walkthrough_loudness_test.rb:
+  system: capture
+  resources: [docker, machine_global]
+  lane: container
+  weight_s: 0.1
+  covers: [scripts/walkthrough_loudness.rb]
+  note: 'machine_global: fixed_tmp'
+walkthrough_manifest_test.rb:
+  system: capture
+  resources: [docker, browser]
+  lane: container
+  weight_s: 0.1
+  covers: [scripts/walkthrough_manifest.rb]
+walkthrough_message_test.rb:
+  system: capture
+  resources: [subprocess]
+  lane: parallel
+  weight_s: 0.1
+  covers: [scripts/walkthrough_assumptions.rb, scripts/walkthrough_message.rb, scripts/walkthrough_storyboard.rb]
+walkthrough_outro_docker_test.rb:
+  system: capture
+  resources: [subprocess, docker]
+  lane: container
+  weight_s: 2.5
+  covers: [scripts/change_docker.rb, scripts/walkthrough_ffmpeg.rb]
+walkthrough_pass2_docker_test.rb:
+  system: capture
+  resources: [subprocess, docker]
+  lane: container
+  weight_s: 73.2
+  covers: [scripts/change_docker.rb, scripts/ffmpeg_watchdog.rb, scripts/walkthrough_ffmpeg.rb]
+walkthrough_probe_test.rb:
+  system: capture
+  resources: [subprocess, docker]
+  lane: container
+  weight_s: 0.5
+  covers: [scripts/walkthrough_probe.rb]
+walkthrough_publish_test.rb:
+  system: capture
+  resources: [subprocess, docker]
+  lane: container
+  weight_s: 0.2
+  covers: [scripts/walkthrough_publish.rb]
+walkthrough_render_cursor_test.rb:
+  system: compute
+  resources: [pure]
+  lane: parallel
+  weight_s: 0.1
+  covers: [scripts/walkthrough_render.rb]
+walkthrough_render_split_test.rb:
+  system: compute
+  resources: [subprocess, docker]
+  lane: container
+  weight_s: 3.1
+  covers: [scripts/walkthrough_render.rb, scripts/walkthrough_render_split.rb]
+walkthrough_render_test.rb:
+  system: compute
+  resources: [subprocess, docker, machine_global]
+  lane: container
+  weight_s: 3.9
+  covers: [scripts/walkthrough_render.rb]
+  note: 'machine_global: home'
+walkthrough_roast_test.rb:
+  system: capture
+  resources: [pure]
+  lane: parallel
+  weight_s: 0.1
+  covers: [scripts/walkthrough_roast.rb]
+walkthrough_scroll_target_test.rb:
+  system: capture
+  resources: [subprocess]
+  lane: parallel
+  weight_s: 0.1
+  covers: [scripts/walkthrough_render.rb]
+walkthrough_share_test.rb:
+  system: capture
+  resources: [pure]
+  lane: parallel
+  weight_s: 0.1
+  covers: [scripts/walkthrough_share.rb]
+walkthrough_sharpness_test.rb:
+  system: capture
+  resources: [pure]
+  lane: parallel
+  weight_s: 0.1
+  covers: [scripts/walkthrough_render.rb, scripts/walkthrough_sharpness.rb, scripts/walkthrough_storyboard.rb]
+walkthrough_story_preflight_test.rb:
+  system: capture
+  resources: [docker, machine_global]
+  lane: container
+  weight_s: 8.0
+  covers: [scripts/elevenlabs.rb, scripts/walkthrough_render.rb]
+  note: 'machine_global: home; docker: reaches ChangeDocker through the render preflight (found at run time)'
+walkthrough_story_test.rb:
+  system: capture
+  resources: [pure]
+  lane: parallel
+  weight_s: 0.1
+  covers: [scripts/walkthrough_story.rb, scripts/walkthrough_storyboard.rb]
+walkthrough_storyboard_test.rb:
+  system: capture
+  resources: [subprocess]
+  lane: parallel
+  weight_s: 1.0
+  covers: [scripts/walkthrough_storyboard.rb]
+walkthrough_timeline_test.rb:
+  system: capture
+  resources: [pure]
+  lane: parallel
+  weight_s: 0.3
+  covers: [scripts/prototype_capture.rb, scripts/walkthrough_timeline.rb]
+walkthrough_transition_docker_test.rb:
+  system: capture
+  resources: [subprocess, docker]
+  lane: container
+  weight_s: 12.2
+  covers: [scripts/change_docker.rb, scripts/walkthrough_transition.rb]
+walkthrough_transition_test.rb:
+  system: capture
+  resources: [pure]
+  lane: parallel
+  weight_s: 0.1
+  covers: [scripts/walkthrough_ffmpeg.rb, scripts/walkthrough_storyboard.rb, scripts/walkthrough_transition.rb]
+walkthrough_words_test.rb:
+  system: capture
+  resources: [pure]
+  lane: parallel
+  weight_s: 0.1
+  covers: [scripts/walkthrough_storyboard.rb, scripts/walkthrough_words.rb]
+workflow_null_harness_test.rb:
+  system: capture
+  resources: [subprocess]
+  lane: parallel
+  weight_s: 8.2
+  covers: []
+  env_skip: [node]
+xyflow_vendor_test.rb:
+  system: capture
+  resources: [pure]
+  lane: parallel
+  weight_s: 0.1
+  covers: [scripts/xyflow_vendor.rb]
+bounded_command_test.rb:
+  system: shared
+  resources: [subprocess]
+  lane: serial
+  weight_s: 30
+  covers: [test/support/bounded_command.rb]
+  note: 'serial: kills process groups and inspects zombies; unmeasured'
+cf_doctor_hooks_path_test.rb:
+  system: installer
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 30
+  covers: [scripts/cf_doctor.rb, scripts/cf_project_identity.rb]
+  note: 'machine_global: git config; unmeasured'
+changed_tests_empty_selection_test.rb:
+  system: shared
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 30
+  covers: [scripts/changed_tests.rb, .githooks/pre-commit]
+  note: 'machine_global: git hooks; unmeasured'
+install_githooks_test.rb:
+  system: installer
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 30
+  covers: [install.rb]
+  note: 'machine_global: home, git hooks; unmeasured'
+pre_commit_hook_test.rb:
+  system: shared
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 30
+  covers: [.githooks/pre-commit]
+  note: 'machine_global: git hooks; unmeasured'
+rakefile_test.rb:
+  system: shared
+  resources: [pure]
+  lane: serial
+  weight_s: 30
+  covers: [Rakefile]
+  note: 'serial: loads the Rakefile into the process; unmeasured'
+run_report_test.rb:
+  system: shared
+  resources: [subprocess]
+  lane: serial
+  weight_s: 30
+  covers: [test/run_report.rb]
+  note: 'serial: not yet investigated; unmeasured'
+test_baseline_test.rb:
+  system: shared
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 30
+  covers: [scripts/test_baseline.rb]
+  note: 'machine_global: suite lock; unmeasured'

@@ -1,17 +1,17 @@
 # frozen_string_literal: true
 
 require 'json'
+require_relative 'test_manifest'
 
 # Splits test/*_test.rb across CI shards, and checks that the shards together
 # ran every test file exactly once.
 #
-# The split is computed, not listed: every file gets a weight (its measured
-# seconds when it is one of the slow browser-capture files in WEIGHTS, else
-# DEFAULT_WEIGHT), and files are dealt heaviest first to the lightest shard,
-# ties broken by name and then by shard index. That is deterministic for a
-# given file list, keeps the slow files on separate shards, and means a newly
-# added test file lands in some shard with no edit here. A file whose cost
-# grows is one line in WEIGHTS.
+# The split is computed, not listed: every file gets a weight (its weight_s
+# in test/manifest.yml, else TestManifest::UNMEASURED), and files are dealt
+# heaviest first to the lightest shard, ties broken by name and then by shard
+# index. That is deterministic for a given file list and manifest, and keeps
+# the slow files on separate shards. A file whose cost grows is one weight_s
+# edit in the manifest.
 #
 # The guard does not trust the split, but only as far as its input goes. A
 # report written from the planned split alone ('files' is the plan, 'runs' the
@@ -31,24 +31,6 @@ module TestShards
   module_function
 
   GLOB = 'test/*_test.rb'
-
-  # Seconds per file from one local run, rounded: every file over about 5s.
-  # The rest are short enough that a flat weight balances them.
-  WEIGHTS = {
-    'test/walkthrough_diagram_capture_test.rb' => 115,
-    'test/walkthrough_diagram_lanes_capture_test.rb' => 80,
-    'test/walkthrough_environment_capture_test.rb' => 60,
-    'test/color_check_test.rb' => 50,
-    'test/install_test.rb' => 30,
-    'test/walkthrough_live_browser_test.rb' => 20,
-    'test/walkthrough_crisp_docker_test.rb' => 20,
-    'test/walkthrough_diagram_lanes_generated_test.rb' => 17,
-    'test/prototype_ux_lint_test.rb' => 16,
-    'test/agent_contract_test.rb' => 9,
-    'test/walkthrough_pass2_docker_test.rb' => 7,
-    'test/change_artifact_test.rb' => 7
-  }.freeze
-  DEFAULT_WEIGHT = 1.0
 
   # Floor on the total runs across shards. The suite had 2,491 when this was
   # written; a drop below the floor means tests stopped loading, not that a
@@ -72,7 +54,7 @@ module TestShards
     Dir.chdir(root) { Dir[GLOB].sort }
   end
 
-  def weight(file) = WEIGHTS.fetch(file, DEFAULT_WEIGHT)
+  def weight(file, weights = TestManifest.weights) = weights.fetch(file, TestManifest::UNMEASURED)
 
   # Every shard's file list, index 0 first.
   def split(all, total)
@@ -80,10 +62,11 @@ module TestShards
 
     shards = Array.new(total) { [] }
     loads = Array.new(total, 0.0)
-    all.sort_by { |f| [ -weight(f), f ] }.each do |f|
+    weights = TestManifest.weights
+    all.sort_by { |f| [ -weight(f, weights), f ] }.each do |f|
       i = loads.each_with_index.min_by { |load, idx| [ load, idx ] }.last
       shards[i] << f
-      loads[i] += weight(f)
+      loads[i] += weight(f, weights)
     end
     shards.map(&:sort)
   end

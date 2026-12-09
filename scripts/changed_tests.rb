@@ -21,11 +21,13 @@ module ChangedTests
   EXPLICIT = {
     '.githooks/pre-commit' => %w[test/pre_commit_hook_test.rb],
     'CHANGE.md' => %w[test/change_schema_spec_test.rb test/change_merge_guard_test.rb test/change_policy_authority_test.rb],
-    'Rakefile' => %w[test/rakefile_test.rb test/run_report_test.rb test/suite_pass_cache_test.rb],
+    'Rakefile' => %w[test/rakefile_test.rb test/run_report_test.rb test/suite_pass_cache_test.rb test/test_run_test.rb test/test_shards_test.rb],
     'install.rb' => %w[test/install_test.rb test/install_githooks_test.rb],
     'scripts/cf_cli.rb' => %w[test/cf_doctor_test.rb test/cf_doctor_hooks_path_test.rb],
     'scripts/cf_doctor.rb' => %w[test/cf_doctor_hooks_path_test.rb],
-    'scripts/changed_tests.rb' => %w[test/changed_tests_empty_selection_test.rb]
+    'scripts/changed_tests.rb' => %w[test/changed_tests_empty_selection_test.rb],
+    # The inventory gate, the lane plan and the shard weights read the manifest.
+    'test/manifest.yml' => %w[test/test_manifest_test.rb test/test_run_test.rb test/test_shards_test.rb]
   }.freeze
 
   module_function

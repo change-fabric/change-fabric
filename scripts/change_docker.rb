@@ -195,12 +195,26 @@ module ChangeDocker
   # container never reached running; the message starts INFRA_FAILURE.
   class InfraFailure < RuntimeError; end
 
+  # Raised when a test file whose test/manifest.yml resources lack docker
+  # reaches a container call. The test runner sets CF_TEST_CAPS (a comma
+  # list) per file; unset or empty, nothing is checked.
+  class UndeclaredResource < RuntimeError; end
+
+  def require_docker_cap!(call)
+    caps = ENV.fetch('CF_TEST_CAPS', '')
+    return if caps.empty? || caps.split(',').include?('docker')
+
+    raise UndeclaredResource, "ChangeDocker.#{call} from a test file whose declared resources (#{caps}) " \
+                              'lack docker; add docker to its entry in test/manifest.yml'
+  end
+
   # Starts a detached container (`docker run -d`) under a deadline, then
   # requires `docker inspect` to see it running within `start_timeout`.
   # Either bound passing removes the container (bounded) and raises
   # InfraFailure. Returns [output, ChangeProcess::Result] of the client call.
   def start_detached(argv, name:, env: {}, size: :moderate, timeout: nil, start_timeout: START_TIMEOUT,
                      cleanup_timeout: CLEANUP_TIMEOUT, grace: ChangeProcess::KILL_GRACE_SECONDS)
+    require_docker_cap!(:start_detached)
     timeout ||= size_seconds(size)
     extend_test_limit(timeout + grace + start_timeout + cleanup_timeout)
     result = ChangeProcess.run(Shellwords.join(with_labels(argv)), env: ENV.to_h.merge(env), chdir: Dir.pwd,
@@ -323,6 +337,7 @@ module ChangeDocker
   # containers. A killed run is never PASS.
   def bounded(argv, name:, env: {}, size: :moderate, timeout: nil, start_timeout: START_TIMEOUT,
               cleanup_timeout: CLEANUP_TIMEOUT, grace: ChangeProcess::KILL_GRACE_SECONDS)
+    require_docker_cap!(:bounded)
     timeout ||= size_seconds(size)
     extend_test_limit(timeout + grace + cleanup_timeout)
     stuck = start_watch(name, start_timeout)
@@ -437,6 +452,7 @@ module ChangeDocker
                             entrypoint: entrypoint, inline_env: inline_env)
     end
 
+    require_docker_cap!(:run_command)
     cmd = [ 'docker', 'run', '--rm' ]
     cmd += [ '--entrypoint', entrypoint ] if entrypoint
     # Only a named container can match the sweep's prefix filter, so only it
@@ -558,6 +574,7 @@ module ChangeDocker
   # at the first container that tried to join it. Raising here with docker's
   # own output makes that failure immediate and named.
   def create_ephemeral_network(name)
+    require_docker_cap!(:create_ephemeral_network)
     sweep_stale_networks_quietly
     out, status = Open3.capture2e('docker', 'network', 'create', '--label', "#{NETWORK_OWNED_LABEL}=1",
                                   '--label', "#{NETWORK_CREATED_LABEL}=#{Time.now.to_i}", name)
@@ -588,6 +605,7 @@ module ChangeDocker
   def with_browserless(network:, add_hosts: [], local_tls_hosts: nil, mounts: {}, allow_file_protocol: false, run_id: nil, &block)
     return with_native_browserless(add_hosts, local_tls_hosts, mounts, &block) if native?
 
+    require_docker_cap!(:with_browserless)
     token = SecureRandom.hex(8)
     name = browser_name(run_id)
     port = on_free_port(name) do |candidate|

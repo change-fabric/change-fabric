@@ -3,6 +3,7 @@
 require "minitest/autorun"
 require "tmpdir"
 require "open3"
+require "yaml"
 require_relative "git_fixture"
 require_relative "../scripts/suite_pass_cache"
 require_relative "../scripts/review_stage1"
@@ -68,8 +69,11 @@ end
     FileUtils.mkdir_p(File.join(@repo, "test"))
     FileUtils.mkdir_p(File.join(@repo, "scripts"))
     File.write(File.join(@repo, "test", "ok_test.rb"), "require 'minitest/autorun'\nclass OkTest < Minitest::Test; def test_ok = assert(true); end\n")
-    %w[git_fixture.rb home_fixture.rb hang_watchdog.rb run_report.rb].each { |f| FileUtils.cp(File.expand_path(f, __dir__), File.join(@repo, "test", f)) }
-    FileUtils.cp(File.expand_path("../scripts/suite_pass_cache.rb", __dir__), File.join(@repo, "scripts", "suite_pass_cache.rb"))
+    %w[git_fixture.rb home_fixture.rb hang_watchdog.rb run_report.rb test_caps.rb].each { |f| FileUtils.cp(File.expand_path(f, __dir__), File.join(@repo, "test", f)) }
+    File.write(File.join(@repo, "test", "manifest.yml"), { "ok_test.rb" => { "system" => "shared", "resources" => [ "pure" ], "lane" => "parallel", "weight_s" => 1, "covers" => [] } }.to_yaml)
+    %w[suite_pass_cache.rb test_run.rb test_manifest.rb changed_tests.rb].each do |f|
+      FileUtils.cp(File.expand_path("../scripts/#{f}", __dir__), File.join(@repo, "scripts", f))
+    end
     FileUtils.cp(File.expand_path("../Rakefile", __dir__), File.join(@repo, "Rakefile"))
     git("add", "-A")
     env = { "CF_SUITE_PASS_DIR" => @store }
