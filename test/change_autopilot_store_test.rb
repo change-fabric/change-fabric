@@ -123,6 +123,39 @@ class ChangeAutopilotStoreTest < Minitest::Test
     assert_equal [ false, 3, "unterminated line" ], @store.verify_ledger(ID).to_h.values_at(:ok, :broken_line, :reason)
   end
 
+  def test_a_torn_tail_past_the_checkpoint_is_trimmed_and_the_next_append_lands
+    three_rows
+    sound = File.binread(ledger_file)
+    File.binwrite(ledger_file, "#{sound}{\"gate\":\"pro")
+    assert_output(nil, /trimmed a torn last line \(12 bytes\)/) { @store.append_ledger(ID, "gate" => "prod") }
+    assert_equal sound, File.binread(ledger_file).lines.first(3).join
+    assert_equal [ true, 4 ], @store.verify_ledger(ID).to_h.values_at(:ok, :rows)
+  end
+
+  def test_a_torn_checkpointed_row_stays_broken_and_refuses_the_append
+    three_rows
+    File.truncate(ledger_file, File.size(ledger_file) - 1)
+    torn = File.binread(ledger_file)
+    assert_raises(ChangeAutopilotStore::LedgerBroken) { @store.append_ledger(ID, "gate" => "prod") }
+    assert_equal torn, File.binread(ledger_file)
+  end
+
+  def test_verify_reports_a_recoverable_torn_tail_and_leaves_the_bytes
+    three_rows
+    File.open(ledger_file, "a") { |file| file.write("{\"ga") }
+    torn = File.binread(ledger_file)
+    assert_equal [ false, 4, "unterminated last line, recoverable on next append" ],
+                 @store.verify_ledger(ID).to_h.values_at(:ok, :broken_line, :reason)
+    assert_equal torn, File.binread(ledger_file)
+  end
+
+  def test_a_legacy_ledger_with_a_torn_tail_and_no_checkpoint_recovers
+    write_lines([ "{\"gate\":\"review\"}\n", "{\"gate\":\"car" ])
+    assert_output(nil, /\(12 bytes\)/) { @store.append_ledger(ID, "gate" => "run_script") }
+    assert_equal "{\"gate\":\"review\"}\n", lines[0]
+    assert_equal [ true, 2, 1 ], @store.verify_ledger(ID).to_h.values_at(:ok, :rows, :unchained)
+  end
+
   def test_a_corrupt_line_is_returned_by_ledger_and_fails_verify
     three_rows
     corrupted = lines

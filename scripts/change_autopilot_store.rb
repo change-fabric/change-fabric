@@ -28,6 +28,7 @@ class ChangeAutopilotStore < ChangeReceiptStore
   ID = /\A[0-9a-f]{64}\z/
   GENESIS = '0' * 64
   CHECKPOINTS = 'checkpoints'
+  TORN_TAIL = 'unterminated last line, recoverable on next append'
 
   # Raised by append_ledger when the ledger does not verify before the append.
   class LedgerBroken < StandardError; end
@@ -39,6 +40,11 @@ class ChangeAutopilotStore < ChangeReceiptStore
   # Verifies ledger lines (each with its newline) against a checkpoint, which
   # is nil when none exists or :unreadable. Pure: no file access.
   def self.verify_lines(lines, checkpoint)
+    if lines.last && !lines.last.end_with?("\n") && verify_lines(lines[0...-1], checkpoint).ok
+      # A torn append past the checkpoint: never counted, safe to trim.
+      return Verdict.new(ok: false, rows: lines.size, broken_line: lines.size, reason: TORN_TAIL)
+    end
+
     shas = []
     previous = nil
     lines.each_with_index do |raw, index|
@@ -195,7 +201,14 @@ class ChangeAutopilotStore < ChangeReceiptStore
     FileUtils.mkdir_p(File.join(@root, CHECKPOINTS))
     locked(autopilot_id, File::LOCK_EX) do
       lines = read_lines(path)
-      verdict = self.class.verify_lines(lines, read_checkpoint(autopilot_id))
+      checkpoint = read_checkpoint(autopilot_id)
+      verdict = self.class.verify_lines(lines, checkpoint)
+      if verdict.reason == TORN_TAIL
+        torn = lines.pop
+        File.truncate(path, File.size(path) - torn.bytesize)
+        warn "change_autopilot: trimmed a torn last line (#{torn.bytesize} bytes) from #{path}"
+        verdict = self.class.verify_lines(lines, checkpoint)
+      end
       raise LedgerBroken, "ledger #{autopilot_id[0, 12]} does not verify: #{verdict.reason}" unless verdict.ok
 
       chained = self.class.chain(row, lines.last&.chomp)
