@@ -197,6 +197,55 @@ class MergeCommandTest < Minitest::Test
     "git commit -m \"$(cat <<'EOF'\nRun #{MERGE} only after review\nEOF\n)\""
   ].freeze
 
+  # A lone segment whose own command runs its stdin, or a data command behind a
+  # wrapper, an alias, a global option or an unresolved path. Only the data-only
+  # allowlist reads a body as data, so each is refused, as on main.
+  STDIN_RUNNERS = [
+    "ssh localhost <<'E'\n#{MERGE} 1\nE",
+    "su someone <<'E'\n#{MERGE} 1\nE",
+    "script -q /dev/null <<'E'\n#{MERGE} 1\nE",
+    "tcsh <<'E'\n#{MERGE} 1\nE",
+    "csh <<'E'\n#{MERGE} 1\nE",
+    "nu <<'E'\n#{MERGE} 1\nE",
+    "irb <<'E'\nsystem('#{MERGE} 1')\nE",
+    "R --no-save <<'E'\nsystem('#{MERGE} 1')\nE",
+    "go run /dev/stdin <<'E'\npackage main\n// exec #{MERGE} 1\nE",
+    "make -f - <<'E'\nall:\n\t#{MERGE} 1\nE",
+    "psql <<'E'\n\\! #{MERGE} 1\nE",
+    "sqlite3 <<'E'\n.shell #{MERGE} 1\nE",
+    "gdb -batch <<'E'\nshell #{MERGE} 1\nE",
+    "vim -es <<'E'\n!#{MERGE} 1\nE",
+    "ed <<'E'\n!#{MERGE} 1\nE",
+    "env cat > n.md <<'E'\n#{MERGE} 1\nE",
+    "sudo tee n.md <<'E'\n#{MERGE} 1\nE",
+    "command cat <<'E'\n#{MERGE} 1\nE",
+    "nohup cat <<'E'\n#{MERGE} 1\nE",
+    "time cat <<'E'\n#{MERGE} 1\nE",
+    "/tmp/cat > n.md <<'E'\n#{MERGE} 1\nE",
+    "./gh pr create --body-file - <<'E'\n#{MERGE} 1\nE",
+    "git -c core.hooksPath=h commit -F - <<'E'\n#{MERGE} 1\nE",
+    "git ci -F - <<'E'\n#{MERGE} 1\nE",
+    "git commit -m x <<'E'\n#{MERGE} 1\nE",
+    "gh pr create --body x <<'E'\n#{MERGE} 1\nE",
+    "gh pr view --body-file - <<'E'\n#{MERGE} 1\nE"
+  ].freeze
+
+  # Each data-only command, with a body that mentions a merge.
+  DATA_SINKS = [
+    "cat <<'E'\n#{MERGE} 1\nE",
+    "cat > n.md <<'E'\n#{MERGE} 1\nE",
+    "tee n.md <<'E'\n#{MERGE} 1\nE",
+    "A=1 tee -a n.md <<'E'\n#{MERGE} 1\nE",
+    "git commit -F - <<'E'\n#{MERGE} 1\nE",
+    "git commit --file=- <<'E'\n#{MERGE} 1\nE",
+    "gh pr create --title t --body-file - <<'E'\n#{MERGE} 1\nE",
+    "gh pr comment 7 --body-file=- <<'E'\n#{MERGE} 1\nE",
+    "gh pr edit 7 --body-file - <<'E'\n#{MERGE} 1\nE",
+    "gh issue create --title t --body-file - <<'E'\n#{MERGE} 1\nE",
+    "gh issue comment 7 --body-file - <<'E'\n#{MERGE} 1\nE",
+    "gh issue edit 7 --body-file - <<'E'\n#{MERGE} 1\nE"
+  ].freeze
+
   # Every command main's merge_command and merge guard tests read as anything
   # but :none, with the kind main gave it.
   MAIN_KINDS = JSON.parse(File.read(File.expand_path("fixtures/merge_command/main_kinds.json", __dir__)))
@@ -236,11 +285,25 @@ class MergeCommandTest < Minitest::Test
     RUN_LATER.each { |command| assert_includes %i[compound unparseable], parse(command).kind, command }
   end
 
+  def test_a_lone_command_that_runs_its_stdin_is_refused
+    STDIN_RUNNERS.each { |command| assert_includes %i[compound unparseable], parse(command).kind, command }
+  end
+
+  def test_each_data_only_command_reads_its_body_as_data
+    (DATA_SINKS + ALLOWED_SHAPES).each { |command| assert_equal :none, parse(command).kind, command }
+  end
+
+  def test_git_or_gh_by_its_resolved_path_is_a_data_command
+    gh = ENV.fetch("PATH", "").split(File::PATH_SEPARATOR).map { |dir| File.join(dir, "gh") }.find { |path| File.executable?(path) }
+    skip "gh is not on PATH" unless gh
+    assert_equal :none, parse("#{gh} pr create --body-file - <<'E'\n#{MERGE} 1\nE").kind
+  end
+
   # Differential against main: every command main's tests did not pass keeps
   # main's kind, and every new refusal stays refused. The named allowed shapes
   # are the only commands that pass here and not on main.
   def test_main_refusals_are_unchanged_except_the_named_allowed_shapes
     MAIN_KINDS.each { |command, kind| assert_equal kind.to_sym, parse(command).kind, command }
-    (MAIN_KINDS.keys + RUN_LATER - ALLOWED_SHAPES).each { |command| refute_equal :none, parse(command).kind, command }
+    (MAIN_KINDS.keys + RUN_LATER + STDIN_RUNNERS - ALLOWED_SHAPES).each { |command| refute_equal :none, parse(command).kind, command }
   end
 end

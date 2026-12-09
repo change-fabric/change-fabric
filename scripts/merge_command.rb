@@ -55,15 +55,15 @@ module MergeCommand
   # shell or interpreter would run is judged on its own: any merge words in it
   # make the whole command unreadable, never a plain merge.
   #
-  # A dropped body is data only when nothing else in the command could run it:
-  # the command without its bodies is one segment with nothing after it (a lone
-  # `git commit -F - <<EOF`, a lone `cat > notes.md <<EOF`). Any other shape
-  # (`cat > x.sh <<EOF ... EOF` then `bash x.sh`, `make`, `$c`) is read as if the
-  # bodies were not split out, and never as :none.
+  # A dropped body holding the merge words is data only when the command
+  # without its bodies is one segment with nothing after it, and that segment's
+  # command is on a short data-only allowlist (DATA_SINK). A list of commands
+  # that run stdin cannot be complete (ssh, su, psql, vim -es, ...), so anything
+  # else is read as if the bodies were not split out, and never as :none.
   def parse(command)
     text, executed, dropped = ShellHeredoc.split(command.to_s, runner: HEREDOC_RUNNER, substitutions_only: true)
     return Result.new(kind: :unparseable) if executed.any? { |body| merge_words?(body) || parse(body).kind != :none }
-    return unsplit(command.to_s) if dropped.any? { |body| merge_words?(body) } && !lone_segment?(text)
+    return unsplit(command.to_s) if dropped.any? { |body| merge_words?(body) } && !(lone_segment?(text) && data_sink?(text))
 
     parse_text(text)
   end
@@ -82,6 +82,43 @@ module MergeCommand
     return false if rest.include?("\n") || rest.match?(/\$\(|`/)
 
     GuardedCommand.segments(GuardedCommand.raw_tokens(rest)).size == 1
+  end
+
+  # The lone segment's real command (past VAR=value assignments) only stores
+  # or passes its stdin as text:
+  #   cat, tee                                (to stdout or a file)
+  #   git commit -F - / --file=-              (git with no global option)
+  #   gh pr|issue create|comment|edit --body-file -
+  # A wrapper (env, sudo, command, nohup, time) or any path other than the bare
+  # name or the resolved git/gh path is not on the list. cat or tee writing the
+  # body to a file is data here: a later run of that file is its own command
+  # and is judged when it happens.
+  def data_sink?(text)
+    words = GuardedCommand.raw_tokens(text.strip).drop_while { |token| token.match?(/\A[A-Za-z_][A-Za-z0-9_]*=/) }
+    return false if words.any? { |token| token.match?(/[<>]\(/) }
+
+    case command_name(words.first)
+    when 'cat', 'tee' then true
+    when 'git' then words[1] == 'commit' && stdin_flag?(words.drop(2), %w[-F --file])
+    when 'gh' then %w[pr issue].include?(words[1]) && %w[create comment edit].include?(words[2]) && stdin_flag?(words.drop(3), %w[--body-file])
+    else false
+    end
+  end
+
+  # git or gh as the bare name or the path PATH resolves it to; nil otherwise.
+  def command_name(word)
+    return word if %w[cat tee git gh].include?(word)
+
+    name = File.basename(word.to_s)
+    return unless %w[git gh].include?(name) && word.start_with?('/')
+
+    resolved = ENV.fetch('PATH', '').split(File::PATH_SEPARATOR).map { |dir| File.join(dir, name) }.find { |path| File.executable?(path) }
+    name if resolved && File.expand_path(word) == resolved
+  end
+
+  # `FLAG -` or `FLAG=-` among the arguments: the message is read from stdin.
+  def stdin_flag?(args, flags)
+    args.each_cons(2).any? { |flag, value| flags.include?(flag) && value == '-' } || args.any? { |arg| flags.any? { |flag| arg == "#{flag}=-" } }
   end
 
   def parse_text(text)
