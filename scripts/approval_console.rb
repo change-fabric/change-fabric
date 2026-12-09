@@ -857,7 +857,8 @@ module ApprovalConsoleCli
   end
 
   # What moved since the body was signed, or nil when nothing did. A read
-  # that fails counts as unmoved, so the phone still gets the request.
+  # that fails here is not a move; rebuilding the request then decides, and
+  # refuses when it cannot read the facts it must sign.
   def moved_binding(parsed, root, ctx)
     return moved_script(parsed, root) if parsed['type'] == 'run-script'
 
@@ -865,7 +866,7 @@ module ApprovalConsoleCli
     signed = parsed['type'] == 'release' ? parsed['commit'] : parsed['sha']
     "#{parsed['type'] == 'release' ? 'tag commit' : 'PR head'} moved from #{signed[0, 7]} to #{current[0, 7]}" if current && current != signed
   rescue StandardError => e
-    ctx.stderr.puts "[approval_console] could not re-read what the request is bound to (#{e.message}); re-requesting"
+    ctx.stderr.puts "[approval_console] could not re-read what the request is bound to (#{e.message})"
     nil
   end
 
