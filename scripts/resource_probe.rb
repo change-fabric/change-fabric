@@ -263,8 +263,8 @@ module ResourceProbe
 
   # Runs a command with sampling and returns the measurements and the status.
   class Runner
-    def initialize(tree: TreeSampler.new, disk: DiskSampler.new, interval: SAMPLE_INTERVAL)
-      @tree, @disk, @interval = tree, disk, interval
+    def initialize(tree: TreeSampler.new, disk: DiskSampler.new, interval: SAMPLE_INTERVAL, killer: Process.method(:kill))
+      @tree, @disk, @interval, @killer = tree, disk, interval, killer
     end
 
     # {exit:, signal:, peak_rss_mb:, disk_delta_gb:, docker_mem_peak_mb:, docker_disk_delta_gb:, samples:},
@@ -301,7 +301,7 @@ module ResourceProbe
       stats = { peak_rss_mb: 0.0, docker_mem_peak_mb: 0.0, samples: 0 }
       waiter = Thread.new { Process.wait2(pid).last }
       loop do
-        forward(pending.shift, pid) until pending.empty?
+        relay(pending, waiter, pid)
         sample(pid, stats, docker)
         break if waiter.join(@interval)
       end
@@ -318,11 +318,20 @@ module ResourceProbe
       stats[:samples] += 1
     end
 
+    # A signal recorded after the child was reaped is dropped, not sent: its pid
+    # may be recycled. The result then reports the child's own status, as before.
+    def relay(pending, waiter, pid)
+      until pending.empty?
+        signal = pending.shift
+        forward(signal, pid) if waiter.alive?
+      end
+    end
+
     # Stays in the terminal's process group (a separate group would be stopped by
     # SIGTTIN on input), so a cancel is relayed to the child and its workers by pid.
     def forward(signal, pid)
       (cancel_targets(pid) + [ pid ]).each do |target|
-        Process.kill(signal, target)
+        @killer.call(signal, target)
       rescue SystemCallError
         nil
       end
@@ -337,6 +346,7 @@ module ResourceProbe
       lookup.report_on_exception = false
       return lookup.value if lookup.join(CANCEL_LOOKUP_TIMEOUT)
 
+      # A killed lookup can linger until its ps exits; its late result is discarded on purpose.
       lookup.kill
       []
     end

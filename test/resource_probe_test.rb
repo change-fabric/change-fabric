@@ -466,6 +466,16 @@ class ResourceProbeTest < Minitest::Test
     end
   end
 
+  def test_relay_sends_no_signal_once_the_child_is_reaped
+    sent = []
+    runner = RP::Runner.new(killer: ->(sig, pid) { sent << [ sig, pid ] })
+    dead = Thread.new { nil }.tap(&:join)
+    pending = [ :TERM ]
+    runner.send(:relay, pending, dead, 999_999)
+    assert_empty sent, "a reaped child's pid may be reused, so nothing is sent"
+    assert_empty pending
+  end
+
   # A Thread#join in trap context can lose its wakeup (the CI hang), so the
   # descendant lookup must not run inside the trap. Mutex#lock raises there.
   def test_cancel_lookup_does_not_run_inside_the_trap
