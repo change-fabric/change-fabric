@@ -203,14 +203,25 @@ module ChangeDocker
   def bounded(argv, name:, env: {}, size: :moderate, timeout: nil, start_timeout: START_TIMEOUT,
               cleanup_timeout: CLEANUP_TIMEOUT, grace: ChangeProcess::KILL_GRACE_SECONDS)
     timeout ||= size_seconds(size)
+    extend_test_limit(timeout + grace + cleanup_timeout)
     stuck = start_watch(name, start_timeout)
     result = ChangeProcess.run(Shellwords.join(with_labels(argv)), env: ENV.to_h.merge(env), chdir: Dir.pwd,
                                                                    timeout: timeout, grace: grace, watch: stuck)
     return result unless result.timed_out
 
     reason = stuck.reason || "deadline #{format('%g', timeout)}s (size #{size}) passed"
-    remove_container(name, cleanup_timeout)
-    infra_failure(result, reason, cleanup_timeout)
+    cleaned = remove_container(name, cleanup_timeout)
+    infra_failure(result, reason, cleanup_timeout, cleanup: cleaned ? nil : name)
+  end
+
+  # Margin past a call's own bounds before the per-test timer may fire, so a
+  # bounded call always reaches its own deadline and reports INFRA_FAILURE.
+  TEST_LIMIT_MARGIN = 30
+
+  # Raises the current test's hang-watchdog limit to cover this call, when
+  # the watchdog is loaded (it is in every rake test run).
+  def extend_test_limit(seconds)
+    HangWatchdog.extend_current(seconds + TEST_LIMIT_MARGIN) if defined?(HangWatchdog)
   end
 
   # Inserts the run labels right after `docker run` or `docker create`.
@@ -221,28 +232,32 @@ module ChangeDocker
     argv[0..at] + run_labels + argv[(at + 1)..]
   end
 
-  # A watch proc for ChangeProcess.run: true once the container has stayed in
-  # Created (or never appeared) past start_timeout. `reason` names why.
+  # A watch proc for ChangeProcess.run: true once the container has sat in
+  # Created for start_timeout. An absent container is not stuck: `docker run`
+  # on an uncached image pulls first and creates nothing meanwhile, and the
+  # call's size-class deadline covers that. `reason` names why.
   def start_watch(name, start_timeout)
-    started = ChangeProcess.now
-    state = { up: false, reason: nil, last: nil }
-    watch = -> { start_stuck?(name, start_timeout, started, state) }
+    state = { up: false, reason: nil, last: nil, created_at: nil }
+    watch = -> { start_stuck?(name, start_timeout, state) }
     watch.define_singleton_method(:reason) { state[:reason] }
     watch
   end
 
-  def start_stuck?(name, start_timeout, started, state)
+  def start_stuck?(name, start_timeout, state)
     return false if state[:up]
 
-    elapsed = ChangeProcess.now - started
-    return false if state[:last] && ChangeProcess.now - state[:last] < INSPECT_INTERVAL && elapsed < start_timeout
+    now = ChangeProcess.now
+    return false if state[:last] && now - state[:last] < [ INSPECT_INTERVAL, start_timeout / 4.0 ].min
 
-    state[:last] = ChangeProcess.now
+    state[:last] = now
     status = container_state(name)
     state[:up] = true if status && status != 'created'
-    return false if state[:up] || elapsed < start_timeout
+    return false if state[:up] || status.nil?
 
-    state[:reason] = "container #{name} stayed #{status || 'absent'} past #{format('%g', start_timeout)}s"
+    state[:created_at] ||= now
+    return false if now - state[:created_at] < start_timeout
+
+    state[:reason] = "container #{name} stayed created past #{format('%g', start_timeout)}s"
     true
   end
 
@@ -251,16 +266,18 @@ module ChangeDocker
     ok ? out.strip : nil
   end
 
+  # True when `docker rm -f` finished cleanly within the bound.
   def remove_container(name, cleanup_timeout)
     ChangeProcess.run(Shellwords.join([ 'docker', 'rm', '-f', name ]), env: ENV.to_h, chdir: Dir.pwd,
-                                                                       timeout: cleanup_timeout, grace: 1)
+                                                                       timeout: cleanup_timeout, grace: 1).success?
   rescue SystemCallError
-    nil
+    false
   end
 
-  def infra_failure(result, reason, cleanup_timeout)
+  def infra_failure(result, reason, cleanup_timeout, cleanup: nil)
     left, = probe('docker', 'ps', '-a', '--filter', "label=#{RUN_LABEL}=#{run_id}", timeout: cleanup_timeout)
     tail = result.output.to_s.lines.last(OUTPUT_TAIL_LINES).join
+    reason += "; cleanup failed: container #{cleanup} may remain" if cleanup
     output = "INFRA_FAILURE: #{reason}\n#{tail}\n[containers labelled #{RUN_LABEL}=#{run_id}]\n#{left}"
     ChangeProcess::Result.new(status: :fail, exit_code: result.exit_code, output: output, timed_out: true,
                               duration: result.duration, outcome: 'INFRA_FAILURE')

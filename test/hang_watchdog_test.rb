@@ -31,9 +31,9 @@ class HangWatchdogTest < Minitest::Test
   def test_an_unset_zero_negative_or_non_numeric_limit_still_arms_the_defaults
     [ nil, "", "0", "-5", "abc" ].each do |value|
       out, status = run_ruby({ "CF_TEST_HANG_SECONDS" => value },
-                             "puts Thread.list.size; puts HangWatchdog.limit('CF_TEST_HANG_SECONDS', 1200)")
+                             "puts Thread.list.map(&:name).compact.sort.join(','); puts HangWatchdog.limit('CF_TEST_HANG_SECONDS', 1200)")
       assert_equal 0, status.exitstatus, "limit #{value.inspect}"
-      assert_equal %w[3 1200], out.split, "limit #{value.inspect}"
+      assert_equal %w[hang-watchdog-per-test,hang-watchdog-process 1200], out.split, "limit #{value.inspect}"
     end
   end
 

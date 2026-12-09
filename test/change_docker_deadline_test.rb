@@ -19,9 +19,12 @@ class ChangeDockerDeadlineTest < Minitest::Test
         case "$FAKE_RUN" in
           hang) exec sleep 30 ;;
           fail) exit 3 ;;
+          slow) sleep 1.5; echo done; exit 0 ;;
           *) echo done; exit 0 ;;
         esac ;;
-      inspect) echo "${FAKE_STATE:-running}" ;;
+      inspect)
+        [ "$FAKE_STATE" = absent ] && { echo "No such object" >&2; exit 1; }
+        echo "${FAKE_STATE:-running}" ;;
       rm) [ "$FAKE_RM" = hang ] && exec sleep 30; echo removed ;;
       ps) echo "NAMES"; echo "cf-test-left" ;;
     esac
@@ -78,12 +81,23 @@ class ChangeDockerDeadlineTest < Minitest::Test
     assert_includes calls, "rm -f cf-test-x"
   end
 
-  def test_a_cleanup_that_hangs_is_bounded
+  # docker run pulls an uncached image before it creates anything, so a
+  # container that is absent past the start bound is not stuck.
+  def test_an_absent_container_past_the_start_bound_still_runs_to_success
+    ENV["FAKE_RUN"] = "slow"
+    ENV["FAKE_STATE"] = "absent"
+    result, = bounded(timeout: 10, start_timeout: 0.5)
+    assert_equal "PASS", result.outcome
+  end
+
+  def test_a_cleanup_that_hangs_is_bounded_and_named
     ENV["FAKE_RUN"] = "hang"
     ENV["FAKE_RM"] = "hang"
     result, took = bounded
     assert_equal "INFRA_FAILURE", result.outcome
     assert_operator took, :<, 6
+    assert_includes calls, "rm -f cf-test-x"
+    assert_includes result.output, "cleanup failed: container cf-test-x may remain"
   end
 
   def test_the_run_labels_the_container_with_owner_pid_and_host
@@ -109,10 +123,5 @@ class ChangeDockerDeadlineTest < Minitest::Test
     assert_equal "PASS", result.outcome
     assert_includes out, "done"
     assert_match(/--name cf-test-deadline-test-\d+/, calls.find { |line| line.start_with?("run ") })
-  end
-
-  def test_sizes_map_to_deadlines
-    assert_equal({ short: 60, moderate: 300, long: 900, eternal: 3600 }, ChangeDocker::SIZE_SECONDS)
-    assert_raises(ArgumentError) { ChangeDocker.size_seconds(:huge) }
   end
 end

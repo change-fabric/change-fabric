@@ -72,6 +72,14 @@ class TestShardsVerifyTest < Minitest::Test
     assert_includes errors, "shard 2/2 test/d_test.rb ended INFRA_FAILURE"
   end
 
+  def test_require_run_report_fails_a_report_without_one
+    list = reports
+    list[1].delete("loaded")
+    assert_empty problems(list)
+    assert_includes TestShards.problems(list, FILES, allowed: ALLOWED, require_run_report: true),
+                    "shard 2/2 carries no run report"
+  end
+
   def test_report_reads_a_run_report_and_a_missing_one_loads_nothing
     Dir.mktmpdir do |dir|
       log = File.join(dir, "log")
@@ -79,10 +87,11 @@ class TestShardsVerifyTest < Minitest::Test
       run_report = File.join(dir, "run.jsonl")
       File.write(run_report, "#{JSON.generate(entry('test/x_test.rb'))}\n")
       dest = File.join(dir, "out.json")
-      TestShards.cli([ "report", "1/4", log, dest, run_report ], out: StringIO.new)
+      TestShards.cli([ "report", "1/4", log, dest, "--run-report", run_report ], out: StringIO.new)
       assert_equal [ "test/x_test.rb" ], JSON.parse(File.read(dest))["loaded"].map { |e| e["file"] }
-      TestShards.cli([ "report", "1/4", log, dest, File.join(dir, "absent.jsonl") ], out: StringIO.new)
+      TestShards.cli([ "report", "1/4", log, dest, "--run-report", File.join(dir, "absent.jsonl") ], out: StringIO.new)
       assert_equal [], JSON.parse(File.read(dest))["loaded"]
+      assert_equal 2, TestShards.cli([ "report", "1/4", log, dest, run_report ], out: StringIO.new, err: StringIO.new)
     end
   end
 end

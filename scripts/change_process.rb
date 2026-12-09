@@ -16,10 +16,7 @@
 module ChangeProcess
   # `outcome` is the run's class for an outcome report: PASS, TEST_FAILURE (the
   # step ran and exited non-zero), or INFRA_FAILURE (killed at its deadline or
-  # aborted by its watch). A killed step is never a pass. INCOMPLETE is the
-  # fourth class, for a step that could not start at all; callers set it.
-  OUTCOMES = %w[PASS TEST_FAILURE INFRA_FAILURE INCOMPLETE].freeze
-
+  # aborted by its watch). A killed step is never a pass.
   Result = Struct.new(:status, :exit_code, :output, :timed_out, :duration, :outcome, keyword_init: true) do
     def success? = status == :pass
     def exitstatus = exit_code

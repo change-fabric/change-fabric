@@ -21,6 +21,12 @@ require 'json'
 # file that did not load, a file with 0 runs, a skip not on
 # test/skip_allowlist.yml, and an INCOMPLETE or INFRA_FAILURE outcome. Every
 # shard must reach MIN_SHARD_RUNS and the total MIN_RUNS.
+#
+# `verify --require-run-report` fails any shard report without 'loaded', so a
+# broken reporter cannot pass as a report that never had one. It is off by
+# default here; the reporter phase turns it on in CI once test/run_report.rb
+# exists. `report ... --run-report PATH` is how a shard attaches its run
+# report; without the flag the report has no 'loaded' key.
 module TestShards
   module_function
 
@@ -101,9 +107,10 @@ module TestShards
 
   # Problems with a set of shard reports (each { 'files' => [...], 'runs' => n })
   # against the expected file list. Empty means the shards covered it.
-  def problems(reports, expected, min_runs: MIN_RUNS, min_shard_runs: MIN_SHARD_RUNS, allowed: allowlist)
+  def problems(reports, expected, min_runs: MIN_RUNS, min_shard_runs: MIN_SHARD_RUNS, allowed: allowlist,
+               require_run_report: false)
     ran = reports.flat_map { |r| Array(r['files']) }
-    errors = reports.flat_map { |r| shard_problems(r, min_shard_runs, allowed) }
+    errors = reports.flat_map { |r| shard_problems(r, min_shard_runs, allowed, require_run_report) }
     dupes = ran.tally.select { |_, n| n > 1 }.keys.sort
     errors << "ran in more than one shard: #{dupes.join(', ')}" unless dupes.empty?
     missing = expected - ran
@@ -118,12 +125,15 @@ module TestShards
   # One shard's own problems: its run floor and, when it carries a run report
   # ('loaded' => [{ 'file', 'runs', 'skips' => [{ 'name', 'message' }],
   # 'outcome' }]), what actually loaded and how it ended.
-  def shard_problems(report, min_shard_runs, allowed)
+  def shard_problems(report, min_shard_runs, allowed, require_run_report = false)
     name = report['shard'] || '?'
     errors = []
     runs = report['runs'].to_i
     errors << "shard #{name} ran #{runs} tests, under the per-shard floor #{min_shard_runs}" if runs < min_shard_runs
-    return errors unless report.key?('loaded')
+    unless report.key?('loaded')
+      errors << "shard #{name} carries no run report" if require_run_report
+      return errors
+    end
 
     loaded = Array(report['loaded'])
     files = loaded.map { |e| e['file'] }
@@ -170,21 +180,30 @@ module TestShards
       out.puts(for_spec(argv[1]))
       0
     when 'report'
-      _, spec, log, dest, run_report = argv
+      _, spec, log, dest, flag, run_report = argv
+      return usage(err) unless flag.nil? || (flag == '--run-report' && run_report)
+
       data = { 'shard' => spec, 'files' => for_spec(spec), 'runs' => runs_in(File.read(log)) }
       data['loaded'] = read_run_report(run_report) if run_report
       File.write(dest, JSON.generate(data))
       0
     when 'verify'
-      reports = argv.drop(1).map { |path| JSON.parse(File.read(path)) }
-      errors = problems(reports, files)
+      paths = argv.drop(1)
+      required = !paths.delete('--require-run-report').nil?
+      reports = paths.map { |path| JSON.parse(File.read(path)) }
+      errors = problems(reports, files, require_run_report: required)
       errors.each { |e| err.puts "test shards: #{e}" }
       out.puts "test shards: #{reports.size} shards ran #{reports.sum { |r| r['runs'].to_i }} tests" if errors.empty?
       errors.empty? ? 0 : 1
     else
-      err.puts 'usage: test_shards.rb list N/T | report N/T LOG OUT.json [RUN_REPORT.jsonl] | verify REPORT.json...'
-      2
+      usage(err)
     end
+  end
+
+  def usage(err)
+    err.puts 'usage: test_shards.rb list N/T | report N/T LOG OUT.json [--run-report RUN.jsonl] | ' \
+             'verify [--require-run-report] REPORT.json...'
+    2
   end
 end
 

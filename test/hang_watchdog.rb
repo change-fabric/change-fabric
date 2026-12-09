@@ -12,6 +12,10 @@ require "minitest"
 #   INCOMPLETE. Its name goes to STDERR and, when CF_RUN_REPORT is set, to
 #   the run report as one JSON line; the containers labelled with this run's
 #   cf.owner are removed; the process exits 1. A killed test never passes.
+#   A bounded container call (ChangeDocker.bounded) raises the running
+#   test's limit to its own deadline plus grace, cleanup and a margin, so the
+#   call reaches its own deadline and reports INFRA_FAILURE first. Each
+#   thread has its own slot, so tests run in threads are timed separately.
 # - Whole process: a run that outlives CF_TEST_HANG_SECONDS (default 1200)
 #   prints every thread's backtrace and exits 1.
 #
@@ -22,7 +26,7 @@ module HangWatchdog
   TEST_DEFAULT = 300
   DOCKER_TIMEOUT = 10
 
-  @current = nil
+  @running = {}
   @lock = Mutex.new
 
   def self.dump(io = STDERR)
@@ -33,13 +37,15 @@ module HangWatchdog
   end
 
   def self.start(seconds)
-    Thread.new do
+    thread = Thread.new do
       sleep seconds
       STDERR.puts "[hang-watchdog] test run exceeded #{seconds}s; thread backtraces follow"
       dump
       $stdout.flush
       exit!(1)
     end
+    thread.name = "hang-watchdog-process"
+    thread
   end
 
   # A positive integer from ENV, else the default.
@@ -52,28 +58,40 @@ module HangWatchdog
     ENV["CF_TEST_RUN_ID"] ||= "#{Socket.gethostname[/\A[^.]+/]}-#{Process.pid}".gsub(/[^A-Za-z0-9_.-]/, "-")
   end
 
-  def self.begin_test(name)
-    @lock.synchronize { @current = [ name, Process.clock_gettime(Process::CLOCK_MONOTONIC) ] }
+  def self.now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+
+  def self.begin_test(name, seconds = @per_test)
+    @lock.synchronize { @running[Thread.current] = { name: name, started: now, deadline: now + seconds.to_f } }
   end
 
   def self.end_test
-    @lock.synchronize { @current = nil }
+    @lock.synchronize { @running.delete(Thread.current) }
   end
 
-  def self.start_per_test(seconds)
-    Thread.new do
-      loop do
-        sleep [ seconds / 10.0, 0.5 ].min
-        name, started = @lock.synchronize { @current }
-        next unless name && Process.clock_gettime(Process::CLOCK_MONOTONIC) - started > seconds
-
-        expire(name, seconds)
-      end
+  # Moves the calling thread's test deadline to at least `seconds` from now.
+  # Outside a test it does nothing.
+  def self.extend_current(seconds)
+    @lock.synchronize do
+      slot = @running[Thread.current]
+      slot[:deadline] = [ slot[:deadline], now + seconds ].max if slot
     end
   end
 
+  def self.start_per_test(seconds)
+    @per_test = seconds
+    thread = Thread.new do
+      loop do
+        sleep [ seconds / 10.0, 0.5 ].min
+        late = @lock.synchronize { @running.values.find { |slot| now > slot[:deadline] } }
+        expire(late[:name], (now - late[:started]).round) if late
+      end
+    end
+    thread.name = "hang-watchdog-per-test"
+    thread
+  end
+
   def self.expire(name, seconds)
-    reason = "test exceeded #{seconds}s"
+    reason = "test exceeded its limit after #{seconds}s"
     STDERR.puts "[hang-watchdog] INCOMPLETE: #{name}: #{reason}"
     record(name, reason)
     remove_containers

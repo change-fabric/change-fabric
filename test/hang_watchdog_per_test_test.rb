@@ -48,6 +48,12 @@ class HangWatchdogPerTestTest < Minitest::Test
     assert_includes calls, "rm -f abc123"
   end
 
+  def test_a_bounded_call_extends_the_running_test_limit
+    out, status = run_tests("def test_long_call = (HangWatchdog.extend_current(4); sleep(1.5))")
+    assert_equal 0, status.exitstatus, out
+    refute_path_exists @report
+  end
+
   def test_tests_inside_the_limit_pass_untouched
     out, status = run_tests("def test_quick = assert(true); def test_also_quick = sleep(0.2)", timeout: "2")
     assert_equal 0, status.exitstatus, out
