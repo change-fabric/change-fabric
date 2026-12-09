@@ -46,21 +46,31 @@ class RunReportTest < Minitest::Test
     assert_kind_of Integer, row["pid"]
   end
 
-  def test_a_second_run_appends_and_an_error_is_counted_apart_from_a_failure
-    File.write(File.join(@dir, "fixture_test.rb"), FIXTURE.sub('assert(false, "boom")', 'raise "kaboom"'))
+  def test_a_second_run_appends_rather_than_overwrites
     2.times { run_fixture("CF_RUN_REPORT" => @report) }
-    rows = File.readlines(@report).map { |line| JSON.parse(line) }
-    assert_equal 2, rows.size
-    assert_equal [ [ 0, 1 ] ], rows.map { |row| [ row["failures"], row["errors"] ] }.uniq
+    assert_equal 2, File.readlines(@report).size
   end
 
-  # rake test loads the reporter before every test file.
-  def test_the_rakefile_loads_the_reporter_for_every_test_file
+  def test_an_error_is_counted_apart_from_a_failure
+    File.write(File.join(@dir, "fixture_test.rb"), FIXTURE.sub('assert(false, "boom")', 'raise "kaboom"'))
+    run_fixture("CF_RUN_REPORT" => @report)
+    row = JSON.parse(File.readlines(@report).first)
+    assert_equal [ 0, 1 ], [ row["failures"], row["errors"] ]
+  end
+
+  # A test file run with the Rakefile's own ruby_opts writes a report line.
+  def test_the_rakefiles_ruby_opts_report_a_test_file
     require "rake"
-    app = Rake::Application.new
-    Rake.with_application(app) { Dir.chdir(File.expand_path("..", __dir__)) { load "Rakefile" } }
-    task = ObjectSpace.each_object(Rake::TestTask).find { |t| t.name == :test }
-    assert_includes task.ruby_opts, "-rrun_report"
+    root = File.expand_path("..", __dir__)
+    opts = nil
+    Rake.with_application(Rake::Application.new) do
+      Dir.chdir(root) { load "Rakefile" }
+      opts = ObjectSpace.each_object(Rake::TestTask).find { |t| t.name == :test }.ruby_opts
+    end
+    opts = opts.map { |opt| opt == "-Itest" ? "-I#{File.join(root, 'test')}" : opt }
+    _out, status = Open3.capture2e({ "CF_RUN_REPORT" => @report }, RbConfig.ruby, *opts, "fixture_test.rb", chdir: @dir)
+    refute status.success?
+    assert_equal "fixture_test.rb", JSON.parse(File.readlines(@report).first)["file"]
   end
 
   def test_off_when_the_variable_is_unset

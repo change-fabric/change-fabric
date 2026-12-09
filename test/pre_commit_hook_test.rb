@@ -40,16 +40,35 @@ class PreCommitHookTest < Minitest::Test
     assert_equal [ "[pre-commit] warning: staged and working tree differ for: lanes.yml" ], out.lines(chomp: true).grep(/warning/)
   end
 
-  def test_a_missing_ruby_fails_with_the_install_hint
-    bin = File.join(@dir, "bin")
+  # A PATH holding only the named tools, so a missing one is really missing.
+  def path_with(*tools)
+    bin = File.join(@dir, "bin-#{tools.join('-')}")
     FileUtils.mkdir_p(bin)
-    %w[git bash env].each do |tool|
+    tools.each do |tool|
       path = ENV.fetch("PATH").split(":").map { |dir| File.join(dir, tool) }.find { |file| File.executable?(file) }
       File.symlink(path, File.join(bin, tool))
     end
+    bin
+  end
+
+  def test_a_ruby_only_commit_runs_the_test_selection
+    stage("widget.rb", "WIDGET = 1\n")
+    run_hook
+    assert_equal "staged", File.read(File.join(@dir, "selected"))
+  end
+
+  def test_a_missing_ruby_fails_with_the_install_hint
     stage("lanes.yml", "a: 1\n")
-    out, status = run_hook("PATH" => bin)
+    out, status = run_hook("PATH" => path_with("git", "bash", "env"))
     assert_equal 1, status.exitstatus, out
     assert_match(/ruby not found; install Ruby/, out)
+  end
+
+  def test_a_missing_bundle_fails_with_the_install_hint
+    stage("lanes.yml", "a: 1\n")
+    out, status = run_hook("PATH" => path_with("git", "bash", "env", "ruby", "sort", "comm", "tr"))
+    assert_equal 1, status.exitstatus, out
+    assert_match(/bundler not found; install it/, out)
+    refute File.exist?(File.join(@dir, "selected"))
   end
 end

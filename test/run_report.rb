@@ -13,9 +13,9 @@ module RunReport
 
   # Collects results by the file that defines each test method.
   class Reporter < Minitest::AbstractReporter
-    def initialize(path, root: Dir.pwd)
+    def initialize(path)
       super()
-      @path, @root, @files = path, root, {}
+      @path, @root, @files = path, Dir.pwd, {}
     end
 
     def record(result)

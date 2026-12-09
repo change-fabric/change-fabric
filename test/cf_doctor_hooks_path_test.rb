@@ -46,33 +46,45 @@ class CfDoctorHooksPathTest < Minitest::Test
     assert check["ok"]
   end
 
-  def test_any_other_value_fails
-    [ File.join(@project, ".githooks"), "hooks", "./.githooks", "/tmp/elsewhere" ].each do |value|
-      git("config", "core.hooksPath", value)
-      assert_fails(/is #{Regexp.escape(value)}, not \.githooks/)
-    end
+  def assert_value_fails(value)
+    git("config", "core.hooksPath", value)
+    result = check
+    refute result["ok"], value
+    assert_equal "core.hooksPath is #{value}, not .githooks", result["problem"], value
   end
+
+  def test_an_absolute_path_to_the_checkouts_githooks_fails = assert_value_fails(File.join(@project, ".githooks"))
+  def test_another_relative_directory_fails = assert_value_fails("hooks")
+  def test_a_dot_slash_spelling_fails = assert_value_fails("./.githooks")
+  def test_a_path_outside_the_checkout_fails = assert_value_fails("/tmp/elsewhere")
 
   def test_a_project_without_repo_hooks_is_not_checked
     FileUtils.rm_rf(File.join(@project, ".githooks"))
     assert_nil check
   end
 
-  def test_the_report_and_cf_doctor_carry_the_check_for_a_project
+  def test_the_report_carries_the_check_for_a_project
     report = CfDoctor.new(home: @home).report(host: "codex", version: "0.166.0", probe: false, project: @project)
-    refute report.dig("hooks_path", "ok")
+    assert_equal "core.hooksPath is unset", report.dig("hooks_path", "problem")
+  end
+
+  def test_cf_doctor_prints_the_check
     io = StringIO.new
     CfCli.run([ "doctor", "--host", "codex", "--project", @project ], io: io, home: @home)
     assert_match(/^hooks_path: FAIL: core.hooksPath is unset/, io.string)
   end
 
-  def test_the_script_prints_the_failure_and_exits_1_then_passes
-    env = { "HOME" => @home }
-    out, status = Open3.capture2e(env, RbConfig.ruby, SCRIPT, @project)
+  def run_script = Open3.capture2e({ "HOME" => @home }, RbConfig.ruby, SCRIPT, @project)
+
+  def test_the_script_prints_the_failure_and_fix_and_exits_1
+    out, status = run_script
     assert_equal 1, status.exitstatus, out
     assert_match(/hooks_path: FAIL: core.hooksPath is unset\. Fix: git -C .* config core.hooksPath .githooks/, out)
+  end
+
+  def test_the_script_passes_on_githooks
     git("config", "core.hooksPath", ".githooks")
-    out, status = Open3.capture2e(env, RbConfig.ruby, SCRIPT, @project)
+    out, status = run_script
     assert status.success?, out
     assert_match(/hooks_path: ok/, out)
   end

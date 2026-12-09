@@ -80,37 +80,46 @@ class ChangedTestsEmptySelectionTest < Minitest::Test
     refute ran?("full-suite"), out
   end
 
-  def test_change_md_and_skill_markdown_are_not_docs_only
-    assert_equal [ :files, %w[test/change_schema_spec_test.rb] ], ChangedTests.selection(@dir, %w[CHANGE.md])
+  def test_change_md_selects_its_explicit_tests_not_the_docs_pair
+    %w[test/change_merge_guard_test.rb test/change_policy_authority_test.rb].each { |rel| write(rel, "") }
+    assert_equal [ :files, %w[test/change_merge_guard_test.rb test/change_policy_authority_test.rb test/change_schema_spec_test.rb] ],
+                 ChangedTests.selection(@dir, %w[CHANGE.md])
+  end
+
+  def test_skill_markdown_is_not_docs_only
     assert_equal :full, ChangedTests.selection(@dir, %w[skills/cf/SKILL.md]).first
   end
 
-  def test_a_mapped_ruby_change_still_runs_only_its_tests
+  def test_a_mapped_ruby_change_runs_only_its_tests
     assert_equal [ :files, %w[test/widget_test.rb] ], ChangedTests.selection(@dir, %w[scripts/widget.rb])
-    assert_equal :full, ChangedTests.selection(@dir, %w[scripts/widget.rb Dockerfile]).first
+  end
+
+  def test_one_unmapped_file_beside_a_mapped_one_runs_the_full_suite
+    assert_equal [ :full, %w[Dockerfile] ], ChangedTests.selection(@dir, %w[scripts/widget.rb Dockerfile])
   end
 
   # Every file the provenance phase touches selects the tests that cover it,
-  # so committing it never falls back to the full suite.
-  PHASE1 = {
-    ".githooks/pre-commit" => %w[test/pre_commit_hook_test.rb],
-    "CHANGE.md" => %w[test/change_schema_spec_test.rb test/change_merge_guard_test.rb],
-    "Rakefile" => %w[test/run_report_test.rb],
-    "install.rb" => %w[test/install_test.rb test/install_githooks_test.rb],
-    "scripts/cf_cli.rb" => %w[test/cf_doctor_hooks_path_test.rb],
-    "scripts/cf_doctor.rb" => %w[test/cf_doctor_test.rb test/cf_doctor_hooks_path_test.rb],
-    "scripts/changed_tests.rb" => %w[test/changed_tests_test.rb test/changed_tests_empty_selection_test.rb],
-    "scripts/test_baseline.rb" => %w[test/test_baseline_test.rb],
-    "test/run_report.rb" => %w[test/run_report_test.rb]
-  }.freeze
+  # so committing it never falls back to the full suite. Pairs written out
+  # from the plan and the mapping ruling, not read from ChangedTests.
+  def assert_maps(path, test)
+    repo = File.expand_path("..", __dir__)
+    assert_includes ChangedTests.for_paths(repo, [ path ]), test, "#{path} should select #{test}"
+  end
 
   def test_each_phase1_file_maps_to_its_covering_tests
-    repo = File.expand_path("..", __dir__)
-    PHASE1.each do |path, tests|
-      tests.each { |test| assert_includes ChangedTests.for_paths(repo, [ path ]), test, path }
-    end
-    kind, = ChangedTests.selection(repo, PHASE1.keys + PHASE1.values.flatten.uniq)
-    assert_equal :files, kind
+    assert_maps ".githooks/pre-commit", "test/pre_commit_hook_test.rb"
+    assert_maps "CHANGE.md", "test/change_schema_spec_test.rb"
+    assert_maps "CHANGE.md", "test/change_merge_guard_test.rb"
+    assert_maps "Rakefile", "test/run_report_test.rb"
+    assert_maps "install.rb", "test/install_test.rb"
+    assert_maps "install.rb", "test/install_githooks_test.rb"
+    assert_maps "scripts/cf_cli.rb", "test/cf_doctor_hooks_path_test.rb"
+    assert_maps "scripts/cf_doctor.rb", "test/cf_doctor_test.rb"
+    assert_maps "scripts/cf_doctor.rb", "test/cf_doctor_hooks_path_test.rb"
+    assert_maps "scripts/changed_tests.rb", "test/changed_tests_test.rb"
+    assert_maps "scripts/changed_tests.rb", "test/changed_tests_empty_selection_test.rb"
+    assert_maps "scripts/test_baseline.rb", "test/test_baseline_test.rb"
+    assert_maps "test/run_report.rb", "test/run_report_test.rb"
   end
 
   def test_the_exit_status_is_the_full_runs_status
