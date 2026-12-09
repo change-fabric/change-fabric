@@ -710,6 +710,16 @@ class ChangeAutopilotTest < Minitest::Test
     assert_tap "requested", nil
   end
 
+  def test_a_covered_release_request_whose_ledger_cannot_be_read_goes_to_the_phone
+    id, file = release_window_with_ledger
+    File.delete("#{file}.lock")
+    Dir.mkdir("#{file}.lock")
+    status, err, warned = ask_release
+    assert_equal 0, status, err
+    assert_includes warned, "autopilot #{id} does not cover release: its waiver ledger cannot be read (Errno::EISDIR"
+    assert_tap "requested", nil
+  end
+
   def test_a_covered_release_request_with_a_torn_tail_past_the_checkpoint_is_still_refused_as_covered
     id, file = release_window_with_ledger
     File.open(file, "a") { |out| out.write("{\"gate\":\"rel") }

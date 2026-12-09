@@ -248,6 +248,9 @@ class ChangeAutopilot
     where = verdict.broken_line ? "line #{verdict.broken_line}: " : ''
     warn "change_autopilot: autopilot #{autopilot_id} does not cover #{gate}: its waiver ledger does not verify (#{where}#{verdict.reason})"
     false
+  rescue StandardError => e
+    warn "change_autopilot: autopilot #{autopilot_id} does not cover #{gate}: its waiver ledger cannot be read (#{e.class}: #{e.message})"
+    false
   end
 
   # The signed body of this repo's receipt whose body hash is the id, verified
