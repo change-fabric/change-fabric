@@ -563,6 +563,37 @@ class IncidentReportTest < Minitest::Test
     assert_equal "ready", rep.states["summary"]
   end
 
+  # Rebuts the lone P1 in every draft's latest round.
+  def rebut_the_p1!(rep)
+    rep.manifest["roast"].each_value do |receipt|
+      File.write(receipt["round_file"].sub(/\.json\z/, ".response.json"),
+                 JSON.generate("responses" => [ { "id" => "R1-P1-1", "verdict" => "rebut", "reason" => "out of scope" } ]))
+    end
+  end
+
+  def test_a_p1_rebutted_after_the_roast_no_longer_blocks_finalize
+    rep = roast_with_an_open_p1
+    rebut_the_p1!(rep)
+    report_json, problems = rep.finalize(at: T2)
+    assert_empty problems
+    assert_equal 0, report_json.dig("drafts", "summary", "roast", "p1_open")
+    assert_equal "ready", rep.states["summary"]
+  end
+
+  def test_the_receipt_skips_a_p1_rebutted_before_it_is_taken
+    @shell.p1 = 1
+    rep = report
+    capture!
+    rep.draft(at: T1, sections: sections, title: "t")
+    rep.ocr_screens(at: T1)
+    rep.scan(at: T1)
+    rep.roast(at: T1, repo_dir: @tmp)
+    assert_equal 1, rep.manifest.dig("roast", "summary", "p1_open")
+    rebut_the_p1!(rep)
+    rep.roast(at: T1, repo_dir: @tmp)
+    assert_equal 0, rep.manifest.dig("roast", "summary", "p1_open")
+  end
+
   def test_a_low_score_with_no_open_p0_p1_is_ready
     @shell.score = 2
     rep = report
