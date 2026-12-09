@@ -603,12 +603,43 @@ class RoastTest < Minitest::Test
     write_flat_rounds(3)
     Roast.write_handoff(Roast.load_history(@roast), dir: @roast)
     http = RoastHttp.new
-    %w[--audio --audio-regen].each do |flag|
+    [ [ "--audio", File.join(@dir, "a.mp3"), "--brief", @brief, "--out-dir=#{@roast}" ], [ "--audio-regen", @roast, "--approve", "c1" ] ].each do |argv|
       code = nil
-      calls = dispatched(RoastAudio) { code = Roast::Cli.run([ flag, File.join(@dir, "a.mp3"), "--brief", @brief, "--out-dir=#{@roast}" ], out: StringIO.new, http: http) }
-      assert_equal [ 1, 0 ], [ code, calls ], flag
+      calls = dispatched(RoastAudio) { code = Roast::Cli.run(argv, out: StringIO.new, http: http) }
+      assert_equal [ 1, 0 ], [ code, calls ], argv.first
     end
     assert_empty http.requests
+  end
+
+  def write_flat_video_rounds(n)
+    FileUtils.mkdir_p(@roast)
+    1.upto(n) { |r| RoastVideo.write_round(@roast, r, CRITIC) }
+  end
+
+  def test_a_video_only_stall_can_be_resumed
+    write_flat_video_rounds(3)
+    out = StringIO.new
+    assert_equal 0, Roast::Cli.run([ "resume", "--out-dir", @roast, "--reason", "new cut" ], out: out), out.string
+    assert_includes out.string, "roast resumed at round 3"
+  end
+
+  def test_audio_regen_is_guarded_on_its_own_batch_dir
+    write_flat_rounds(3)
+    Roast.write_handoff(Roast.load_history(@roast), dir: @roast)
+    code = nil
+    calls = dispatched(RoastAudio) { code = Roast::Cli.run([ "--audio-regen", @roast, "--approve", "c1" ], out: StringIO.new) }
+    assert_equal [ 1, 0 ], [ code, calls ]
+  end
+
+  def test_a_video_only_stall_blocks_stills_and_audio_on_the_same_dir
+    write_flat_video_rounds(3)
+    http = RoastHttp.new
+    code, text, = run_cli(http: http)
+    assert_equal 1, code, text
+    assert_empty http.requests
+    code = nil
+    calls = dispatched(RoastAudio) { code = Roast::Cli.run([ "--audio", "a.mp3", "--brief", @brief, "--out-dir", @roast ], out: StringIO.new) }
+    assert_equal [ 1, 0 ], [ code, calls ]
   end
 
   def test_video_runs_after_a_human_resume

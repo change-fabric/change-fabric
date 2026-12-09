@@ -954,9 +954,18 @@ module Roast
     history.select { |h| h[:round] >= from }
   end
 
+  # A directory's stall history: its stills and video rounds as separate
+  # entries, ordered by round, stills before video on the same number (as
+  # RoastVideo.load_history merges them). The stall state is per directory, so
+  # every mode reads this one list.
+  def stall_history(dir)
+    require_relative 'roast_video'
+    RoastVideo.load_history(dir)
+  end
+
   # The human reset: records the latest round, then clears the handoff.
   def resume!(dir, reason:)
-    history = load_history(dir)
+    history = stall_history(dir)
     raise UsageError, "no rounds in #{dir}" if history.empty?
     raise UsageError, 'resume needs --reason' if reason.to_s.strip.empty?
 
@@ -1341,7 +1350,8 @@ module Roast
       Roast.write_p2_ledger(history, dir: opts[:out_dir]) if d[:stop]
       out.puts("followups: #{d[:followups].empty? ? 'none' : d[:followups].map { |e| e['id'] }.join(', ')}")
       record_followups(opts[:out_dir], d, out)
-      out.puts(*Roast.handoff_lines(Roast.write_handoff(history, dir: opts[:out_dir]))) if Roast.stalled?(history)
+      stall = Roast.since_resume(Roast.stall_history(opts[:out_dir]), opts[:out_dir])
+      out.puts(*Roast.handoff_lines(Roast.write_handoff(stall, dir: opts[:out_dir]))) if Roast.stalled?(stall)
       0
     end
 
@@ -1387,9 +1397,8 @@ module Roast
     def paid_round_allowed?(args, out)
       return true if SUBCOMMANDS.include?(args.first)
 
-      audio = args.include?('--audio') || args.include?('--audio-regen')
-      dir = peek_option(args, '--out-dir') || (audio ? 'roast-audio' : DEFAULT_OUT_DIR)
-      history = Roast.since_resume(stall_history(dir, video: args.include?('--video')), dir)
+      dir = stall_dir(args)
+      history = Roast.since_resume(Roast.stall_history(dir), dir)
       return true unless File.exist?(Roast.handoff_path(dir)) || Roast.stalled?(history)
 
       out.puts(*Roast.handoff_lines(Roast.write_handoff(history, dir: dir)))
@@ -1397,11 +1406,13 @@ module Roast
       false
     end
 
-    def stall_history(dir, video:)
-      return Roast.load_history(dir) unless video
+    # The directory a paid call's rounds live in, per mode: --audio-regen DIR,
+    # else --out-dir, else roast-audio for --audio and roast for stills and video.
+    def stall_dir(args)
+      regen = peek_option(args, '--audio-regen')
+      return regen if regen
 
-      require_relative 'roast_video'
-      RoastVideo.load_history(dir)
+      peek_option(args, '--out-dir') || (args.include?('--audio') ? 'roast-audio' : DEFAULT_OUT_DIR)
     end
 
     # The value of `--name VALUE` or `--name=VALUE`, leaving args untouched.
