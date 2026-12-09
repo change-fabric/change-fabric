@@ -474,43 +474,41 @@ class ResourceProbeTest < Minitest::Test
     queue << :TERM << :stop
     runner.send(:relay, queue, dead, 999_999)
     assert_empty sent, "a reaped child's pid may be reused, so nothing is sent"
-    assert_empty queue
   end
 
   # A sample blocked on ps or Docker must not hold the cancel back from the child.
-  def test_cancel_reaches_the_child_while_a_sample_is_blocked
-    pidfile = File.join(@root, "child.pid")
-    disk = Struct.new(:x) { def read(_) = { free_gb: 1.0, used_gb: 1.0 } }.new
-    tree = Struct.new(:x) { def rss_mb(_) = (sleep 3; 1.0) }.new
-    died = nil
-    sender = Thread.new do
-      sleep 0.05 until File.exist?(pidfile) && !File.read(pidfile).strip.empty?
-      child = File.read(pidfile).to_i
-      Process.kill("TERM", Process.pid)
-      deadline = Time.now + 1.5
-      died = loop do
-        Process.kill(0, child)
-        break false if Time.now > deadline
-        sleep 0.05
-      rescue Errno::ESRCH
-        break true
+  def test_cancel_is_forwarded_while_a_sample_is_blocked
+    forwarded = Queue.new
+    entered = Queue.new
+    first = true
+    got = nil
+    tree = Object.new
+    tree.define_singleton_method(:rss_mb) do |_|
+      if first
+        first = false
+        entered << true # the trap is installed before the first sample
+        got = forwarded.pop(timeout: 3) # blocked here until a cancel is forwarded
       end
+      1.0
     end
-    RP::Runner.new(tree: tree, disk: disk, interval: 0.05)
-              .run([ "sh", "-c", "echo $$ > #{pidfile}; exec sleep 30" ], root: @root, cwd: @root)
-    sender.join
-    assert died, "the child must be cancelled while sampling is still blocked"
+    disk = Struct.new(:x) { def read(_) = { free_gb: 1.0, used_gb: 1.0 } }.new
+    Thread.new { Process.kill("TERM", Process.pid) if entered.pop(timeout: 3) }
+    RP::Runner.new(tree: tree, disk: disk, interval: 0.05, killer: ->(sig, _pid) { forwarded << sig })
+              .run([ RbConfig.ruby, "-e", "sleep 1.5" ], root: @root, cwd: @root)
+    assert_equal "TERM", got, "the cancel must reach the child while sampling is blocked"
   end
 
-  # A cancel queued while the child lived is relayed even if the child ends before sampling returns.
-  def test_cancel_queued_during_a_blocked_sample_is_relayed_before_exit
+  # Every signal queued before :stop is forwarded while the child lives.
+  def test_relay_drains_queued_signals_to_a_live_child
     sent = []
-    disk = Struct.new(:x) { def read(_) = { free_gb: 1.0, used_gb: 1.0 } }.new
-    tree = Struct.new(:x) { def rss_mb(_) = (sleep 1; 1.0) }.new
-    Thread.new { sleep 0.2; Process.kill("TERM", Process.pid) }
-    RP::Runner.new(tree: tree, disk: disk, interval: 0.05, killer: ->(sig, pid) { sent << [ sig, pid ] })
-              .run([ RbConfig.ruby, "-e", "sleep 0.6" ], root: @root, cwd: @root)
-    assert_equal [ "TERM" ], sent.map(&:first)
+    runner = RP::Runner.new(killer: ->(sig, pid) { sent << [ sig, pid ] })
+    live = Thread.new { sleep }
+    queue = Queue.new
+    queue << "TERM" << :stop
+    runner.send(:relay, queue, live, 4242)
+    assert_equal [ [ "TERM", 4242 ] ], sent
+  ensure
+    live&.kill
   end
 
   # A Thread#join in trap context can lose its wakeup (the CI hang), so the

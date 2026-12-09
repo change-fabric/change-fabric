@@ -312,7 +312,7 @@ module ResourceProbe
     ensure
       old&.each { |s, handler| Signal.trap(s, handler) }
       queue << :stop
-      relayer&.join
+      relayer&.join(CANCEL_LOOKUP_TIMEOUT + 1) # bounded: a blocked forward must not hang the run
     end
 
     def sample(pid, stats, docker)
