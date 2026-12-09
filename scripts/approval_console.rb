@@ -799,7 +799,14 @@ module ApprovalConsoleCli
       return refuse(ctx.stderr, 'record', "re-request refused: #{refusal}", code: EXIT_EXPIRED)
     end
 
-    new_body, url = ApprovalConsole::Remote.submit(parsed.except(*BODY_ONLY), store: ctx.store, client: ctx.client, now: opts[:now], ttl: opts[:ttl])
+    attrs = request_attrs(opts, ctx.io[:gh], ctx.io[:fetch_url])
+    changed = changed_fields(parsed, attrs, ctx, opts[:now])
+    unless changed.empty?
+      return refuse(ctx.stderr, 'record', "obsolete: #{changed.join(', ')} changed since the expired request was signed; " \
+                                          'nothing was re-requested. Request again', code: EXIT_OBSOLETE)
+    end
+
+    new_body, url = ApprovalConsole::Remote.submit(attrs, store: ctx.store, client: ctx.client, now: opts[:now], ttl: opts[:ttl])
     new_id = ApprovalConsole::Canonical.parse(new_body)['request_id']
     ctx.store.mark_rerequested(id, new_id)
     posted = true
@@ -807,8 +814,12 @@ module ApprovalConsoleCli
     ledger_body(ctx, new_body, 'requested')
     seen[:body] = new_body
     link_block(new_body, url, ctx.stdout)
+    # A piped stdout would hold the link until the wait ends.
+    ctx.stdout.flush
     watch_note(new_body, ctx.stderr)
     nil
+  rescue RequestRefused, ChangePrFacts::Unreadable, SystemCallError => e
+    refuse(ctx.stderr, 'record', "the re-request could not be built (#{e.message}); nothing was re-requested. Request again", code: EXIT_EXPIRED)
   rescue ApprovalConsole::Client::Refused => e
     why = e.status == 429 ? "the console's rate limit (20 requests an hour per machine) refused the re-request" : e.message
     refuse(ctx.stderr, 'record', "#{why}; nothing was re-requested", code: EXIT_EXPIRED)
@@ -817,6 +828,14 @@ module ApprovalConsoleCli
   ensure
     # A claim that posted nothing is released, so a later attempt can retry.
     ctx.store.release_rerequest(id) if claimed && !posted
+  end
+
+  # The signed fields where a request built now through the normal path
+  # differs from the expired one. Any difference means the old tap would not
+  # have approved what is there now.
+  def changed_fields(parsed, attrs, ctx, now)
+    fresh = ApprovalConsole::Canonical.parse(ApprovalConsole::Remote.build_body(attrs, ctx.store, now: now))
+    (fresh.keys | parsed.keys).reject { |key| BODY_ONLY.include?(key) || fresh[key] == parsed[key] }.sort
   end
 
   def marker_note(id, marker)

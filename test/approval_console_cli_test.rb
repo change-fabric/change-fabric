@@ -375,6 +375,7 @@ class ApprovalConsoleCliTest < Minitest::Test
 end
 
 require_relative "support/phone_console"
+require_relative "support/pr_git_fixture"
 require_relative "../scripts/pulse_grants"
 
 # `record <request_id>`: the agent-runnable resume verb. It waits for a
@@ -382,6 +383,7 @@ require_relative "../scripts/pulse_grants"
 # writes the store for the signed type.
 class ApprovalConsoleRecordVerbTest < Minitest::Test
   include PhoneConsole
+  include PrGitFixture
 
   SHA = "b" * 40
   REPO = "repo:github.com/acme/widgets"
@@ -900,18 +902,20 @@ class ApprovalConsoleRecordVerbTest < Minitest::Test
     end
   end
 
-  def test_an_unreadable_pr_head_at_the_re_request_falls_open_to_the_phone
+  # A request cannot be built without the PR's facts, so nothing stale is
+  # posted; the agent is told to request again.
+  def test_an_unreadable_pr_at_the_re_request_exits_4_without_posting_the_stale_body
     status, _out, err = re_request_through_failing_gh(ChangePrFacts::Unreadable.new("gh is down"))
-    assert_equal 0, status, err
-    assert_includes err, "could not re-read what the request is bound to (gh is down); re-requesting"
-    refute_nil ChangeCarveOutStore.new.lookup(repo: REPO, pr: "7", sha: SHA)
+    assert_equal 4, status
+    assert_includes err, "the re-request could not be built (gh is down); nothing was re-requested. Request again"
+    assert_equal 1, requests_posted
   end
 
-  def test_a_missing_gh_at_the_re_request_falls_open_to_the_phone
+  def test_a_missing_gh_at_the_re_request_exits_4_without_posting_the_stale_body
     status, _out, err = re_request_through_failing_gh(Errno::ENOENT.new("gh"))
-    assert_equal 0, status, err
-    assert_includes err, "could not re-read what the request is bound to (No such file or directory - gh); re-requesting"
-    refute_nil ChangeCarveOutStore.new.lookup(repo: REPO, pr: "7", sha: SHA)
+    assert_equal 4, status
+    assert_includes err, "the re-request could not be built (No such file or directory - gh); nothing was re-requested. Request again"
+    assert_equal 1, requests_posted
   end
 
   def test_a_carve_out_re_request_runs_the_ready_bar_and_its_refusal_exits_4
@@ -1119,5 +1123,92 @@ class ApprovalConsoleRecordVerbTest < Minitest::Test
   def test_an_expired_release_of_the_same_tag_and_sha_is_listed
     release = { "type" => "release", "repo" => REPO, "sha" => SHA, "profile" => nil, "tag" => "skills/v1.0.0", "commit" => SHA }
     assert_equal 1, expired_listed(release, release).size
+  end
+
+  # --- the re-request is rebuilt from current facts ---
+
+  # A fixture PR whose base the test can retarget to `release` (same tree as
+  # main) without moving its head.
+  def retargetable_pr
+    fx = build_pr_fixture(File.join(@home, "fx"), pr_files: { "scripts/z.rb" => "z\n" })
+    git!(fx[:origin], "branch", "release", "main")
+    base = { name: "main" }
+    gh = lambda do |*args|
+      next "#{git!(fx[:origin], 'rev-parse', base[:name])}\n" if args.first == "api"
+
+      JSON.generate("headRefOid" => fx[:head_sha], "baseRefName" => base[:name], "title" => "Add z")
+    end
+    [ fx, base, { gh: gh, fetch_url: fx[:origin], ready_bar: ->(*_args, **_kw) { [] } } ]
+  end
+
+  def request_carve_out(io)
+    status, out, err = cli([ "request", "--type", "carve-out", "--summary", "merge", "--pr-url", PrGitFixture::PR_URL,
+                             "--repo", grant_checkout, "--no-wait" ], io: io)
+    assert_equal 0, status, err
+    JSON.parse(out)["request_id"]
+  end
+
+  def test_a_pr_retargeted_with_the_same_head_is_not_re_requested_with_the_old_base
+    _fx, base, io = retargetable_pr
+    healthy_host do
+      rid = request_carve_out(io)
+      base[:name] = "release"
+      status, _out, err = cli([ "record", rid, "--repo", File.join(@home, "widgets"), "--rerequest-once" ], io: io.merge(sleeper: always_expire))
+      assert_equal 5, status
+      assert_includes err, "obsolete: base changed since the expired request was signed; nothing was re-requested. Request again"
+      assert_equal 1, requests_posted
+    end
+  end
+
+  def test_an_unchanged_pr_is_re_requested_with_its_freshly_read_base_and_files
+    _fx, _base, io = retargetable_pr
+    healthy_host do
+      rid = request_carve_out(io)
+      status, _out, err = cli([ "record", rid, "--repo", File.join(@home, "widgets"), "--rerequest-once" ],
+                              io: io.merge(sleeper: expire_then_approve(rid)))
+      assert_equal 0, status, err
+      fresh = ApprovalConsole::Canonical.parse(@store.saved_request(@store.rerequested(rid)))
+      assert_equal [ "main", [ "scripts/z.rb" ] ], fresh.values_at("base", "files")
+    end
+  end
+
+  # Records the order of writes, flushes and waits on one stdout.
+  class OrderedOut < StringIO
+    attr_reader :log
+
+    def initialize(log)
+      super()
+      @log = log
+    end
+
+    def puts(*lines)
+      @log << :link if lines.join.include?("newest link")
+      super
+    end
+
+    def flush
+      @log << :flush
+      super
+    end
+  end
+
+  def test_the_re_request_link_is_flushed_before_the_new_wait_begins
+    checkout, script = script_checkout
+    rid = submit(run_script_attrs(checkout, script))
+    log = []
+    approve = expire_then_approve(rid)
+    sleeper = lambda do |s|
+      log << :wait
+      approve.call(s)
+    end
+    healthy_host do
+      status = ApprovalConsoleCli.run([ "record", rid, "--repo", checkout, "--rerequest-once" ], stdin: NoTty.new(false), stdout: OrderedOut.new(log),
+                                                                                             stderr: StringIO.new, env: { "CLAUDECODE" => "1" }, store: @store, tty_open: -> { },
+                                                                                             parents: -> { [ "claude" ] },
+                                                                                             io: remote_io.merge(client: client, authority: authority, sleeper: sleeper))
+      assert_equal 0, status
+      after_link = log.drop(log.index(:link) + 1)
+      assert_equal :flush, after_link.find { |event| event != :link }
+    end
   end
 end
