@@ -2,6 +2,7 @@
 
 require "minitest/autorun"
 require "json"
+require_relative "support/bounded_command"
 require_relative "../scripts/browserless_js"
 require_relative "../scripts/walkthrough_live"
 
@@ -187,8 +188,8 @@ class ScreencastSamplerTest < Minitest::Test
       const emit = (data, sessionId = 1) => { if (handlers["Page.screencastFrame"]) handlers["Page.screencastFrame"]({ data, sessionId }); };
       (async () => { #{body} })().then((r) => console.log(JSON.stringify(r)));
     JS
-    out = IO.popen([ "timeout", "10", "node", "-e", driver ], &:read)
-    assert $?.success?, "sampler driver failed: #{out}"
+    out, status = BoundedCommand.capture([ "node", "-e", driver ], seconds: 10)
+    assert status.success?, "sampler driver failed: #{out}"
     JSON.parse(out)
   end
 end

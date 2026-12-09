@@ -3,8 +3,8 @@
 require "minitest/autorun"
 require_relative "require_docker"
 require "fileutils"
-require "open3"
 require "tmpdir"
+require_relative "support/bounded_command"
 require_relative "../scripts/change_docker"
 require_relative "../scripts/walkthrough_ffmpeg"
 
@@ -30,7 +30,7 @@ class WalkthroughOutroDockerTest < Minitest::Test
     args = [ "-hide_banner", "-v", "error", "-f", "lavfi", "-i", "sine=f=440:r=48000:d=6", "-af", filter, "-f", "null", "-" ]
     argv = ChangeDocker.run_command(network: "none", image: ChangeDocker::FFMPEG_IMAGE, args: args,
                                     mounts: { @dir => "/work" }, workdir: "/work")
-    out, status = Open3.capture2e("timeout", "120", *argv)
+    out, status = BoundedCommand.capture(argv, seconds: 120, merge_err: true)
     assert status.success?, out
     File.read(File.join(@dir, "rms.txt")).scan(/RMS_level=(-?[\d.]+|-inf)/).flatten.last.to_f
   end
