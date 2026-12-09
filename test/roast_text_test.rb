@@ -19,13 +19,14 @@ class RoastTextTest < Minitest::Test
   EMAIL = "Subject: Budget sign-off\nTo: team@example.test\n\nHi all, please approve the budget by Friday."
   WHERE_CRITIC = {
     "score" => 6, "summary" => "Buried ask.",
-    "issues" => [ { "priority" => "P1", "where" => "paragraph 2", "problem" => "No deadline", "fix" => "State the date" } ],
+    "issues" => [ { "priority" => "P1", "where" => "paragraph 2", "problem" => "No deadline", "fix" => "State the date",
+                    "evidence" => { "kind" => "none", "quote" => "", "ref" => nil } } ],
     "thirty_second_test" => { "verdict" => "partial", "reason" => "Ask unclear" },
     "purpose_test" => [ { "outcome" => "Approve by Friday", "verdict" => "partial", "reason" => "Date buried" } ]
   }.freeze
 
   LEGACY_CRITIC = WHERE_CRITIC.merge(
-    "issues" => [ { "priority" => "P1", "screen" => "home", "problem" => "x", "fix" => "y" } ]
+    "issues" => [ { "priority" => "P1", "screen" => "home", "problem" => "x", "fix" => "y", "evidence" => { "kind" => "none", "quote" => "", "ref" => nil } } ]
   ).freeze
 
   # A Responses-API reply wrapping the critic JSON.

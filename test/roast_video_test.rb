@@ -20,7 +20,7 @@ class RoastVideoTest < Minitest::Test
   CRITIC = {
     "score" => 6, "summary" => "Narration runs ahead of the picture.",
     "issues" => [ { "priority" => "P1", "timestamp" => "00:42", "where" => "inquiry", "problem" => "Says sent before the click",
-                    "fix" => "Move the cue after the click" } ],
+                    "fix" => "Move the cue after the click", "evidence" => { "kind" => "none", "quote" => "", "ref" => nil } } ],
     "thirty_second_test" => { "verdict" => "partial", "reason" => "Buyer path unclear" },
     "purpose_test" => [ { "outcome" => "Buyer can name the next step", "verdict" => "partial", "reason" => "Cue lands early" } ]
   }.freeze

@@ -22,6 +22,10 @@ require_relative 'render_round_review'
 # ThreadHistory::CLI does the one `gh api graphql` call.
 class ThreadHistory
   ROUND_THRESHOLD = 2
+  # After this many review submissions by reviewers other than the PR author
+  # the review is frozen: only a verified P0 anywhere, or a finding on a line
+  # this PR's diff changed, still blocks (cf:resolve-threads, cf:drive).
+  FREEZE_ROUNDS = 3
   FIXED = /\AFixed in ([0-9a-f]{7,40})\b/
   DEFERRED = /\ADeferred to plan ([a-z0-9][a-z0-9-]*)\./
   FINDING_HEADER = /\A\*\*(#{RenderFindingComment::BADGES.values.join('|')}) P[123] - /
@@ -42,6 +46,7 @@ class ThreadHistory
       repository(owner: $owner, name: $name) {
         pullRequest(number: $number) {
           number
+          author { login }
           headRefOid
           reviews(first: 100, after: $reviewsAfter) @include(if: $withReviews) {
             pageInfo { hasNextPage endCursor }
@@ -167,7 +172,9 @@ class ThreadHistory
       'priorThreads' => prior_threads,
       'rounds' => rounds,
       'recurrence' => recurrence,
-      'reviewRound' => review_round
+      'reviewRound' => review_round,
+      'review_rounds' => review_rounds,
+      'frozen' => review_rounds >= FREEZE_ROUNDS
     }
   end
 
@@ -282,6 +289,14 @@ class ThreadHistory
     @rounds ||= @reviews.reject { |r| login(r).nil? || viewer?(r) }
                         .group_by { |r| login(r) }
                         .transform_values { |rs| rs.filter_map { |r| r.dig('commit', 'oid') }.uniq.size }
+  end
+
+  # Distinct review submissions (by node id) from anyone but the PR author.
+  # A review with no author (a deleted account) is skipped. Unlike `rounds`,
+  # which counts reviewed commits per reviewer, this counts every submission.
+  def review_rounds
+    author = login(@pr)
+    @review_rounds ||= @reviews.reject { |r| login(r).nil? || login(r) == author }.map { |r| r['id'] }.uniq.size
   end
 
   # An open thread recurs when its reviewer has run ROUND_THRESHOLD rounds

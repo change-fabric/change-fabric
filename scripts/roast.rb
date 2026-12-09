@@ -5,6 +5,7 @@ require 'digest'
 require 'fileutils'
 require 'json'
 require 'net/http'
+require 'open3'
 require 'openssl'
 require 'optparse'
 require 'tmpdir'
@@ -18,6 +19,7 @@ require_relative 'roast_followups'
 require_relative 'roast_ledger'
 require_relative 'roast_lens'
 require_relative 'key_project'
+require_relative 'path_canon'
 require_relative 'roast_response'
 require_relative 'sensitive_terms'
 require_relative 'walkthrough_cache'
@@ -49,6 +51,9 @@ module Roast
   # design_config.rb can read it without a load cycle).
   PRIORITIES = %w[P0 P1 P2].freeze
   BLOCKING = %w[P0 P1].freeze
+  # What an issue's evidence field may cite. Only test, invariant and policy
+  # can make a P0 or P1 block; none is the critic saying it has nothing.
+  EVIDENCE_KINDS = %w[test invariant policy none].freeze
   NO_PROGRESS_WINDOW = 2 # consecutive rounds without a drop in open P0+P1
   HANDOFF_FILE = 'stall-handoff.json'
   RESUME_FILE = 'stall-resume.json'
@@ -98,6 +103,11 @@ module Roast
     the concrete problem the stated audience would hit, and a concrete fix the author can apply. Prioritize: P0 blocks the audience from the stated
     purpose, P1 badly hurts clarity or trust, P2 is polish.
     saving: estimated lines, files, deps removed if the fix is applied; null when not applicable.
+    evidence: a finding blocks only with evidence. kind test: a reproducing test, named in ref, that
+    the author can run with scripts/fail_before_fix.rb. kind invariant: a demonstrated invariant, with
+    ref as path:line and quote as the code text at that line. kind policy: a cited policy line, quoted
+    verbatim, with ref as its path or path:line. Otherwise kind none, an empty quote and a null ref.
+    An unverifiable claim is a P2 advisory, never a reason to cap the score.
 
     The artifact declares what it is: a review contract gives its kind, its audience, and its purpose,
     a list of outcomes a viewer must be able to state afterward. Judge it against that contract, not
@@ -152,6 +162,8 @@ module Roast
     as the scene id or the cue it concerns.
   TEXT
 
+  PROMPT_DIGEST = Digest::SHA256.hexdigest(SYSTEM_PROMPT)[0, 16]
+
   # What an issue's fix would remove, as critic estimates: strict mode requires
   # the key, so "not applicable" is a null object or null counts.
   SAVING_KEYS = %w[lines files deps].freeze
@@ -165,13 +177,17 @@ module Roast
       issues: {
         type: 'array',
         items: {
-          type: 'object', additionalProperties: false, required: %w[priority where problem fix saving],
+          type: 'object', additionalProperties: false, required: %w[priority where problem fix saving evidence],
           properties: {
             priority: { type: 'string', enum: PRIORITIES },
             where: { type: 'string' }, problem: { type: 'string' }, fix: { type: 'string' },
             saving: {
               type: %w[object null], additionalProperties: false, required: SAVING_KEYS,
               properties: SAVING_KEYS.to_h { |k| [ k.to_sym, { type: %w[integer null] } ] }
+            },
+            evidence: {
+              type: 'object', additionalProperties: false, required: %w[kind quote ref],
+              properties: { kind: { type: 'string', enum: EVIDENCE_KINDS }, quote: { type: 'string' }, ref: { type: %w[string null] } }
             }
           }
         }
@@ -327,8 +343,11 @@ module Roast
 
   # `transcript` is optional narration and caption text the critic reads next to
   # the frames; it joins the key only when present, so frame-only keys are stable.
+  # `prompt` is the SYSTEM_PROMPT digest: a prompt change (such as the one that
+  # added the evidence field) re-runs every cached round instead of replaying
+  # an answer written under the old contract.
   def request_key(brief:, shots:, history:, round:, texts: [], transcript: nil, review: nil, lenses: [], model: MODEL, effort: DEFAULT_EFFORT, backend: 'api', pinned: false)
-    WalkthroughCache.key({ model: model, brief: brief, round: round, history: history,
+    WalkthroughCache.key({ model: model, brief: brief, round: round, history: history, prompt: PROMPT_DIGEST,
                            shots: shots.map { |s| Digest::SHA256.file(s).hexdigest } }
                            .merge(texts.empty? ? {} : { texts: texts.map { |t| Digest::SHA256.file(t).hexdigest } })
                            .merge(transcript ? { transcript: transcript } : {}).merge(review ? { review: review } : {})
@@ -551,6 +570,7 @@ module Roast
     raise RequestError, "roast issue has an unknown priority: #{bad['priority'].inspect}" if bad
     raise RequestError, 'roast issue has no where' if critic['issues'].any? { |i| location(i).strip.empty? }
     raise RequestError, 'roast issue saving is invalid' unless critic['issues'].all? { |i| valid_saving?(i['saving']) }
+    raise RequestError, 'roast issue evidence is missing or invalid' unless critic['issues'].all? { |i| valid_evidence?(i['evidence']) }
     raise RequestError, 'roast thirty_second_test verdict is invalid' unless VERDICTS.include?(critic.dig('thirty_second_test', 'verdict'))
     raise RequestError, 'roast purpose_test must be a list' unless critic['purpose_test'].is_a?(Array)
 
@@ -565,6 +585,13 @@ module Roast
     return false unless saving.is_a?(Hash) && saving.keys.sort == SAVING_KEYS.sort
 
     saving.values.all? { |v| v.nil? || (v.is_a?(Integer) && v >= 0) }
+  end
+
+  # An object of exactly kind, quote, ref: a known kind, a string quote, and a
+  # string or null ref. A fresh critic answer without it is malformed.
+  def valid_evidence?(evidence)
+    evidence.is_a?(Hash) && evidence.keys.sort == %w[kind quote ref] && EVIDENCE_KINDS.include?(evidence['kind']) &&
+      evidence['quote'].is_a?(String) && (evidence['ref'].nil? || evidence['ref'].is_a?(String))
   end
 
   # The markdown line for an issue's estimated saving, or nil when it has none.
@@ -885,9 +912,9 @@ module Roast
 
   # The follow-up entries for the round's open P1s, each carrying the state the
   # local pass already stored in the round's response file (pending if none).
-  def p1_followups(entry)
+  def p1_followups(entry, blockers)
     raw = Array(entry[:critic]['issues'])
-    open_ids = standing(entry, %w[P1]).map { |issue, _| issue['id'] }
+    open_ids = blockers.select { |i| severity_of(i) == 'P1' }.map { |i| i['id'] }
     stored = entry[:response].is_a?(Hash) ? Array(entry[:response]['followups']) : []
     normalize_issues(raw, entry[:round]).each_with_index.filter_map do |issue, i|
       next unless open_ids.include?(issue['id'])
@@ -903,28 +930,91 @@ module Roast
   # continues until the cap or the no-progress stop. At that stop an open P0
   # blocks; open P1s alone set pending_p1 (blocking until the local follow-up
   # pass in skills/roast/SKILL.md resolves or escalates each), with `followups`.
-  def decide(history, cap: DEFAULT_CAP)
+  #
+  # With a reader (path => file text at the reviewed ref, or nil), the evidence
+  # bar applies: an open P0 or P1 blocks only when evidence_verified?; the rest
+  # are advisory, returned as `advisory` follow-up entries. Without one (the
+  # stills and fidelity loops review images, with no ref to read) every open
+  # P0 and P1 counts.
+  def decide(history, cap: DEFAULT_CAP, reader: nil)
     return stop_verdict(false, 'no rounds yet') if history.empty?
 
     last = history.last
-    blockers = open_blockers(last)
+    blockers, advisory = evidence_split(last, reader)
     p0 = blockers.count { |i| severity_of(i) == 'P0' }
     p1 = blockers.size - p0
     base = { p0_open: p0, p1_open: p1, p2_count: standing_p2s(last).size, score_advisory: last[:critic]['score'],
-             round: last[:round], cap: cap }
+             round: last[:round], cap: cap, advisory: advisory }
     return base.merge(stop_verdict(true, 'no open P0/P1')) if blockers.empty?
 
     ending = stop_reason(history, cap)
     return base.merge(stop_verdict(false, "open P0 #{p0}, P1 #{p1}")) unless ending
     return base.merge(stop_verdict(true, "#{ending}; open P0 blocks", blocking: true)) if p0.positive?
 
-    followups = p1_followups(last)
+    followups = p1_followups(last, blockers)
     if followups.none? { |f| RoastFollowups::UNSETTLED.include?(f['outcome']) }
       return base.merge(stop_verdict(true, "#{ending}; open P1 follow-ups settled", followups: followups))
     end
 
     base.merge(stop_verdict(true, "#{ending}; open P1 needs the local follow-up pass", blocking: true, followups: followups),
                pending_p1: true)
+  end
+
+  # [blocking issues, advisory follow-up entries] for the round's open P0/P1s.
+  def evidence_split(entry, reader)
+    open = standing(entry, BLOCKING)
+    return [ open.map(&:first), [] ] unless reader
+
+    responses = response_entries(entry[:response])
+    verified, unverified = open.partition { |issue, i| evidence_verified?(issue, response_row(responses, issue, i), reader) }
+    raw = Array(entry[:critic]['issues'])
+    [ verified.map(&:first), unverified.map { |issue, i| RoastFollowups.advisory_entry(entry[:round], i, raw[i], severity_of(issue)) } ]
+  end
+
+  # The response row for an issue: the one carrying its id, else the row at its position.
+  def response_row(responses, issue, index) = responses.find { |r| r['id'] == issue['id'] } || responses[index]
+
+  # Whether an issue's evidence holds at the reviewed ref. test: the author ran
+  # the cited test with scripts/fail_before_fix.rb and its response row says
+  # `reproduced: true`. policy: the quote is in the cited file verbatim.
+  # invariant: the quote is in the cited file and its first line is on the
+  # cited line. none, an empty quote, or a quote not found: false.
+  def evidence_verified?(issue, row, reader)
+    ev = issue['evidence']
+    return false unless ev.is_a?(Hash) && !ev['quote'].to_s.strip.empty?
+
+    case ev['kind']
+    when 'test' then row.is_a?(Hash) && row['reproduced'] == true
+    when 'policy' then reader.call(ev['ref'].to_s.split(':').first.to_s).to_s.include?(ev['quote'])
+    when 'invariant' then invariant_at?(ev, reader)
+    else false
+    end
+  end
+
+  def invariant_at?(evidence, reader)
+    path, line = evidence['ref'].to_s.split(':', 2)
+    return false unless line.to_s.match?(/\A[1-9]\d*\z/)
+
+    text = reader.call(path.to_s).to_s
+    first = evidence['quote'].lines.map(&:strip).find { |l| !l.empty? }
+    text.include?(evidence['quote']) && text.lines[line.to_i - 1].to_s.include?(first)
+  end
+
+  # Reads a repo file for the evidence bar: at `ref` through git show, or from
+  # the working tree. nil for a blank path, a path outside the repo, or a file
+  # that does not exist there.
+  def evidence_reader(repo, ref: nil)
+    root = File.expand_path(repo)
+    lambda do |path|
+      next nil if path.to_s.strip.empty?
+
+      if ref
+        text, status = Open3.capture2('git', '-C', root, 'show', "#{ref}:#{path}", err: File::NULL)
+        next status.success? ? text : nil
+      end
+      full = File.expand_path(path, root)
+      PathCanon.strictly_within?(full, root) && File.file?(full) ? File.read(full) : nil
+    end
   end
 
   # Why the loop must stop though findings are open, or nil to continue.
@@ -1255,9 +1345,10 @@ module Roast
 
     def parse_decide(args)
       repo = repo_arg(args)
-      opts = { out_dir: DEFAULT_OUT_DIR, cap: DEFAULT_CAP }.merge(configured(repo).slice(:cap))
+      opts = { out_dir: DEFAULT_OUT_DIR, cap: DEFAULT_CAP, repo: repo }.merge(configured(repo).slice(:cap))
       OptionParser.new do |o|
         o.on('--out-dir DIR') { |v| opts[:out_dir] = v }
+        o.on('--ref REF') { |v| opts[:ref] = v }
         o.on('--target N', Float) { warn TARGET_WARNING }
         o.on('--cap N', Integer) { |v| opts[:cap] = v }
       end.parse!(args)
@@ -1344,8 +1435,9 @@ module Roast
 
     def decide(opts, out)
       history = Roast.since_resume(Roast.load_history(opts[:out_dir]), opts[:out_dir])
-      d = Roast.decide(history, cap: opts[:cap])
+      d = Roast.decide(history, cap: opts[:cap], reader: Roast.evidence_reader(opts[:repo], ref: opts[:ref]))
       out.puts("roast decision: #{d[:stop] ? 'stop' : 'continue'}: #{d[:reason]}")
+      record_advisory(opts[:out_dir], d[:advisory], out)
       out.puts("p2: #{d[:p2_count] || 0} logged to #{RoastLedger.path(opts[:out_dir])}")
       Roast.write_p2_ledger(history, dir: opts[:out_dir]) if d[:stop]
       out.puts("followups: #{d[:followups].empty? ? 'none' : d[:followups].map { |e| e['id'] }.join(', ')}")
@@ -1363,6 +1455,16 @@ module Roast
       round = decision[:followups].first['id'][/\Ar(\d+)-/, 1]
       RoastFollowups.upsert(File.join(dir, "round-#{round}.response.json"), decision[:followups])
       out.puts(*decision[:followups].map { |e| RoastFollowups.line(e) })
+    end
+
+    # Open P0/P1s without verified evidence: advisory, upserted as follow-ups
+    # in the latest round's response json and printed, never blocking.
+    def record_advisory(dir, advisory, out)
+      return if advisory.nil? || advisory.empty?
+
+      round = advisory.first['id'][/\Ar(\d+)-/, 1]
+      RoastFollowups.upsert(File.join(dir, "round-#{round}.response.json"), advisory)
+      out.puts("advisory (no verified evidence): #{advisory.map { |e| "#{e['id']} #{e['priority']}" }.join(', ')}")
     end
 
     def critique(opts, out, http, docker, codex_runner = nil)

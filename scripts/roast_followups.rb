@@ -33,6 +33,13 @@ module RoastFollowups
       'fix' => issue['fix'], **blank }
   end
 
+  # A P0 or P1 the evidence bar downgraded (Roast.decide with a reader): a
+  # pending follow-up marked advisory, so it is mitigated locally but never
+  # blocks the stop.
+  def advisory_entry(round, index, issue, priority)
+    entry_for(round, index, issue).merge('priority' => priority, 'advisory' => true)
+  end
+
   # One pending entry per P1 issue of a round's critic json, except the issues
   # in `skip` (compared by identity), such as ones the response rebutted.
   def from_critic(round, critic, skip: [])

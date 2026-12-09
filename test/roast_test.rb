@@ -20,11 +20,16 @@ class RoastTest < Minitest::Test
   include EnrollHelpers
   include KeyProjectHelpers
 
+  # The P1 cites a policy line setup writes to DESIGN.md in the repo dir, so
+  # a decide over this critic with --repo @dir finds its evidence.
+  POLICY_LINE = "Every screen has one primary action."
+  NO_EVIDENCE = { "kind" => "none", "quote" => "", "ref" => nil }.freeze
   CRITIC = {
     "score" => 6, "summary" => "Muddled hero.",
     "issues" => [
-      { "priority" => "P1", "screen" => "home", "problem" => "No clear action", "fix" => "One primary button" },
-      { "priority" => "P2", "screen" => "home", "problem" => "Tight leading", "fix" => "Raise line height" }
+      { "priority" => "P1", "screen" => "home", "problem" => "No clear action", "fix" => "One primary button",
+        "evidence" => { "kind" => "policy", "quote" => POLICY_LINE, "ref" => "DESIGN.md:1" } },
+      { "priority" => "P2", "screen" => "home", "problem" => "Tight leading", "fix" => "Raise line height", "evidence" => NO_EVIDENCE }
     ],
     "thirty_second_test" => { "verdict" => "partial", "reason" => "Purpose unclear" },
     "purpose_test" => [ { "outcome" => "Say what the groomer app does", "verdict" => "partial", "reason" => "Hero is vague" } ]
@@ -51,6 +56,7 @@ class RoastTest < Minitest::Test
     @out = StringIO.new
     @brief = File.join(@dir, "brief.txt")
     File.write(@brief, "A booking site for dog groomers")
+    File.write(File.join(@dir, "DESIGN.md"), "#{POLICY_LINE}\n")
     @shot = write_fixture(@dir, "home.png")
     enroll_home!("openai")
   end
@@ -328,7 +334,8 @@ class RoastTest < Minitest::Test
 
   def test_medium_effort_keeps_the_pre_effort_cache_key
     base = { brief: "b", shots: [ @shot ], history: [], round: 1, model: "gpt-6.1-sol" }
-    legacy = WalkthroughCache.key({ model: "gpt-6.1-sol", brief: "b", round: 1, history: [], shots: [ Digest::SHA256.file(@shot).hexdigest ] })
+    legacy = WalkthroughCache.key({ model: "gpt-6.1-sol", brief: "b", round: 1, history: [], prompt: Roast::PROMPT_DIGEST,
+                                    shots: [ Digest::SHA256.file(@shot).hexdigest ] })
     assert_equal legacy, Roast.request_key(**base)
     assert_equal legacy, Roast.request_key(**base, effort: "medium")
     refute_equal legacy, Roast.request_key(**base, effort: "high")
@@ -536,6 +543,163 @@ class RoastTest < Minitest::Test
     refute d[:pending_p1]
   end
 
+  # -- evidence bar ------------------------------------------------------------
+
+  POLICY = "Every merge waits for a green CI run."
+  SOURCE = "def gate\n  return false if head_moved?\n  true\nend\n"
+  FILES = { "PRINCIPLES.md" => "# Rules\n#{POLICY}\n", "scripts/gate.rb" => SOURCE }.freeze
+  READER = ->(path) { FILES[path] }
+
+  def ev_round(round, priority, evidence, response: nil)
+    issue = { "priority" => priority, "where" => "scripts/gate.rb:2", "problem" => "p", "fix" => "f", "evidence" => evidence }
+    { round: round, critic: { "score" => 4, "issues" => [ issue ] }, response: response }
+  end
+
+  def test_an_unsupported_p1_does_not_block_and_becomes_an_advisory_followup
+    d = Roast.decide([ ev_round(1, "P1", NO_EVIDENCE) ], reader: READER)
+    assert_equal [ true, "no open P0/P1", false, 0 ], d.values_at(:stop, :reason, :blocking, :p1_open)
+    advisory = d[:advisory].first
+    assert_equal [ "P1", true, "pending" ], advisory.values_at("priority", "advisory", "outcome")
+    assert_match(/\Ar1-i0-\h{8}\z/, advisory["id"])
+  end
+
+  def test_a_p1_whose_cited_test_reproduced_blocks
+    evidence = { "kind" => "test", "quote" => "test_gate_refuses_a_moved_head fails on the base", "ref" => "test_gate_refuses_a_moved_head" }
+    response = { "responses" => [ { "id" => "R1-P1-1", "verdict" => "accept", "change" => "c", "reproduced" => true } ] }
+    d = Roast.decide([ ev_round(1, "P1", evidence, response: response) ], reader: READER)
+    assert_equal [ false, "open P0 0, P1 1", [] ], d.values_at(:stop, :reason, :advisory)
+  end
+
+  def test_a_test_citation_the_author_never_reproduced_is_advisory
+    evidence = { "kind" => "test", "quote" => "fails on the base", "ref" => "test_gate_refuses_a_moved_head" }
+    d = Roast.decide([ ev_round(1, "P1", evidence) ], reader: READER)
+    assert_equal [ true, 0, 1 ], [ d[:stop], d[:p1_open], d[:advisory].size ]
+  end
+
+  def test_a_policy_quote_found_in_the_cited_file_blocks
+    d = Roast.decide([ ev_round(1, "P1", { "kind" => "policy", "quote" => POLICY, "ref" => "PRINCIPLES.md:2" }) ], reader: READER)
+    assert_equal [ false, 1 ], d.values_at(:stop, :p1_open)
+  end
+
+  def test_a_policy_quote_not_in_the_cited_file_is_downgraded
+    evidence = { "kind" => "policy", "quote" => "Every merge waits for two approvals.", "ref" => "PRINCIPLES.md:2" }
+    d = Roast.decide([ ev_round(1, "P1", evidence) ], reader: READER)
+    assert_equal [ true, 0, [ "P1" ] ], [ d[:stop], d[:p1_open], d[:advisory].map { |a| a["priority"] } ]
+  end
+
+  def test_a_policy_quote_citing_a_missing_file_is_downgraded
+    d = Roast.decide([ ev_round(1, "P1", { "kind" => "policy", "quote" => POLICY, "ref" => "NOPE.md" }) ], reader: READER)
+    assert_equal [ true, 0 ], d.values_at(:stop, :p1_open)
+  end
+
+  def test_an_invariant_quoted_at_its_cited_line_blocks
+    evidence = { "kind" => "invariant", "quote" => "return false if head_moved?", "ref" => "scripts/gate.rb:2" }
+    d = Roast.decide([ ev_round(1, "P0", evidence) ], reader: READER)
+    assert_equal [ false, 1 ], d.values_at(:stop, :p0_open)
+  end
+
+  def test_an_invariant_whose_quoted_location_does_not_exist_is_downgraded
+    [ "scripts/gate.rb:9", "scripts/gate.rb:1", "scripts/gate.rb", "scripts/missing.rb:2", nil ].each do |ref|
+      evidence = { "kind" => "invariant", "quote" => "return false if head_moved?", "ref" => ref }
+      d = Roast.decide([ ev_round(1, "P0", evidence) ], reader: READER)
+      assert_equal [ true, 0, [ "P0" ] ], [ d[:stop], d[:p0_open], d[:advisory].map { |a| a["priority"] } ], ref.inspect
+    end
+  end
+
+  def test_an_empty_quote_is_advisory_whatever_its_kind
+    %w[policy invariant test].each do |kind|
+      d = Roast.decide([ ev_round(1, "P1", { "kind" => kind, "quote" => " ", "ref" => "PRINCIPLES.md:2" }) ], reader: READER)
+      assert_equal 0, d[:p1_open], kind
+    end
+  end
+
+  def test_a_round_logged_before_the_evidence_field_is_advisory_under_the_bar
+    d = Roast.decide([ hist(1, 5, %w[P0]) ], reader: READER)
+    assert_equal [ true, 0, [ "P0" ] ], [ d[:stop], d[:p0_open], d[:advisory].map { |a| a["priority"] } ]
+  end
+
+  def test_a_verified_p0_still_blocks_at_the_cap_after_three_rounds
+    evidence = { "kind" => "invariant", "quote" => "return false if head_moved?", "ref" => "scripts/gate.rb:2" }
+    history = (1..3).map { |r| ev_round(r, "P0", evidence) }
+    d = Roast.decide(history, cap: 3, reader: READER)
+    assert_equal [ true, true, "round cap 3 reached; open P0 blocks" ], d.values_at(:stop, :blocking, :reason)
+  end
+
+  def test_an_unsupported_p1_at_the_cap_leaves_no_pending_p1_followup
+    d = Roast.decide([ ev_round(1, "P1", NO_EVIDENCE) ], cap: 1, reader: READER)
+    assert_equal [ true, false, [], nil ], d.values_at(:stop, :blocking, :followups, :pending_p1)
+  end
+
+  def test_the_evidence_reader_reads_the_working_tree_and_nothing_outside_it
+    File.write(File.join(@dir, "inside.md"), "here\n")
+    reader = Roast.evidence_reader(@dir)
+    assert_equal "here\n", reader.call("inside.md")
+    assert_nil reader.call("../#{File.basename(@dir)}-outside.md")
+    assert_nil reader.call("missing.md")
+    assert_nil reader.call("")
+    assert_nil reader.call(nil)
+  end
+
+  def test_the_evidence_reader_reads_a_file_at_the_reviewed_ref
+    repo = File.join(@dir, "repo")
+    FileUtils.mkdir_p(repo)
+    system("git", "-C", repo, "init", "-q", exception: true)
+    File.write(File.join(repo, "POLICY.md"), "old line\n")
+    system("git", "-C", repo, "add", ".", exception: true)
+    system("git", "-C", repo, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "base", exception: true)
+    File.write(File.join(repo, "POLICY.md"), "new line\n")
+    reader = Roast.evidence_reader(repo, ref: "HEAD")
+    assert_equal "old line\n", reader.call("POLICY.md")
+    assert_nil reader.call("missing.md")
+  end
+
+  def test_decide_cli_records_advisory_followups_in_the_round_response
+    FileUtils.mkdir_p(@roast)
+    critic = CRITIC.merge("issues" => [ CRITIC["issues"][0].merge("evidence" => NO_EVIDENCE) ])
+    Roast.write_round(@roast, 1, critic)
+    out = StringIO.new
+    assert_equal 0, Roast::Cli.run([ "decide", "--repo", @dir, "--out-dir", @roast ], out: out)
+    assert_includes out.string, "roast decision: stop: no open P0/P1"
+    stored = RoastFollowups.followups(File.join(@roast, "round-1.response.json"))
+    assert_equal [ [ "P1", true, "No clear action" ] ], stored.map { |f| f.values_at("priority", "advisory", "problem") }
+    assert_match(/^advisory \(no verified evidence\): r1-i0-\h{8} P1$/, out.string)
+  end
+
+  def test_a_critic_answer_without_evidence_fails_the_round_instead_of_passing
+    critic = CRITIC.merge("issues" => [ CRITIC["issues"][0].except("evidence") ])
+    code, text, = run_cli(http: RoastHttp.new(critic))
+    assert_equal 1, code
+    assert_includes text, "roast issue evidence is missing or invalid"
+    refute File.exist?(File.join(@roast, "round-1.json"))
+  end
+
+  def test_a_critic_answer_with_an_unknown_evidence_kind_fails_the_round
+    bad = [ { "kind" => "vibes", "quote" => "q", "ref" => nil }, { "kind" => "none", "quote" => nil, "ref" => nil },
+            { "kind" => "none", "quote" => "", "ref" => 3 }, { "kind" => "none", "quote" => "" }, "none" ]
+    bad.each do |evidence|
+      critic = CRITIC.merge("issues" => [ CRITIC["issues"][0].merge("evidence" => evidence) ])
+      assert_raises(Roast::RequestError, evidence.inspect) { Roast.validate_critic!(critic) }
+    end
+  end
+
+  def test_issue_evidence_is_a_required_strict_object_and_the_prompt_states_the_bar
+    item = Roast::SCHEMA.dig(:properties, :issues, :items)
+    assert_includes item[:required], "evidence"
+    evidence = item[:properties][:evidence]
+    assert_equal [ %w[kind quote ref], %w[test invariant policy none], %w[string null] ],
+                 [ evidence[:required], evidence.dig(:properties, :kind, :enum), evidence.dig(:properties, :ref, :type) ]
+    assert_includes RoastVideo::SCHEMA.dig("properties", "issues", "items", "required"), "evidence"
+    assert_includes Roast::SYSTEM_PROMPT, "scripts/fail_before_fix.rb"
+    assert_includes Roast::SYSTEM_PROMPT, "An unverifiable claim is a P2 advisory, never a reason to cap the score."
+  end
+
+  def test_a_round_cached_before_the_evidence_prompt_is_not_replayed
+    inputs = { brief: "b", shots: [ @shot ], history: [], round: 1, model: "gpt-6.1-sol" }
+    old_key = WalkthroughCache.key({ model: "gpt-6.1-sol", brief: "b", round: 1, history: [], shots: [ Digest::SHA256.file(@shot).hexdigest ] })
+    refute_equal old_key, Roast.request_key(**inputs)
+    assert_equal Digest::SHA256.hexdigest(Roast::SYSTEM_PROMPT)[0, 16], Roast::PROMPT_DIGEST
+  end
+
   def counts_history(*counts) = counts.each_with_index.map { |n, i| hist(i + 1, 5, [ "P1" ] * n) }
 
   def test_two_flat_rounds_stall
@@ -572,7 +736,7 @@ class RoastTest < Minitest::Test
       @out = StringIO.new
       code, = run_cli("--round", r.to_s, http: RoastHttp.new)
       assert_equal 0, code, @out.string
-      assert_equal 0, Roast::Cli.run([ "decide", "--out-dir", @roast ], out: StringIO.new)
+      assert_equal 0, Roast::Cli.run([ "decide", "--repo", @dir, "--out-dir", @roast ], out: StringIO.new)
     end
     assert_equal [ @shot ], JSON.parse(File.read(Roast.handoff_path(@roast)))["artifact"]
   end
@@ -653,7 +817,7 @@ class RoastTest < Minitest::Test
   def test_decide_on_a_stall_prints_and_records_the_handoff
     write_flat_rounds(3)
     out = StringIO.new
-    assert_equal 0, Roast::Cli.run([ "decide", "--out-dir", @roast ], out: out)
+    assert_equal 0, Roast::Cli.run([ "decide", "--repo", @dir, "--out-dir", @roast ], out: out)
     assert_includes out.string, "roast handoff: stalled at round 3 (open P0/P1 1, 1, 1); no further paid round"
     assert_includes out.string, "handoff: Launch a background adversarial review agent (run_in_background, no paid calls)"
     assert_includes out.string, "open: R3-P1-1 P1 No clear action"
@@ -665,7 +829,7 @@ class RoastTest < Minitest::Test
   def test_decide_before_a_stall_writes_no_handoff
     write_flat_rounds(2)
     out = StringIO.new
-    Roast::Cli.run([ "decide", "--out-dir", @roast ], out: out)
+    Roast::Cli.run([ "decide", "--repo", @dir, "--out-dir", @roast ], out: out)
     refute_includes out.string, "roast handoff"
     refute File.exist?(Roast.handoff_path(@roast))
   end
@@ -703,7 +867,7 @@ class RoastTest < Minitest::Test
     assert_equal 0, code
     assert_equal 1, http.requests.size
     decided = StringIO.new
-    Roast::Cli.run([ "decide", "--out-dir", @roast ], out: decided)
+    Roast::Cli.run([ "decide", "--repo", @dir, "--out-dir", @roast ], out: decided)
     refute_includes decided.string, "roast handoff"
     @out = StringIO.new
     code, = run_cli(http: RoastHttp.new)
@@ -733,7 +897,7 @@ class RoastTest < Minitest::Test
     FileUtils.mkdir_p(@roast)
     Roast.write_round(@roast, 1, CRITIC.merge("score" => 8))
     out = StringIO.new
-    cap_one = [ "decide", "--out-dir", @roast, "--cap", "1" ]
+    cap_one = [ "decide", "--repo", @dir, "--out-dir", @roast, "--cap", "1" ]
     assert_equal 0, Roast::Cli.run(cap_one, out: out)
     assert_includes out.string, "roast decision: stop: round cap 1 reached; open P1 needs the local follow-up pass"
     assert_match(/^followups: r1-i0-/, out.string)
@@ -750,7 +914,7 @@ class RoastTest < Minitest::Test
     FileUtils.mkdir_p(@roast)
     Roast.write_round(@roast, 1, CRITIC)
     out = StringIO.new
-    assert_equal 0, Roast::Cli.run([ "decide", "--out-dir", @roast ], out: out)
+    assert_equal 0, Roast::Cli.run([ "decide", "--repo", @dir, "--out-dir", @roast ], out: out)
     assert_includes out.string, "roast decision: continue: open P0 0, P1 1"
     assert_includes out.string, "followups: none"
     refute File.exist?(File.join(@roast, "p2-ledger.jsonl"))
@@ -760,9 +924,9 @@ class RoastTest < Minitest::Test
     FileUtils.mkdir_p(@roast)
     Roast.write_round(@roast, 1, CRITIC)
     plain = StringIO.new
-    Roast::Cli.run([ "decide", "--out-dir", @roast ], out: plain)
+    Roast::Cli.run([ "decide", "--repo", @dir, "--out-dir", @roast ], out: plain)
     out = StringIO.new
-    _, err = capture_io { Roast::Cli.run([ "decide", "--out-dir", @roast, "--target", "1" ], out: out) }
+    _, err = capture_io { Roast::Cli.run([ "decide", "--repo", @dir, "--out-dir", @roast, "--target", "1" ], out: out) }
     assert_includes err, "warning: --target is ignored; roast gates on open P0/P1 findings, the score is advisory"
     assert_equal plain.string, out.string
   end
@@ -775,7 +939,7 @@ class RoastTest < Minitest::Test
     ])
     Roast.write_round(@roast, 1, critic)
     File.write(File.join(@roast, "round-1.response.json"), JSON.generate("responses" => [ { "id" => "R1-P2-2", "verdict" => "rebut" } ]))
-    2.times { assert_equal 0, Roast::Cli.run([ "decide", "--out-dir", @roast ], out: StringIO.new) }
+    2.times { assert_equal 0, Roast::Cli.run([ "decide", "--repo", @dir, "--out-dir", @roast ], out: StringIO.new) }
     lines = File.readlines(File.join(@roast, "p2-ledger.jsonl")).map { |l| JSON.parse(l) }
     assert_equal 1, lines.size
     line = lines.first
@@ -789,7 +953,7 @@ class RoastTest < Minitest::Test
   def test_decide_subcommand_reads_the_log
     run_cli
     out = StringIO.new
-    assert_equal 0, Roast::Cli.run([ "decide", "--out-dir", @roast ], out: out)
+    assert_equal 0, Roast::Cli.run([ "decide", "--repo", @dir, "--out-dir", @roast ], out: out)
     assert_includes out.string, "roast decision: continue: open P0 0, P1 1"
   end
 

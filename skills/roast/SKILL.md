@@ -155,6 +155,17 @@ Each issue in `round-N.json` carries a stable `id` (`R<round>-<priority>-<n>`, f
 
 No progress means the open P0 plus P1 count did not drop across two consecutive rounds (earliest at round 3). The user may override the cap. A P0 is never success: report it as blocking. An open P1 earns another paid round until the cap or no progress; past that, no further paid round runs and the P1s go through the local pass below. A P1 the pass resolves or escalates no longer blocks.
 
+## Evidence bar
+
+Every critic issue carries `evidence: { kind, quote, ref }`, kind one of `test`, `invariant`, `policy`, `none`. An answer without it, or with a bad kind, is malformed: the round fails (exit 1, no round file) and is retried, never passed. `roast.rb decide` (always given `--repo`, default the working directory, and `--ref <sha>` to read files at the reviewed commit) counts an open P0 or P1 as open only when its evidence verifies:
+
+- `test`: run the cited test with `scripts/fail_before_fix.rb`; when it fails on the base and the finding reproduces, set `"reproduced": true` on that issue's row in `round-N.response.json` (or in the `--verdicts` entry).
+- `policy`: the quote is in the cited file verbatim.
+- `invariant`: `ref` is `path:line`, the quote is in that file, and its first line is on that line.
+- `none`, an empty quote, or a quote not found: advisory.
+
+Unverified P0s and P1s print as `advisory (no verified evidence): <ids>`, go into `followups` marked `"advisory": true` for the local pass, and never block. The stills and fidelity loops review images and keep the plain rule. The evidence prompt changed the critic request, so every cached roast round re-runs once.
+
 ## Stall handoff
 
 A no-progress stop is a stall. `decide` then prints `roast handoff: ...` lines and writes `roast/stall-handoff.json` (round, open counts, artifact, open findings). Each round keeps its artifact paths in `round-N.inputs.json`, so the handoff names them. From then on `roast.rb` refuses every paid round in that `--out-dir`, stills, `--video`, `--audio` and `--audio-regen` alike (exit 1, no critic call). Paid rounds never resume on their own. Only the human resumes them, with `roast.rb resume --out-dir roast --reason '<why>'`: it records the latest round in `roast/stall-resume.json` and clears the handoff, and a new stall then counts only from that round on. Deleting the handoff file alone does not resume. On a stall, launch one background adversarial review agent (`run_in_background`, no paid calls) with the current artifact and the open findings, then run the local P1 pass on what it confirms.

@@ -110,4 +110,14 @@ class RoastResponseTest < Minitest::Test
     rows["responses"][1].merge!("verdict" => "rebut", "reason" => "Product UI")
     assert_empty RoastResponse.problems(rows, critic)
   end
+
+  # The evidence bar reads `reproduced` from the row to verify a test citation.
+  def test_build_keeps_a_reproduced_test_citation_and_drops_anything_but_true
+    critic = { "issues" => [ { "priority" => "P1", "where" => "a", "problem" => "p1", "fix" => "f" },
+                             { "priority" => "P1", "where" => "b", "problem" => "p2", "fix" => "f" },
+                             { "priority" => "P1", "where" => "c", "problem" => "p3", "fix" => "f" } ] }
+    verdicts = [ { "verdict" => "accept", "reproduced" => true }, { "verdict" => "accept", "reproduced" => "yes" }, { "verdict" => "accept" } ]
+    rows = RoastResponse.build(critic, verdicts)["responses"]
+    assert_equal [ true, nil, nil ], rows.map { |r| r["reproduced"] }
+  end
 end

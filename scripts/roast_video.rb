@@ -85,7 +85,7 @@ module RoastVideo
   SCHEMA = begin
     schema = JSON.parse(JSON.generate(Roast::SCHEMA))
     item = schema['properties']['issues']['items']
-    item['required'] = %w[priority timestamp where problem fix saving]
+    item['required'] = %w[priority timestamp where problem fix saving evidence]
     item['properties'] = { 'priority' => item['properties']['priority'], 'timestamp' => { 'type' => 'string' } }
                          .merge(item['properties'].except('priority'))
     schema.freeze

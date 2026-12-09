@@ -14,12 +14,13 @@ class RoastScopeTest < Minitest::Test
   include ImagegenHelpers
   include EnrollHelpers
 
+  NONE = { "kind" => "none", "quote" => "", "ref" => nil }.freeze
   CRITIC = {
     "score" => 6, "summary" => "Tight crops.",
     "issues" => [
-      { "priority" => "P0", "where" => "intro", "problem" => "The crop hides the button. It reads as broken.", "fix" => "Widen" },
-      { "priority" => "P1", "where" => "map", "problem" => "Narration names a tab not on screen.", "fix" => "Retime" },
-      { "priority" => "P1", "where" => "list", "problem" => "Cue split mid word.", "fix" => "Rejoin" }
+      { "priority" => "P0", "where" => "intro", "problem" => "The crop hides the button. It reads as broken.", "fix" => "Widen", "evidence" => NONE },
+      { "priority" => "P1", "where" => "map", "problem" => "Narration names a tab not on screen.", "fix" => "Retime", "evidence" => NONE },
+      { "priority" => "P1", "where" => "list", "problem" => "Cue split mid word.", "fix" => "Rejoin", "evidence" => NONE }
     ],
     "product_notes" => [ { "where" => "map", "note" => "Low contrast pins" } ],
     "thirty_second_test" => { "verdict" => "pass", "reason" => "Clear" },

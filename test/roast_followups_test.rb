@@ -88,4 +88,13 @@ class RoastFollowupsTest < Minitest::Test
     assert_raises(RoastFollowups::InvalidEntry) { RoastFollowups.upsert(@path, [ entries.first.merge("attempts" => 3) ]) }
     assert_raises(RoastFollowups::InvalidEntry) { RoastFollowups.upsert(@path, [ entries.first.merge("judge_verdict" => "maybe") ]) }
   end
+
+  def test_an_advisory_entry_keeps_its_own_priority_and_is_marked_advisory
+    issue = { "priority" => "P0", "where" => "hero", "problem" => "Crash on load", "fix" => "Guard nil" }
+    entry = RoastFollowups.advisory_entry(2, 1, issue, "P0")
+    assert_equal [ RoastFollowups.id_for(2, 1, issue), "P0", true, "pending", "Crash on load" ],
+                 entry.values_at("id", "priority", "advisory", "outcome", "problem")
+    RoastFollowups.upsert(@path, [ entry ])
+    assert_equal [ [ "P0", true ] ], RoastFollowups.followups(@path).map { |f| f.values_at("priority", "advisory") }
+  end
 end
