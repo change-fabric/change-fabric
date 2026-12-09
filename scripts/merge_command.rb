@@ -84,7 +84,7 @@ module MergeCommand
     GuardedCommand.segments(GuardedCommand.raw_tokens(rest)).size == 1
   end
 
-  # The lone segment's real command (past VAR=value assignments) only stores
+  # The lone segment's command, with no VAR=value prefix, only stores
   # or passes its stdin as text:
   #   cat, tee                                (to stdout or a file)
   #   git commit -F - / --file=-              (git with no global option)
@@ -94,8 +94,10 @@ module MergeCommand
   # body to a file is data here: a later run of that file is its own command
   # and is judged when it happens.
   def data_sink?(text)
-    words = GuardedCommand.raw_tokens(text.strip).drop_while { |token| token.match?(/\A[A-Za-z_][A-Za-z0-9_]*=/) }
-    return false if words.any? { |token| token.match?(/[<>]\(/) }
+    words = GuardedCommand.raw_tokens(text.strip)
+    # A VAR=value prefix can change what the command is or loads (PATH,
+    # DYLD_INSERT_LIBRARIES, GIT_EXEC_PATH), so it is not a data command.
+    return false if words.first.to_s.match?(/\A[A-Za-z_][A-Za-z0-9_]*=/) || words.any? { |token| token.match?(/[<>]\(/) }
 
     case command_name(words.first)
     when 'cat', 'tee' then true

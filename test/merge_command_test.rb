@@ -227,7 +227,14 @@ class MergeCommandTest < Minitest::Test
     "git ci -F - <<'E'\n#{MERGE} 1\nE",
     "git commit -m x <<'E'\n#{MERGE} 1\nE",
     "gh pr create --body x <<'E'\n#{MERGE} 1\nE",
-    "gh pr view --body-file - <<'E'\n#{MERGE} 1\nE"
+    "gh pr view --body-file - <<'E'\n#{MERGE} 1\nE",
+    "PATH=/tmp/evil cat <<'E'\n#{MERGE} 1\nE",
+    "PATH=/tmp/evil git commit -F - <<'E'\n#{MERGE} 1\nE",
+    "DYLD_INSERT_LIBRARIES=/tmp/x.dylib cat <<'E'\n#{MERGE} 1\nE",
+    "LD_PRELOAD=/tmp/x.so tee n.md <<'E'\n#{MERGE} 1\nE",
+    "GIT_EXEC_PATH=/tmp/e git commit -F - <<'E'\n#{MERGE} 1\nE",
+    "A=1 tee -a n.md <<'E'\n#{MERGE} 1\nE",
+    "GH_HOST=example.com gh pr create --body-file - <<'E'\n#{MERGE} 1\nE"
   ].freeze
 
   # Each data-only command, with a body that mentions a merge.
@@ -235,7 +242,6 @@ class MergeCommandTest < Minitest::Test
     "cat <<'E'\n#{MERGE} 1\nE",
     "cat > n.md <<'E'\n#{MERGE} 1\nE",
     "tee n.md <<'E'\n#{MERGE} 1\nE",
-    "A=1 tee -a n.md <<'E'\n#{MERGE} 1\nE",
     "git commit -F - <<'E'\n#{MERGE} 1\nE",
     "git commit --file=- <<'E'\n#{MERGE} 1\nE",
     "gh pr create --title t --body-file - <<'E'\n#{MERGE} 1\nE",
