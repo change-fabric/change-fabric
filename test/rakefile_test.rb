@@ -5,8 +5,9 @@ require "rake"
 require "rake/testtask"
 
 # What the Rakefile must keep doing: preload the fixture guard, the hang
-# watchdog and the run reporter before every test file; find the whole suite
-# with its glob; and, outside CI, record a suite pass after a green run.
+# watchdog and the run reporter before every test file, in a CI shard and in
+# the lane runner a plain `rake test` delegates to; run the whole suite; and,
+# outside CI, record a suite pass after a green run.
 class RakefileTest < Minitest::Test
   ROOT = File.expand_path("..", __dir__)
   # Fewer test files than this means the glob lost most of the suite.
@@ -30,16 +31,30 @@ class RakefileTest < Minitest::Test
     saved&.each { |key, value| ENV[key] = value }
   end
 
-  def test_every_test_file_gets_the_three_preloads
-    _app, task = load_rakefile
-    %w[-Itest -rgit_fixture -rhang_watchdog -rrun_report].each { |opt| assert_includes task.ruby_opts, opt }
+  PRELOADS = %w[-Itest -rgit_fixture -rhang_watchdog -rrun_report].freeze
+
+  def test_a_ci_shard_gets_the_preloads
+    _app, task = load_rakefile("TEST_SHARD" => "1/4")
+    PRELOADS.each { |opt| assert_includes task.ruby_opts, opt }
   end
 
-  def test_the_glob_finds_the_whole_suite
-    _app, task = load_rakefile("TEST_SHARD" => nil)
-    files = Dir.glob(task.pattern, base: ROOT)
+  def test_the_lane_runner_gets_the_preloads
+    require_relative "../scripts/test_run"
+    PRELOADS.each { |opt| assert_includes TestRun::RUBY_OPTS, opt }
+  end
+
+  def test_a_plain_rake_test_runs_every_lane
+    app, task = load_rakefile("TEST_SHARD" => nil)
+    assert_nil task, "no TestTask: the lane runner owns the full run"
+    assert app.lookup("test"), "rake test still exists"
+    assert_includes File.read(File.join(ROOT, "Rakefile")), "ruby 'scripts/test_run.rb', '--full'"
+  end
+
+  def test_the_full_run_covers_the_whole_suite
+    require_relative "../scripts/test_manifest"
+    files = TestManifest.load(ROOT).keys
     assert_operator files.size, :>=, FILE_FLOOR
-    assert_includes files, "test/rakefile_test.rb"
+    assert_includes files, "rakefile_test.rb"
   end
 
   def test_outside_ci_a_green_run_records_a_suite_pass

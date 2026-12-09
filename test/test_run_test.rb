@@ -145,7 +145,7 @@ class TestRunTest < Minitest::Test
   def test_a_pure_file_that_starts_a_container_fails_at_run_time
     Dir.mktmpdir do |root|
       FileUtils.mkdir_p([ File.join(root, "test"), File.join(root, "scripts") ])
-      %w[git_fixture.rb home_fixture.rb hang_watchdog.rb test_caps.rb].each do |f|
+      %w[git_fixture.rb home_fixture.rb hang_watchdog.rb run_report.rb test_caps.rb].each do |f|
         FileUtils.cp(File.join(REPO, "test", f), File.join(root, "test", f))
       end
       FileUtils.cp(File.join(REPO, "scripts", "test_manifest.rb"), File.join(root, "scripts"))

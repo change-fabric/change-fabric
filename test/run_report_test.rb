@@ -58,23 +58,17 @@ class RunReportTest < Minitest::Test
     assert_equal [ 0, 1 ], [ row["failures"], row["errors"] ]
   end
 
-  # A test file run with the Rakefile's own ruby_opts writes a report line.
-  def test_the_rakefiles_ruby_opts_report_a_test_file
-    require "rake"
+  # A test file run with the lane runner's own preloads (what `rake test`
+  # uses) writes a report line.
+  def test_the_runners_ruby_opts_report_a_test_file
+    require_relative "../scripts/test_run"
     root = File.expand_path("..", __dir__)
-    opts = nil
-    Rake.with_application(Rake::Application.new) do
-      Dir.chdir(root) { load "Rakefile" }
-      opts = ObjectSpace.each_object(Rake::TestTask).find { |t| t.name == :test }.ruby_opts
-    end
-    opts = opts.map { |opt| opt == "-Itest" ? "-I#{File.join(root, 'test')}" : opt }
+    opts = TestRun::RUBY_OPTS.map { |opt| opt == "-Itest" ? "-I#{File.join(root, 'test')}" : opt } - %w[-rtest_caps]
     _out, status = Open3.capture2e({ "CF_RUN_REPORT" => @report }, RbConfig.ruby, *opts, "fixture_test.rb", chdir: @dir)
     refute status.success?
     assert_equal "fixture_test.rb", JSON.parse(File.readlines(@report).first)["file"]
   end
 
-  # A test that spawns its own test run (a fixture Rakefile, say) must not
-  # write that nested run's rows into the outer report.
   def test_a_nested_test_run_does_not_inherit_the_report
     File.write(File.join(@dir, "inner_test.rb"), "require 'minitest/autorun'\nclass InnerTest < Minitest::Test; def test_ok = assert(true); end\n")
     File.write(File.join(@dir, "fixture_test.rb"), <<~RUBY)
