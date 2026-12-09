@@ -57,6 +57,14 @@ run reports that it assumed the default.
    recurrence are not the whole story: report `truncated` and stop without
    replying or resolving [RT-5]. If `threads` is empty, report that (and any
    `deferred`) and stop.
+1a. **Review freeze.** The same stdout carries `review_rounds` (review
+   submissions by anyone but the PR author) and `frozen` (true at 3 or
+   more). A verified P0 blocks regardless of round or location. Once
+   `frozen`, a thread still blocks only when it is a P0 anywhere, or a P1
+   or P2 on a line this PR's diff changed (`git diff <base>...<head>`).
+   Every other thread is recorded as a follow-up, then answered with a
+   reply that says so ("Review frozen after 3 rounds; recorded as a
+   follow-up.") and resolved [RT-3]. It is not fixed in this PR.
 2. **Get a real local checkout.** Fetch and check out the PR's head branch
    (not a detached `pull/<N>/head`, since fixes need to be committed and
    pushed on it [RT-1]) so `repoPath` is this checkout's absolute path and

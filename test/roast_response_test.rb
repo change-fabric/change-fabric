@@ -110,4 +110,34 @@ class RoastResponseTest < Minitest::Test
     rows["responses"][1].merge!("verdict" => "rebut", "reason" => "Product UI")
     assert_empty RoastResponse.problems(rows, critic)
   end
+
+  # The evidence bar reads `reproduced` from the row to verify a test citation.
+  def test_build_keeps_a_reproduced_test_citation_and_drops_anything_but_true
+    critic = { "issues" => [ { "priority" => "P1", "where" => "a", "problem" => "p1", "fix" => "f" },
+                             { "priority" => "P1", "where" => "b", "problem" => "p2", "fix" => "f" },
+                             { "priority" => "P1", "where" => "c", "problem" => "p3", "fix" => "f" } ] }
+    verdicts = [ { "verdict" => "accept", "reproduced" => true }, { "verdict" => "accept", "reproduced" => "yes" }, { "verdict" => "accept" } ]
+    rows = RoastResponse.build(critic, verdicts)["responses"]
+    assert_equal [ true, nil, nil ], rows.map { |r| r["reproduced"] }
+  end
+  def test_verdict_rows_carry_their_issue_ids
+    file = verdicts([ { "verdict" => "accept", "change" => "Added rollback" },
+                      { "verdict" => "rebut", "reason" => "goal.md names it" } ])
+    assert_equal 0, respond("--verdicts", file), @out.string
+    assert_equal %w[R1-P1-1 R1-P2-1], written["responses"].map { |row| row["id"] }
+  end
+
+  # The documented path: a reproduced test citation given through --verdicts
+  # must verify, so the P1 it backs still blocks.
+  def test_a_reproduced_verdict_verifies_its_test_citation_at_decide
+    critic = { "score" => 6, "issues" => [
+      { "priority" => "P1", "where" => "x", "problem" => "Breaks on empty input", "fix" => "Guard it",
+        "evidence" => { "kind" => "test", "quote" => "test_empty_input", "ref" => "test/x_test.rb" } }
+    ] }
+    File.write(File.join(@dir, "round-1.json"), JSON.generate(critic))
+    assert_equal 0, respond("--verdicts", verdicts([ { "verdict" => "accept", "change" => "Guarded", "reproduced" => true } ])), @out.string
+    history = [ { round: 1, critic: critic, response: written } ]
+    verified = Roast.evidence_split(history.last, ->(_path) { })
+    assert_equal [ %w[R1-P1-1], [] ], [ verified.first.map { |issue| issue["id"] }, verified.last ]
+  end
 end

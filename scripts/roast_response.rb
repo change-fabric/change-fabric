@@ -64,6 +64,7 @@ module RoastResponse
             'verdict' => verdict['verdict'] }
     row['change'] = verdict['change'] || issue['fix'] if verdict['verdict'] == 'accept'
     row['reason'] = verdict['reason'] if verdict.key?('reason')
+    row['reproduced'] = true if verdict['reproduced'] == true
     row.compact
   end
 

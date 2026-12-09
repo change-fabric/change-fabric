@@ -61,10 +61,10 @@ class ThreadHistoryTest < Minitest::Test
       "pullRequestReview" => { "id" => review_id, "commit" => { "oid" => oid } } }
   end
 
-  def data(reviews:, threads:, head:, review_next: false, thread_next: false)
+  def data(reviews:, threads:, head:, review_next: false, thread_next: false, author: nil)
     { "viewer" => { "login" => VIEWER },
       "repository" => { "pullRequest" => {
-        "number" => 237, "headRefOid" => head,
+        "number" => 237, "headRefOid" => head, "author" => author && { "login" => author },
         "reviews" => { "pageInfo" => { "hasNextPage" => review_next }, "nodes" => reviews },
         "reviewThreads" => { "pageInfo" => { "hasNextPage" => thread_next }, "nodes" => threads }
       } } }
@@ -108,6 +108,31 @@ class ThreadHistoryTest < Minitest::Test
   end
 
   # -- 1. round one -----------------------------------------------------------
+
+  # -- review freeze ---------------------------------------------------------
+
+  def test_review_rounds_counts_submissions_by_anyone_but_the_pr_author
+    reviews = [ review(CODEX, "567bce1"), review(CODEX, "e24f742"), review("human-reviewer", "e24f742"),
+                review(VIEWER, "e24f742"), review(VIEWER, "a58def4"),
+                review(CODEX, "567bce1").merge("author" => nil), review(CODEX, "567bce1", id: "PRR_#{CODEX}_567bce1") ]
+    h = history(reviews: reviews, threads: [], head: "a58def4", author: VIEWER)
+    assert_equal [ 3, true ], h.values_at("review_rounds", "frozen")
+  end
+
+  def test_frozen_flips_at_the_third_review_round
+    two = [ review(CODEX, "567bce1"), review(CODEX, "e24f742") ]
+    assert_equal [ 2, false ], history(reviews: two, threads: [], head: "e24f742", author: VIEWER).values_at("review_rounds", "frozen")
+    three = two + [ review(CODEX, "a58def4") ]
+    assert_equal [ 3, true ], history(reviews: three, threads: [], head: "a58def4", author: VIEWER).values_at("review_rounds", "frozen")
+  end
+
+  def test_review_rounds_is_zero_with_no_reviews
+    assert_equal [ 0, false ], history(reviews: [], threads: [], head: "567bce1", author: VIEWER).values_at("review_rounds", "frozen")
+  end
+
+  def test_the_query_fetches_the_pr_author_the_freeze_count_excludes
+    assert_match(/pullRequest\(number: \$number\) \{\s+number\s+author \{ login \}/, ThreadHistory::QUERY)
+  end
 
   def test_round_one_slice_does_not_fire
     h = history(reviews: [ review(CODEX, "567bce1", comments: Array.new(4, "x")) ],

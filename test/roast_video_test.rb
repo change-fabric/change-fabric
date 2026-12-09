@@ -20,7 +20,7 @@ class RoastVideoTest < Minitest::Test
   CRITIC = {
     "score" => 6, "summary" => "Narration runs ahead of the picture.",
     "issues" => [ { "priority" => "P1", "timestamp" => "00:42", "where" => "inquiry", "problem" => "Says sent before the click",
-                    "fix" => "Move the cue after the click" } ],
+                    "fix" => "Move the cue after the click", "evidence" => { "kind" => "none", "quote" => "", "ref" => nil } } ],
     "thirty_second_test" => { "verdict" => "partial", "reason" => "Buyer path unclear" },
     "purpose_test" => [ { "outcome" => "Buyer can name the next step", "verdict" => "partial", "reason" => "Cue lands early" } ]
   }.freeze
@@ -83,6 +83,17 @@ class RoastVideoTest < Minitest::Test
     FileUtils.remove_entry(@dir)
   end
 
+
+  def test_a_video_round_is_not_told_to_downgrade_findings_without_evidence
+    http = Http.new
+    code = RoastVideo::Cli.run([ "--video", @mp4, "--brief", @brief, "--out-dir", @roast, "--cache", File.join(@dir, ".cache") ],
+                               out: StringIO.new, http: http, docker: fake_docker)
+    assert_equal 0, code
+    system_text = JSON.parse(http.requests.first.body)["input"][0]["content"]
+    refute_includes system_text, "a finding blocks only with evidence"
+    refute_includes system_text, "An unverifiable claim is a P2 advisory"
+    assert_includes system_text, "It never changes the priority."
+  end
 
   def test_one_request_with_labelled_frames_transcript_and_timestamped_round
     docker = fake_docker
@@ -256,9 +267,17 @@ class RoastVideoTest < Minitest::Test
   def test_video_medium_effort_keeps_the_pre_effort_cache_key
     args = { brief: "b", video_sha: "abc", transcript: nil, history: [], round: 1, fps: 1.5, width: 1280 }
     legacy = WalkthroughCache.key({ mode: "video", model: "gpt-6.1-sol", **args.slice(:brief), video: "abc", transcript: nil,
-                                    history: [], round: 1, fps: 1.5, width: 1280, craft: RoastVideo::CRAFT_VERSION })
+                                    history: [], round: 1, fps: 1.5, width: 1280, craft: RoastVideo::CRAFT_VERSION, contract: RoastVideo::CONTRACT_DIGEST })
     assert_equal legacy, RoastVideo.request_key(**args, model: "gpt-6.1-sol")
     refute_equal legacy, RoastVideo.request_key(**args, model: "gpt-6.1-sol", effort: "high")
+  end
+
+  def test_the_video_cache_key_changes_when_the_answer_schema_changes
+    args = { brief: "b", video_sha: "abc", transcript: nil, history: [], round: 1, fps: 1.5, width: 1280, model: "gpt-6.1-sol" }
+    before_evidence = WalkthroughCache.key({ mode: "video", model: "gpt-6.1-sol", brief: "b", video: "abc", transcript: nil,
+                                             history: [], round: 1, fps: 1.5, width: 1280, craft: RoastVideo::CRAFT_VERSION })
+    refute_equal before_evidence, RoastVideo.request_key(**args)
+    assert_equal Digest::SHA256.hexdigest(RoastVideo::SYSTEM_PROMPT + JSON.generate(RoastVideo::SCHEMA))[0, 16], RoastVideo::CONTRACT_DIGEST
   end
 
   def with_skills
