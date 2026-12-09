@@ -90,6 +90,16 @@ class ChangeAutopilot
     nil
   end
 
+  # The merge guard's pure decision whether a carve_out window may stand in
+  # for a PR's tap: the PR belongs to `root`'s own repo, and it changes no
+  # policy file outside LOCKED_PATHS (a registered app config still taps).
+  # The guard and the request path both ask this; neither keeps a copy.
+  def self.carve_out_waivable?(policy, files, pr_repo:, root:)
+    return false if files.any? { |file| policy.policy_file?(file) && !locked_path?(file) }
+
+    pr_repo == CfProjectIdentity.for(root).id
+  end
+
   def self.locked_path?(path)
     LOCKED_PATHS.any? do |glob|
       glob = "#{glob}/*" if glob.end_with?('/**')

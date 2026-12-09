@@ -244,7 +244,7 @@ module ApprovalConsoleCli
     autopilot = opts[:autopilot] || ctx.io[:autopilot] ||
                 ChangeAutopilot.new(project: File.expand_path(opts[:repo] || Dir.pwd), store: ctx.store, now: opts[:now],
                                     pins: ctx.io.fetch(:autopilot_pins, :authoritative))
-    window = covering_window(opts, autopilot) or return
+    window = covering_window(opts, autopilot, ctx) or return
     opts[:covered_by] = window.id
     "already covered by autopilot #{window.id[0, 12]} (#{window.scope_list.join(', ')}) until #{window.expires_at.utc.iso8601}; " \
       'no tap needed. Proceed with the action; the guard will waive it. ' \
@@ -253,13 +253,31 @@ module ApprovalConsoleCli
     nil
   end
 
-  def covering_window(opts, autopilot)
+  def covering_window(opts, autopilot, ctx)
     case opts[:type]
     when 'release' then covering_release(opts[:tag].to_s.strip, autopilot)
     when 'run-script' then autopilot.covering('run_script')
-    when 'carve-out' then autopilot.covering('carve_out')
+    when 'carve-out' then covering_carve_out(opts, autopilot, ctx)
     when 'autopilot' then covering_autopilot(opts, autopilot)
     end
+  end
+
+  # Covered only when the merge guard would waive this exact PR: a carve_out
+  # window, and the guard's own decision over the PR's repo, its changed files
+  # and the CHANGE.md on its base. Any read that fails leaves it uncovered.
+  def covering_carve_out(opts, autopilot, ctx)
+    window = autopilot.covering('carve_out') or return
+    gh = ctx.io[:gh] || ChangePrFacts.method(:gh)
+    head = ChangePrFacts.head(opts[:pr_url], runner: gh)
+    files, text = ChangePrFacts::Session.open(url: opts[:pr_url], base_branch: head[:base], head_sha: head[:sha], gh: gh,
+                                              remote_url: ctx.io[:fetch_url]) do |session|
+      [ session.change(patch: false).files, session.change_md ]
+    end
+    policy = text && ChangePolicy.parse_ref_policy(text, "#{head[:base]}:CHANGE.md")
+    return unless policy
+
+    root = File.expand_path(opts[:repo] || Dir.pwd)
+    window if ChangeAutopilot.carve_out_waivable?(policy, files, pr_repo: ChangePrFacts.repo_id(opts[:pr_url]), root: root)
   end
 
   # Mirrors the tag guard: image/v* is never waived, and the family is the

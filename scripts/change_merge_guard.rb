@@ -247,10 +247,8 @@ class ChangeMergeGuard
   # still needs its tap. --auto and --match-head-commit were already enforced
   # above; cf:change still gates.
   def autopilot_waives?(policy, files, sha, url)
-    return false if files.any? { |file| policy.policy_file?(file) && !ChangeAutopilot.locked_path?(file) }
-
     root = repo_root or return false
-    return false unless ChangePrFacts.repo_id(url) == CfProjectIdentity.for(root).id
+    return false unless ChangeAutopilot.carve_out_waivable?(policy, files, pr_repo: ChangePrFacts.repo_id(url), root: root)
 
     !autopilot_waive('carve_out', root, "PR #{url} at #{sha}").nil?
   end

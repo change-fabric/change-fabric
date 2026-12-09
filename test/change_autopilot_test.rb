@@ -8,6 +8,7 @@ require "json"
 require "stringio"
 require "shellwords"
 require_relative "support/phone_console"
+require_relative "support/pr_git_fixture"
 require_relative "../scripts/approval_console"
 require_relative "../scripts/change_autopilot"
 
@@ -15,6 +16,7 @@ require_relative "../scripts/change_autopilot"
 # recorded by the one Recorder and re-verified by ChangeAutopilot on every read.
 class ChangeAutopilotTest < Minitest::Test
   include PhoneConsole
+  include PrGitFixture
 
   SHA = "b" * 40
   T0 = Time.utc(2026, 11, 24, 15, 0, 0)
@@ -511,13 +513,13 @@ class ChangeAutopilotTest < Minitest::Test
 
   # --- window coverage: the request path refuses what a window already covers ---
 
-  def ask(type, *args, io: {})
+  def ask(type, *args, io: {}, sha: SHA)
     guard = File.join(@home, ApprovalConsole::HostHealth::GUARD)
     FileUtils.mkdir_p(File.dirname(guard))
     File.write(guard, "")
     err = StringIO.new
     io = { client: client, clock: -> { @now }, autopilot_pins: authoritative_pins }.merge(io)
-    status = ApprovalConsoleCli.run([ "request", "--type", type, "--no-wait", "--sha", SHA, "--repo", @project ] + args,
+    status = ApprovalConsoleCli.run([ "request", "--type", type, "--no-wait", "--sha", sha, "--repo", @project ] + args,
                                     stdin: StringIO.new, stdout: StringIO.new, stderr: err, env: {}, store: @store,
                                     parents: -> { [] }, io: io)
     [ status, err.string ]
@@ -569,11 +571,87 @@ class ChangeAutopilotTest < Minitest::Test
     assert_tap "covered", id
   end
 
-  def test_a_carve_out_request_under_a_carve_out_window_is_refused
+  # --- carve-out coverage: only when the merge guard would waive that PR ---
+
+  GOVERNED_CHANGE_MD = <<~MD
+    ---
+    change_config:
+      project: widgets
+      apps:
+        portal: { config: apps/portal/CHANGE.app.yml }
+    change_policy:
+      carve_out_paths: [CHANGE.md, scripts/*guard*.rb]
+    ---
+  MD
+
+  # @project becomes a checkout of acme/widgets, the PR fixture's repo, so a
+  # window recorded for @repo is this PR's own repo.
+  def widgets_project!
+    git!(@project, "init", "-q")
+    git!(@project, "remote", "add", "origin", "https://github.com/acme/widgets.git")
+    @repo = CfProjectIdentity.for(@project).id
+  end
+
+  def widgets_pr(files)
+    dir = File.join(@home, "fx")
+    FileUtils.mkdir_p(dir)
+    build_pr_fixture(dir, base: { "CHANGE.md" => GOVERNED_CHANGE_MD, "apps/portal/CHANGE.app.yml" => "a: 1\n" }, pr_files: files)
+  end
+
+  def pr_gh(fx)
+    lambda do |*args|
+      next "#{fx[:base_sha]}\n" if args.first == "api"
+      raise ChangePrFacts::Unreadable, "unexpected gh call #{args.first(2)}" unless args.first(2) == %w[pr view]
+
+      JSON.generate("headRefOid" => fx[:head_sha], "baseRefName" => "main", "title" => "t")
+    end
+  end
+
+  def ask_carve_out(fx, url: PrGitFixture::PR_URL, gh: pr_gh(fx))
+    ask("carve-out", "--summary", "x", "--pr-url", url, io: { gh: gh, fetch_url: fx[:origin] }, sha: fx[:head_sha])
+  end
+
+  def test_a_plain_carve_out_pr_under_a_carve_out_window_is_covered
+    widgets_project!
     id = record(attrs(scope: %w[carve_out]))
-    status, err = ask("carve-out", "--summary", "x", "--pr-url", "https://github.com/acme/x/pull/1")
+    status, err = ask_carve_out(widgets_pr("scripts/x_guard.rb" => "x\n"))
     assert_equal 2, status
     assert_includes err, "already covered by autopilot #{id[0, 12]}"
+    assert_tap "covered", id
+  end
+
+  def test_an_app_policy_file_under_a_carve_out_window_is_posted
+    widgets_project!
+    record(attrs(scope: %w[carve_out]))
+    status, err = ask_carve_out(widgets_pr("apps/portal/CHANGE.app.yml" => "a: 2\n"))
+    assert_equal 0, status, err
+    assert_tap "requested", nil
+  end
+
+  def test_a_pr_in_another_repo_under_a_carve_out_window_is_posted
+    record(attrs(scope: %w[carve_out]))
+    status, err = ask_carve_out(widgets_pr("scripts/x_guard.rb" => "x\n"))
+    assert_equal 0, status, err
+    assert_tap "requested", nil
+  end
+
+  def test_unreadable_pr_facts_under_a_carve_out_window_is_posted
+    widgets_project!
+    record(attrs(scope: %w[carve_out]))
+    fx = widgets_pr("scripts/x_guard.rb" => "x\n")
+    failed = false
+    # The first base-branch read (the coverage check's) fails; later reads work.
+    flaky = lambda do |*args|
+      if args.first == "api" && !failed
+        failed = true
+        raise ChangePrFacts::Unreadable, "down"
+      end
+
+      pr_gh(fx).call(*args)
+    end
+    status, err = ask_carve_out(fx, gh: flaky)
+    assert_equal 0, status, err
+    assert_tap "requested", nil
   end
 
   def test_an_autopilot_request_covered_in_gates_and_end_is_refused
