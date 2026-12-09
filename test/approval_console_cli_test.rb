@@ -375,6 +375,7 @@ class ApprovalConsoleCliTest < Minitest::Test
 end
 
 require_relative "support/phone_console"
+require_relative "support/pr_git_fixture"
 require_relative "../scripts/pulse_grants"
 
 # `record <request_id>`: the agent-runnable resume verb. It waits for a
@@ -382,6 +383,7 @@ require_relative "../scripts/pulse_grants"
 # writes the store for the signed type.
 class ApprovalConsoleRecordVerbTest < Minitest::Test
   include PhoneConsole
+  include PrGitFixture
 
   SHA = "b" * 40
   REPO = "repo:github.com/acme/widgets"
@@ -780,5 +782,433 @@ class ApprovalConsoleRecordVerbTest < Minitest::Test
     assert_equal 0, status, err
     assert_equal 1, err.scan("could not read the current head (No such file or directory - gh); still waiting").size
     refute_nil ChangeCarveOutStore.new.lookup(repo: REPO, pr: "7", sha: SHA)
+  end
+
+  # --- record --rerequest-once and the link block ---
+
+  def script_checkout
+    checkout = grant_checkout
+    script = File.join(@home, "0001-hi.sh")
+    File.write(script, "echo hi\n")
+    [ checkout, script ]
+  end
+
+  def checkout_head(checkout) = `git -C #{checkout} rev-parse HEAD`.strip
+
+  def run_script_attrs(checkout, script)
+    text = File.read(script)
+    { "type" => "run-script", "repo" => REPO, "sha" => checkout_head(checkout), "profile" => nil, "script_sha256" => Digest::SHA256.hexdigest(text),
+      "script_path" => script, "script_text" => text, "title" => "say hi", "account" => nil }
+  end
+
+  def requests_posted = @db.items.values.count { |item| item["sk"].to_s.start_with?("REQ#") }
+
+  def events = tap_rows.map { |row| row.values_at("event", "request_id") }
+
+  # Lets the request `first_id` expire, then approves any other pending one.
+  def expire_then_approve(first_id)
+    lambda do |_s|
+      fresh = @db.items.values.find do |item|
+        item["sk"].to_s.start_with?("REQ#") && item["status"] == "pending" && ApprovalConsole::Canonical.parse(item["body"])["request_id"] != first_id
+      end
+      fresh ? phone_approve(fresh["body"]) : @now += 1000
+      @now += 3
+    end
+  end
+
+  def always_expire = ->(_s) { @now += 1000 }
+
+  def test_an_expired_run_script_is_re_requested_once_and_the_new_request_records_with_both_ledger_rows
+    checkout, script = script_checkout
+    rid = submit(run_script_attrs(checkout, script))
+    healthy_host do
+      status, out, err = cli([ "record", rid, "--repo", checkout, "--rerequest-once" ], io: { sleeper: expire_then_approve(rid) })
+      assert_equal 0, status, err
+      new_id = @store.rerequested(rid)
+      refute_equal rid, new_id
+      assert_equal [ [ "expired", rid ], [ "requested", new_id ], [ "approved", new_id ] ], events
+      assert_match(/recorded run-script 0001-hi.sh/, out)
+    end
+  end
+
+  def test_the_re_request_link_block_puts_the_newest_link_first_then_the_expired_id
+    checkout, script = script_checkout
+    rid = submit(run_script_attrs(checkout, script))
+    healthy_host do
+      _status, out, = cli([ "record", rid, "--repo", checkout, "--rerequest-once" ], io: { sleeper: expire_then_approve(rid) })
+      new_id = @store.rerequested(rid)
+      expires = ApprovalConsole::Canonical.parse(@store.saved_request(new_id))["expires_at"]
+      expired_at = tap_rows.first["at"]
+      lines = out.lines.grep(/newest link|expired:/).map(&:chomp)
+      assert_equal 2, lines.size
+      assert_match(%r{\A\[approval_console\] newest link: https://\S+ \(request #{new_id[0, 12]}, tap window until #{expires}\)\z}, lines[0])
+      assert_equal "[approval_console] expired: #{rid[0, 12]} at #{expired_at}", lines[1]
+    end
+  end
+
+  def test_a_script_edited_while_waiting_exits_5_at_the_re_request_and_posts_nothing
+    checkout, script = script_checkout
+    rid = submit(run_script_attrs(checkout, script))
+    sleeper = lambda do |_s|
+      File.write(script, "echo bye\n")
+      @now += 1000
+    end
+    status, _out, err = cli([ "record", rid, "--repo", checkout, "--rerequest-once" ], io: { sleeper: sleeper })
+    assert_equal 5, status
+    assert_includes err, "obsolete: the script changed since it was signed; nothing was re-requested"
+    assert_equal 1, requests_posted
+    assert_nil @store.rerequested(rid)
+    assert_equal [ [ "obsolete", rid ] ], events
+  end
+
+  def test_a_head_moved_while_a_run_script_waited_exits_5_at_the_re_request_and_posts_nothing
+    checkout, script = script_checkout
+    attrs = run_script_attrs(checkout, script)
+    rid = submit(attrs)
+    sleeper = lambda do |_s|
+      system("git", "-C", checkout, "-c", "user.email=t@t.test", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "d", exception: true)
+      @now += 1000
+    end
+    status, _out, err = cli([ "record", rid, "--repo", checkout, "--rerequest-once" ], io: { sleeper: sleeper })
+    assert_equal 5, status
+    assert_includes err, "obsolete: HEAD moved from #{attrs['sha'][0, 7]} to #{checkout_head(checkout)[0, 7]}; nothing was re-requested"
+    assert_equal 1, requests_posted
+  end
+
+  def test_a_pr_head_moved_at_the_re_request_exits_5_and_posts_nothing
+    rid = submit(carve_out_attrs)
+    status, _out, err = cli([ "record", rid, "--rerequest-once" ], io: { gh: ->(*_args) { head_json("c" * 40) }, sleeper: always_expire })
+    assert_equal 5, status
+    assert_includes err, "obsolete: PR head moved from bbbbbbb to ccccccc; nothing was re-requested"
+    assert_equal 1, requests_posted
+    assert_equal [ [ "obsolete", rid ] ], events
+  end
+
+  def test_a_tag_moved_to_another_commit_exits_5_at_the_re_request_and_posts_nothing
+    checkout = grant_checkout
+    system("git", "-C", checkout, "tag", "skills/v1.0.0", exception: true)
+    rid = submit("type" => "release", "repo" => REPO, "sha" => SHA, "profile" => nil, "tag" => "skills/v1.0.0", "commit" => SHA)
+    status, _out, err = cli([ "record", rid, "--repo", checkout, "--rerequest-once" ], io: { sleeper: always_expire })
+    assert_equal 5, status
+    assert_includes err, "obsolete: tag commit moved from bbbbbbb to #{checkout_head(checkout)[0, 7]}; nothing was re-requested"
+    assert_equal 1, requests_posted
+  end
+
+  def re_request_through_failing_gh(error)
+    rid = submit(carve_out_attrs)
+    healthy_host do
+      cli([ "record", rid, "--repo", grant_checkout, "--rerequest-once" ],
+          io: { gh: ->(*_args) { raise error }, sleeper: expire_then_approve(rid), ready_bar: ->(*_args, **_kw) { [] } })
+    end
+  end
+
+  # A request cannot be built without the PR's facts, so nothing stale is
+  # posted; the agent is told to request again.
+  def test_an_unreadable_pr_at_the_re_request_exits_4_without_posting_the_stale_body
+    status, _out, err = re_request_through_failing_gh(ChangePrFacts::Unreadable.new("gh is down"))
+    assert_equal 4, status
+    assert_includes err, "the re-request could not be built (gh is down); nothing was re-requested. Request again"
+    assert_equal 1, requests_posted
+  end
+
+  def test_a_missing_gh_at_the_re_request_exits_4_without_posting_the_stale_body
+    status, _out, err = re_request_through_failing_gh(Errno::ENOENT.new("gh"))
+    assert_equal 4, status
+    assert_includes err, "the re-request could not be built (No such file or directory - gh); nothing was re-requested. Request again"
+    assert_equal 1, requests_posted
+  end
+
+  def test_a_carve_out_re_request_runs_the_ready_bar_and_its_refusal_exits_4
+    rid = submit(carve_out_attrs)
+    seen = []
+    healthy_host do
+      status, _out, err = cli([ "record", rid, "--repo", grant_checkout, "--rerequest-once" ],
+                              io: { gh: ->(*_args) { head_json(SHA) }, sleeper: always_expire, ready_bar: ready_stub([ "merge state is not CLEAN" ], seen) })
+      assert_equal 4, status
+      assert_includes err, "re-request refused: not at the ready bar: merge state is not CLEAN"
+      assert_equal [ "carve-out", PR, SHA ], seen.first.values_at(:type, :pr_url, :sha)
+      assert_equal 1, requests_posted
+      assert_equal [ [ "refused", nil ], [ "expired", rid ] ], events
+    end
+  end
+
+  def test_a_deleted_script_at_the_re_request_is_refused_by_the_request_chain_and_exits_4
+    checkout, script = script_checkout
+    rid = submit(run_script_attrs(checkout, script))
+    sleeper = lambda do |_s|
+      FileUtils.rm_f(script)
+      @now += 1000
+    end
+    healthy_host do
+      status, _out, err = cli([ "record", rid, "--repo", checkout, "--rerequest-once" ], io: { sleeper: sleeper })
+      assert_equal 4, status
+      assert_includes err, "re-request refused: run-script needs --script PATH to an existing file"
+      assert_equal 1, requests_posted
+    end
+  end
+
+  def test_a_second_expiry_after_the_re_request_exits_4_with_one_re_request
+    checkout, script = script_checkout
+    rid = submit(run_script_attrs(checkout, script))
+    healthy_host do
+      status, = cli([ "record", rid, "--repo", checkout, "--rerequest-once" ], io: { sleeper: always_expire })
+      assert_equal 4, status
+      new_id = @store.rerequested(rid)
+      assert_equal 2, requests_posted
+      assert_equal [ [ "expired", rid ], [ "requested", new_id ], [ "expired", new_id ] ], events
+    end
+  end
+
+  def test_a_marker_from_an_earlier_process_blocks_a_second_re_request_of_the_expired_id
+    checkout, script = script_checkout
+    rid = submit(run_script_attrs(checkout, script))
+    healthy_host do
+      cli([ "record", rid, "--repo", checkout, "--rerequest-once" ], io: { sleeper: always_expire })
+      new_id = @store.rerequested(rid)
+      assert_equal new_id, File.read(@store.path("requests/#{rid}.rerequested"))
+      @store = ApprovalConsole::LocalStore.new # a later process reads only what is on disk
+      status, _out, err = cli([ "record", rid, "--repo", checkout, "--rerequest-once" ], io: { sleeper: always_expire })
+      assert_equal 4, status
+      assert_includes err, "no second re-request: it was re-requested as #{new_id[0, 12]}; run `approval_console.rb record #{new_id}`"
+      assert_equal 2, requests_posted
+    end
+  end
+
+  def test_a_marker_blocks_re_requesting_the_re_request_itself
+    checkout, script = script_checkout
+    rid = submit(run_script_attrs(checkout, script))
+    healthy_host do
+      cli([ "record", rid, "--repo", checkout, "--rerequest-once" ], io: { sleeper: always_expire })
+      new_id = @store.rerequested(rid)
+      status, _out, err = cli([ "record", new_id, "--repo", checkout, "--rerequest-once" ], io: { sleeper: always_expire })
+      assert_equal 4, status
+      assert_includes err, "no second re-request: this is already a re-request"
+      assert_equal 2, requests_posted
+    end
+  end
+
+  def failing_client(error)
+    real = client
+    wrapper = Object.new
+    wrapper.define_singleton_method(:proof) { |id| real.proof(id) }
+    wrapper.define_singleton_method(:create_request) { |_body| raise error }
+    wrapper
+  end
+
+  def re_request_with_client(error)
+    checkout, script = script_checkout
+    rid = submit(run_script_attrs(checkout, script))
+    healthy_host do
+      status, _out, err = cli([ "record", rid, "--repo", checkout, "--rerequest-once" ], io: { client: failing_client(error), sleeper: always_expire })
+      assert_nil @store.rerequested(rid)
+      assert_equal [ [ "expired", rid ] ], events
+      [ status, err ]
+    end
+  end
+
+  def test_a_rate_limited_re_request_ends_the_wait_with_exit_4_and_says_so
+    status, err = re_request_with_client(ApprovalConsole::Client::Refused.new(429, "error" => "rate_limited"))
+    assert_equal 4, status
+    assert_includes err, "the console's rate limit (20 requests an hour per machine) refused the re-request; nothing was re-requested"
+  end
+
+  def test_another_console_refusal_of_the_re_request_exits_4_with_its_reason
+    status, err = re_request_with_client(ApprovalConsole::Client::Refused.new(400, "error" => "bad_body"))
+    assert_equal 4, status
+    assert_includes err, "console refused (400): bad_body; nothing was re-requested"
+  end
+
+  def test_an_unreachable_console_at_the_re_request_exits_4
+    status, err = re_request_with_client(ApprovalConsole::Client::Unreachable.new("connection refused"))
+    assert_equal 4, status
+    assert_includes err, "the re-request failed (connection refused); nothing was re-requested"
+  end
+
+  def test_an_invalid_re_request_body_exits_4
+    status, err = re_request_with_client(ApprovalConsole::Canonical::Invalid.new("body too large"))
+    assert_equal 4, status
+    assert_includes err, "the re-request failed (body too large); nothing was re-requested"
+  end
+
+  def test_an_override_is_never_re_requested
+    rid = submit(override_attrs)
+    status, _out, err = cli([ "record", rid, "--rerequest-once" ], io: { sleeper: always_expire })
+    assert_equal 4, status
+    assert_includes err, "--rerequest-once does not re-request a override"
+    assert_equal 1, requests_posted
+    assert_equal [ [ "expired", rid ] ], events
+  end
+
+  def test_a_request_with_earlier_expired_ids_for_its_binding_prints_the_link_block_newest_first
+    checkout, script = script_checkout
+    head = checkout_head(checkout)
+    key = Digest::SHA256.hexdigest("echo hi\n")
+    TapLedger.append(repo_id: REPO, event: "expired", type: "run-script", request_id: "1" * 36, sha: head, binding: key, now: @now - 7200)
+    TapLedger.append(repo_id: REPO, event: "expired", type: "run-script", request_id: "2" * 36, sha: head, binding: key, now: @now - 3600)
+    TapLedger.append(repo_id: REPO, event: "expired", type: "run-script", request_id: "3" * 36, sha: "d" * 40, binding: key, now: @now - 60)
+    healthy_host do
+      status, out, err = cli([ "request", "--type", "run-script", "--script", script, "--title", "say hi", "--repo", checkout, "--no-wait" ])
+      assert_equal 0, status, err
+      rid = JSON.parse(out)["request_id"]
+      lines = err.lines.grep(/newest link|expired:/).map(&:chomp)
+      assert_match(/newest link: \S+ \(request #{rid[0, 12]}, /, lines[0])
+      assert_equal [ "[approval_console] expired: #{'2' * 12} at #{(@now - 3600).utc.iso8601}",
+                     "[approval_console] expired: #{'1' * 12} at #{(@now - 7200).utc.iso8601}" ], lines.drop(1)
+    end
+  end
+
+  def test_a_request_with_no_expired_ids_prints_no_link_block
+    checkout, script = script_checkout
+    healthy_host do
+      status, _out, err = cli([ "request", "--type", "run-script", "--script", script, "--title", "say hi", "--repo", checkout, "--no-wait" ])
+      assert_equal 0, status, err
+      refute_match(/newest link|expired:/, err)
+    end
+  end
+
+  def test_a_second_claim_on_the_same_expired_id_loses_across_store_objects
+    rid = submit(override_attrs)
+    assert ApprovalConsole::LocalStore.new.claim_rerequest(rid)
+    refute ApprovalConsole::LocalStore.new.claim_rerequest(rid)
+  end
+
+  def test_a_record_that_loses_the_claim_exits_4_and_posts_nothing
+    checkout, script = script_checkout
+    rid = submit(run_script_attrs(checkout, script))
+    ApprovalConsole::LocalStore.new.claim_rerequest(rid)
+    healthy_host do
+      status, _out, err = cli([ "record", rid, "--repo", checkout, "--rerequest-once" ], io: { sleeper: always_expire })
+      assert_equal 4, status
+      assert_includes err, "no second re-request: another process holds the re-request claim, or stopped between claiming and posting"
+      assert_equal 1, requests_posted
+    end
+  end
+
+  def test_a_failed_re_request_releases_its_claim_so_a_retry_posts
+    checkout, script = script_checkout
+    rid = submit(run_script_attrs(checkout, script))
+    healthy_host do
+      failed, = cli([ "record", rid, "--repo", checkout, "--rerequest-once" ],
+                    io: { client: failing_client(ApprovalConsole::Client::Unreachable.new("down")), sleeper: always_expire })
+      assert_equal 4, failed
+      status, _out, err = cli([ "record", rid, "--repo", checkout, "--rerequest-once" ], io: { sleeper: expire_then_approve(rid) })
+      assert_equal 0, status, err
+      refute_nil @store.rerequested(rid)
+    end
+  end
+
+  def expired_listed(signed, other)
+    first = ApprovalConsole::Remote.build_body(other, @store, now: @now)
+    ledger = ApprovalConsoleCli.ledger_body(Struct.new(:clock, :stderr).new(-> { @now }, StringIO.new), first, "expired")
+    refute_nil ledger
+    ApprovalConsoleCli.expired_ids(ApprovalConsole::Remote.build_body(signed, @store, now: @now)).map(&:first)
+  end
+
+  def test_an_expired_run_script_of_another_script_at_the_same_head_is_not_listed
+    checkout, script = script_checkout
+    attrs = run_script_attrs(checkout, script)
+    other = attrs.merge("script_text" => "echo bye\n", "script_sha256" => Digest::SHA256.hexdigest("echo bye\n"))
+    assert_empty expired_listed(attrs, other)
+  end
+
+  def test_an_expired_carve_out_of_another_pr_at_the_same_sha_is_not_listed
+    assert_empty expired_listed(carve_out_attrs, carve_out_attrs.merge("pr_url" => "https://github.com/acme/widgets/pull/8"))
+  end
+
+  def test_an_expired_release_of_another_tag_at_the_same_sha_is_not_listed
+    release = { "type" => "release", "repo" => REPO, "sha" => SHA, "profile" => nil, "tag" => "skills/v1.0.0", "commit" => SHA }
+    assert_empty expired_listed(release, release.merge("tag" => "spec/v1.0.0"))
+  end
+
+  def test_an_expired_release_of_the_same_tag_and_sha_is_listed
+    release = { "type" => "release", "repo" => REPO, "sha" => SHA, "profile" => nil, "tag" => "skills/v1.0.0", "commit" => SHA }
+    assert_equal 1, expired_listed(release, release).size
+  end
+
+  # --- the re-request is rebuilt from current facts ---
+
+  # A fixture PR whose base the test can retarget to `release` (same tree as
+  # main) without moving its head.
+  def retargetable_pr
+    fx = build_pr_fixture(File.join(@home, "fx"), pr_files: { "scripts/z.rb" => "z\n" })
+    git!(fx[:origin], "branch", "release", "main")
+    base = { name: "main" }
+    gh = lambda do |*args|
+      next "#{git!(fx[:origin], 'rev-parse', base[:name])}\n" if args.first == "api"
+
+      JSON.generate("headRefOid" => fx[:head_sha], "baseRefName" => base[:name], "title" => "Add z")
+    end
+    [ fx, base, { gh: gh, fetch_url: fx[:origin], ready_bar: ->(*_args, **_kw) { [] } } ]
+  end
+
+  def request_carve_out(io)
+    status, out, err = cli([ "request", "--type", "carve-out", "--summary", "merge", "--pr-url", PrGitFixture::PR_URL,
+                             "--repo", grant_checkout, "--no-wait" ], io: io)
+    assert_equal 0, status, err
+    JSON.parse(out)["request_id"]
+  end
+
+  def test_a_pr_retargeted_with_the_same_head_is_not_re_requested_with_the_old_base
+    _fx, base, io = retargetable_pr
+    healthy_host do
+      rid = request_carve_out(io)
+      base[:name] = "release"
+      status, _out, err = cli([ "record", rid, "--repo", File.join(@home, "widgets"), "--rerequest-once" ], io: io.merge(sleeper: always_expire))
+      assert_equal 5, status
+      assert_includes err, "obsolete: base changed since the expired request was signed; nothing was re-requested. Request again"
+      assert_equal 1, requests_posted
+    end
+  end
+
+  def test_an_unchanged_pr_is_re_requested_with_its_freshly_read_base_and_files
+    _fx, _base, io = retargetable_pr
+    healthy_host do
+      rid = request_carve_out(io)
+      status, _out, err = cli([ "record", rid, "--repo", File.join(@home, "widgets"), "--rerequest-once" ],
+                              io: io.merge(sleeper: expire_then_approve(rid)))
+      assert_equal 0, status, err
+      fresh = ApprovalConsole::Canonical.parse(@store.saved_request(@store.rerequested(rid)))
+      assert_equal [ "main", [ "scripts/z.rb" ] ], fresh.values_at("base", "files")
+    end
+  end
+
+  # Records the order of writes, flushes and waits on one stdout.
+  class OrderedOut < StringIO
+    attr_reader :log
+
+    def initialize(log)
+      super()
+      @log = log
+    end
+
+    def puts(*lines)
+      @log << :link if lines.join.include?("newest link")
+      super
+    end
+
+    def flush
+      @log << :flush
+      super
+    end
+  end
+
+  def test_the_re_request_link_is_flushed_before_the_new_wait_begins
+    checkout, script = script_checkout
+    rid = submit(run_script_attrs(checkout, script))
+    log = []
+    approve = expire_then_approve(rid)
+    sleeper = lambda do |s|
+      log << :wait
+      approve.call(s)
+    end
+    healthy_host do
+      status = ApprovalConsoleCli.run([ "record", rid, "--repo", checkout, "--rerequest-once" ], stdin: NoTty.new(false), stdout: OrderedOut.new(log),
+                                                                                             stderr: StringIO.new, env: { "CLAUDECODE" => "1" }, store: @store, tty_open: -> { },
+                                                                                             parents: -> { [ "claude" ] },
+                                                                                             io: remote_io.merge(client: client, authority: authority, sleeper: sleeper))
+      assert_equal 0, status
+      after_link = log.drop(log.index(:link) + 1)
+      assert_equal :flush, after_link.find { |event| event != :link }
+    end
   end
 end
