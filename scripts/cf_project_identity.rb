@@ -21,6 +21,9 @@ module CfProjectIdentity
   end
 
   SLUG_LENGTH = 32
+  # The toolkit's own repo, as `for(dir).id` names it (the identity the
+  # autopilot carve-out check compares a PR's repo against).
+  CHANGE_FABRIC_ID = 'repo:github.com/change-fabric/change-fabric'
 
   module_function
 

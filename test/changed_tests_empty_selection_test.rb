@@ -111,6 +111,8 @@ class ChangedTestsEmptySelectionTest < Minitest::Test
     assert_maps "CHANGE.md", "test/change_schema_spec_test.rb"
     assert_maps "CHANGE.md", "test/change_merge_guard_test.rb"
     assert_maps "Rakefile", "test/run_report_test.rb"
+    assert_maps "Rakefile", "test/rakefile_test.rb"
+    assert_maps "Rakefile", "test/suite_pass_cache_test.rb"
     assert_maps "install.rb", "test/install_test.rb"
     assert_maps "install.rb", "test/install_githooks_test.rb"
     assert_maps "scripts/cf_cli.rb", "test/cf_doctor_hooks_path_test.rb"
@@ -120,6 +122,59 @@ class ChangedTestsEmptySelectionTest < Minitest::Test
     assert_maps "scripts/changed_tests.rb", "test/changed_tests_empty_selection_test.rb"
     assert_maps "scripts/test_baseline.rb", "test/test_baseline_test.rb"
     assert_maps "test/run_report.rb", "test/run_report_test.rb"
+  end
+
+  def commit_all
+    git("add", "-A")
+    git("-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-q", "--no-verify", "-m", "base")
+  end
+
+  def test_a_deletion_only_commit_runs_the_full_suite
+    write("config/lanes.yml", "a: 1\n")
+    commit_all
+    git("rm", "-q", "config/lanes.yml")
+    out, status = Open3.capture2e({ "BUNDLE_GEMFILE" => GEMFILE, "CF_SUITE_PASS_DIR" => @cache }, RbConfig.ruby, SCRIPT, "staged",
+                                  chdir: @dir)
+    assert status.success?, out
+    assert_match(%r{no test maps to: config/lanes\.yml}, out)
+    assert ran?("full-suite"), out
+  end
+
+  def test_a_deleted_source_file_is_unmapped_even_with_a_basename_test
+    assert_equal [ :full, %w[scripts/widget.rb] ], ChangedTests.selection(@dir, [], deleted: %w[scripts/widget.rb])
+  end
+
+  def test_a_deleted_test_file_alone_runs_nothing
+    assert_equal [ :deleted_tests, %w[test/gone_test.rb] ], ChangedTests.selection(@dir, [], deleted: %w[test/gone_test.rb])
+  end
+
+  def test_a_deleted_file_with_an_explicit_mapping_runs_those_tests
+    write("test/install_test.rb", "")
+    write("test/install_githooks_test.rb", "")
+    assert_equal [ :files, %w[test/install_githooks_test.rb test/install_test.rb] ],
+                 ChangedTests.selection(@dir, [], deleted: %w[install.rb])
+  end
+
+  def test_a_renames_old_path_brings_its_own_tests
+    write("test/gear_test.rb", "")
+    assert_equal [ :files, %w[test/gear_test.rb test/widget_test.rb] ],
+                 ChangedTests.selection(@dir, %w[scripts/widget.rb], renamed_from: %w[scripts/gear.rb])
+  end
+
+  def test_a_rename_whose_old_path_maps_to_nothing_is_unmapped
+    assert_equal [ :full, %w[scripts/legacy.rb] ], ChangedTests.selection(@dir, %w[scripts/widget.rb], renamed_from: %w[scripts/legacy.rb])
+  end
+
+  def test_staged_reports_a_rename_as_old_and_new_paths
+    write("scripts/legacy_name.rb", "LEGACY = 1\n" * 20)
+    commit_all
+    git("mv", "scripts/legacy_name.rb", "scripts/new_name.rb")
+    assert_equal({ paths: %w[scripts/new_name.rb], deleted: [], renamed_from: %w[scripts/legacy_name.rb] }, ChangedTests.staged(@dir))
+  end
+
+  def test_the_full_run_waits_on_the_suite_lock_at_most_max_wait
+    write("scripts/suite_lock.rb", "")
+    assert_equal "ruby scripts/suite_lock.rb --max-wait 600 -- bundle exec rake test", ChangedTests.full_command(@dir, max_wait: "600")
   end
 
   def test_the_exit_status_is_the_full_runs_status

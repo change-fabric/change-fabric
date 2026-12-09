@@ -17,6 +17,7 @@ class CfDoctorHooksPathTest < Minitest::Test
     @home = Dir.mktmpdir
     @project = Dir.mktmpdir
     git("init", "-q")
+    git("remote", "add", "origin", "https://github.com/change-fabric/change-fabric.git")
     FileUtils.mkdir_p(File.join(@project, ".githooks"))
     File.write(File.join(@project, ".githooks", "pre-commit"), "#!/bin/sh\n")
   end
@@ -57,6 +58,18 @@ class CfDoctorHooksPathTest < Minitest::Test
   def test_another_relative_directory_fails = assert_value_fails("hooks")
   def test_a_dot_slash_spelling_fails = assert_value_fails("./.githooks")
   def test_a_path_outside_the_checkout_fails = assert_value_fails("/tmp/elsewhere")
+
+  def test_another_repo_with_repo_hooks_is_not_checked
+    git("remote", "set-url", "origin", "https://github.com/acme/widgets.git")
+    assert_nil check
+  end
+
+  def test_the_script_prints_nothing_outside_the_change_fabric_repo
+    git("remote", "set-url", "origin", "https://github.com/acme/widgets.git")
+    out, status = run_script
+    assert status.success?, out
+    assert_equal "", out
+  end
 
   def test_a_project_without_repo_hooks_is_not_checked
     FileUtils.rm_rf(File.join(@project, ".githooks"))

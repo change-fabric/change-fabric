@@ -11,6 +11,7 @@ require_relative 'skill_compiler'
 require_relative 'change_apps'
 require_relative 'model_roles'
 require_relative 'cf_version_check'
+require_relative 'cf_project_identity'
 
 # Read-only installation diagnostics. File presence is never called discovery,
 # and configured hooks are never called trusted or active without host evidence.
@@ -61,9 +62,11 @@ class CfDoctor
   # The hooks_path check, for a checkout that tracks .githooks/pre-commit:
   # core.hooksPath must be exactly the relative `.githooks`, which git
   # resolves per worktree, so every worktree runs its own checkout's hook.
-  # Unset or any other value fails. nil for any other project.
+  # Unset or any other value fails. nil (nothing printed) for any project that
+  # is not the change-fabric repo.
   def hooks_path(project)
     return unless File.file?(File.join(project.to_s, '.githooks', 'pre-commit'))
+    return unless CfProjectIdentity.for(project).id == CfProjectIdentity::CHANGE_FABRIC_ID
 
     value, = Open3.capture2('git', '-C', project.to_s, 'config', '--get', 'core.hooksPath')
     value = value.strip
@@ -166,16 +169,15 @@ class CfDoctor
 end
 
 # `ruby scripts/cf_doctor.rb [PROJECT]`: the hooks_path check alone, for the
-# project (default: the current directory). Exit 1 on a failure.
+# project (default: the current directory). Exit 1 on a failure; silent
+# outside the change-fabric repo.
 if $PROGRAM_NAME == __FILE__
   project = File.expand_path(ARGV.first || Dir.pwd)
   check = CfDoctor.new.hooks_path(project)
-  if check.nil?
-    puts "hooks_path: not applicable (#{project} tracks no .githooks/pre-commit)"
-  elsif check['ok']
-    puts "hooks_path: ok (#{check['value']})"
-  else
+  # nil outside the change-fabric repo: nothing printed.
+  if check && !check['ok']
     puts "hooks_path: FAIL: #{check['problem']}. Fix: #{check['fix']}"
     exit 1
   end
+  puts "hooks_path: ok (#{check['value']})" if check
 end

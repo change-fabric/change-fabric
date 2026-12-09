@@ -19,6 +19,7 @@ require_relative 'scripts/cf_ruby_path'
 require_relative 'scripts/skill_providers'
 require_relative 'scripts/model_roles'
 require_relative 'scripts/cf_state'
+require_relative 'scripts/cf_project_identity'
 
 # Installs the cf merge-mode shim: hook scripts, the skill symlink, and the
 # settings.json wiring. Internals are namespaced so the file stays one unit.
@@ -920,10 +921,21 @@ module Install
     # committing worktree's top, so each worktree runs its own checkout's hook.
     # Only for a git checkout that tracks .githooks/pre-commit: a Homebrew
     # install has no hooks to run.
+    #
+    # Only when the install source is itself the top of a change-fabric
+    # checkout: a copy unpacked inside another repo (vendored, a tarball)
+    # resolves to that outer repo, whose config is never touched.
     def place_githooks
       repo = @hooks_repo
-      return unless repo && File.file?(File.join(repo, '.githooks', 'pre-commit'))
-      return unless system('git', '-C', repo, 'rev-parse', '--git-dir', out: File::NULL, err: File::NULL)
+      return unless repo
+      return puts("  githooks -> skipped: #{repo} has no .githooks/pre-commit") unless File.file?(File.join(repo, '.githooks', 'pre-commit'))
+
+      top, status = Open3.capture2('git', '-C', repo, 'rev-parse', '--show-toplevel', err: File::NULL)
+      return puts("  githooks -> skipped: #{repo} is not a git checkout") unless status.success?
+      return puts("  githooks -> skipped: #{repo} is inside another repo (#{top.strip})") unless File.realpath(top.strip) == File.realpath(repo)
+      unless CfProjectIdentity.for(repo).id == CfProjectIdentity::CHANGE_FABRIC_ID
+        return puts("  githooks -> skipped: #{repo} is not the change-fabric repo")
+      end
 
       @hooks_path_set = system('git', '-C', repo, 'config', 'core.hooksPath', '.githooks', exception: true)
     end

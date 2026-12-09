@@ -9,7 +9,7 @@ repo_root="$(git rev-parse --show-toplevel)"
 cd "$repo_root"
 
 if ! command -v ruby >/dev/null 2>&1; then
-  echo "[pre-commit] ruby not found; install Ruby (brew install ruby) so the local checks can run" >&2
+  echo "[pre-commit] ruby not found; install it with: brew install ruby" >&2
   exit 1
 fi
 
@@ -53,7 +53,7 @@ fi
 # 3.4) fails here instead of only in CI.
 if [ -n "$staged" ]; then
   if ! command -v bundle >/dev/null 2>&1; then
-    echo "[pre-commit] bundler not found; install it (gem install bundler) and run bundle install" >&2
+    echo "[pre-commit] bundler not found; install it with: gem install bundler && bundle install" >&2
     exit 1
   fi
 
@@ -61,10 +61,20 @@ if [ -n "$staged" ]; then
   # commit runs the docs and schema tests, a mapped Ruby change its own tests,
   # and anything no test maps to runs the full suite unless the suite-pass
   # cache already holds a pass for the staged tree. Never zero tests.
+  # A full-suite fallback waits at most 10 minutes for the machine-wide suite
+  # lock; past that suite_lock exits 75 naming the holder, and the commit fails.
   echo "[pre-commit] tests for the staged files..."
-  if ! "${noenv[@]}" ruby scripts/changed_tests.rb staged >/tmp/cf-changed-tests-check.out 2>&1; then
+  set +e
+  "${noenv[@]}" ruby scripts/changed_tests.rb staged --max-wait 600 >/tmp/cf-changed-tests-check.out 2>&1
+  tests_status=$?
+  set -e
+  if [ "$tests_status" -ne 0 ]; then
     cat /tmp/cf-changed-tests-check.out >&2
-    echo "[pre-commit] a test for the staged files failed; fix before committing (or bypass with 'git commit --no-verify')." >&2
+    if [ "$tests_status" -eq 75 ]; then
+      echo "[pre-commit] the full suite could not take the suite lock within 10 minutes (holder named above); commit again once it is free." >&2
+    else
+      echo "[pre-commit] a test for the staged files failed; fix before committing (or bypass with 'git commit --no-verify')." >&2
+    fi
     exit 1
   fi
 fi

@@ -21,7 +21,7 @@ module ChangedTests
   EXPLICIT = {
     '.githooks/pre-commit' => %w[test/pre_commit_hook_test.rb],
     'CHANGE.md' => %w[test/change_schema_spec_test.rb test/change_merge_guard_test.rb test/change_policy_authority_test.rb],
-    'Rakefile' => %w[test/run_report_test.rb],
+    'Rakefile' => %w[test/rakefile_test.rb test/run_report_test.rb test/suite_pass_cache_test.rb],
     'install.rb' => %w[test/install_test.rb test/install_githooks_test.rb],
     'scripts/cf_cli.rb' => %w[test/cf_doctor_test.rb test/cf_doctor_hooks_path_test.rb],
     'scripts/cf_doctor.rb' => %w[test/cf_doctor_hooks_path_test.rb],
@@ -40,37 +40,58 @@ module ChangedTests
   # plus any EXPLICIT tests for that path.
   def for_paths(root, paths)
     paths.flat_map do |rel|
-      explicit = EXPLICIT.fetch(rel, []).select { |test| File.file?(File.join(root, test)) }
-      next explicit unless rel.end_with?('.rb')
-      next File.file?(File.join(root, rel)) ? [ rel ] : [] if rel.match?(%r{\Atest/.+_test\.rb\z})
+      mapped = explicit(root, rel)
+      next mapped unless rel.end_with?('.rb')
+      next File.file?(File.join(root, rel)) ? [ rel ] : [] if test_file?(rel)
 
-      explicit + Dir.glob("test/**/#{File.basename(rel, '.rb')}_test.rb", base: root)
+      mapped + Dir.glob("test/**/#{File.basename(rel, '.rb')}_test.rb", base: root)
     end.uniq.sort
   end
 
-  # What a commit of `paths` runs, as [kind, files]. :none only for an empty
-  # list. :docs when every path is markdown outside skills/ and not CHANGE.md.
-  # :files when every path maps to a test. Anything else (YAML, shell, a
-  # Dockerfile, a skill, a Ruby file with no test) is :full, with the unmapped
-  # paths, so a change no test covers never passes having run nothing.
-  def selection(root, paths)
-    return [ :none, [] ] if paths.empty?
-    return [ :docs, DOCS_TESTS ] if paths.all? { |rel| docs?(rel) }
+  # What a commit runs, as [kind, files]. `paths` are added or modified,
+  # `deleted` are removed, `renamed_from` are the old paths of renames.
+  #   :none           nothing staged
+  #   :deleted_tests  only test files were removed: nothing left to run
+  #   :docs           every path is markdown outside skills/ and not CHANGE.md
+  #   :files          every path maps to a test
+  #   :full           anything else, with the unmapped paths
+  # A deleted test file needs no run. Any other deleted path maps only through
+  # EXPLICIT (its basename test may be gone or may never have loaded it), so
+  # it is unmapped otherwise. A rename's old path counts like a changed file:
+  # its basename and EXPLICIT tests run beside the new path's, and with none
+  # it is unmapped.
+  def selection(root, paths, deleted: [], renamed_from: [])
+    gone_tests, deleted = deleted.partition { |rel| test_file?(rel) }
+    moved_tests, renamed_from = renamed_from.partition { |rel| test_file?(rel) }
+    all = paths + deleted + renamed_from
+    return [ :deleted_tests, gone_tests + moved_tests ] if all.empty? && !(gone_tests + moved_tests).empty?
+    return [ :none, [] ] if all.empty?
+    return [ :docs, DOCS_TESTS ] if all.all? { |rel| docs?(rel) }
 
-    unmapped = paths.reject { |rel| docs?(rel) }.select { |rel| for_paths(root, [ rel ]).empty? }
+    code = ->(list) { list.reject { |rel| docs?(rel) } }
+    unmapped = code.(paths + renamed_from).select { |rel| for_paths(root, [ rel ]).empty? } +
+               code.(deleted).select { |rel| explicit(root, rel).empty? }
     return [ :full, unmapped ] unless unmapped.empty?
 
-    files = for_paths(root, paths)
-    files |= DOCS_TESTS if paths.any? { |rel| docs?(rel) }
+    files = for_paths(root, paths + renamed_from) | deleted.flat_map { |rel| explicit(root, rel) }
+    files |= DOCS_TESTS if all.any? { |rel| docs?(rel) }
     [ :files, files.sort ]
   end
+
+  def test_file?(rel) = rel.match?(%r{\Atest/.+_test\.rb\z})
+
+  def explicit(root, rel) = EXPLICIT.fetch(rel, []).select { |test| File.file?(File.join(root, test)) }
 
   def docs?(rel) = rel.end_with?('.md') && rel != 'CHANGE.md' && !rel.start_with?('skills/')
 
   # The full suite, behind the machine-wide suite lock where the repo has one.
-  def full_command(root)
-    lock = File.file?(File.join(root, 'scripts/suite_lock.rb')) ? 'ruby scripts/suite_lock.rb -- ' : ''
-    "#{lock}bundle exec rake test"
+  # `max_wait` (seconds) caps the lock wait; past it suite_lock exits 75 and
+  # names the holder.
+  def full_command(root, max_wait: nil)
+    return 'bundle exec rake test' unless File.file?(File.join(root, 'scripts/suite_lock.rb'))
+
+    wait = max_wait ? " --max-wait #{Integer(max_wait)}" : ''
+    "ruby scripts/suite_lock.rb#{wait} -- bundle exec rake test"
   end
 
   # Loads the files in one process. Never `rake test`, whose green run records
@@ -84,9 +105,24 @@ module ChangedTests
     "bundle exec ruby -w#{lib} -Itest#{preload} -e #{LOADER.shellescape} #{files.shelljoin}"
   end
 
+  # The staged changes as selection's keywords: { paths:, deleted:, renamed_from: }.
+  # A rename lists its new path under paths and its old one under renamed_from.
   def staged(root)
-    out, status = Open3.capture2('git', '-C', root, 'diff', '--cached', '--name-only', '--diff-filter=ACMR')
-    status.success? ? out.lines(chomp: true) : []
+    out, status = Open3.capture2('git', '-C', root, 'diff', '--cached', '--name-status', '-M', '--diff-filter=ACMRD')
+    changes = { paths: [], deleted: [], renamed_from: [] }
+    return changes unless status.success?
+
+    out.each_line(chomp: true) do |line|
+      code, *names = line.split("\t")
+      case code[0]
+      when 'D' then changes[:deleted] << names[0]
+      when 'R'
+        changes[:renamed_from] << names[0]
+        changes[:paths] << names[1]
+      else changes[:paths] << names[0]
+      end
+    end
+    changes
   end
 end
 
@@ -96,10 +132,15 @@ if $PROGRAM_NAME == __FILE__
   case ARGV.first
   when 'ci-runs-suite' then exit(ChangedTests.ci_runs_suite?(root) ? 0 : 1)
   when 'staged'
-    kind, files = ChangedTests.selection(root, ChangedTests.staged(root))
+    max_wait = ARGV[1] == '--max-wait' ? ARGV[2] : nil
+    changes = ChangedTests.staged(root)
+    kind, files = ChangedTests.selection(root, changes[:paths], deleted: changes[:deleted], renamed_from: changes[:renamed_from])
     case kind
     when :none
       puts '[changed-tests] nothing staged'
+      exit 0
+    when :deleted_tests
+      puts "[changed-tests] only removed test files, nothing to run: #{files.join(' ')}"
       exit 0
     when :full
       puts "[changed-tests] no test maps to: #{files.join(' ')}"
@@ -108,13 +149,13 @@ if $PROGRAM_NAME == __FILE__
         exit 0
       end
       puts '[changed-tests] running the full suite'
-      exec(ChangedTests.full_command(root))
+      exec(ChangedTests.full_command(root, max_wait: max_wait))
     else
       puts "[changed-tests] #{files.size} test file(s): #{files.join(' ')}"
       exec(ChangedTests.command(root, files))
     end
   else
-    warn 'usage: changed_tests.rb ci-runs-suite | staged'
+    warn 'usage: changed_tests.rb ci-runs-suite | staged [--max-wait SECONDS]'
     exit 2
   end
 end
