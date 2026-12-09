@@ -334,7 +334,7 @@ class RoastTest < Minitest::Test
 
   def test_medium_effort_keeps_the_pre_effort_cache_key
     base = { brief: "b", shots: [ @shot ], history: [], round: 1, model: "gpt-6.1-sol" }
-    legacy = WalkthroughCache.key({ model: "gpt-6.1-sol", brief: "b", round: 1, history: [], prompt: Roast::PROMPT_DIGEST,
+    legacy = WalkthroughCache.key({ model: "gpt-6.1-sol", brief: "b", round: 1, history: [], prompt: Roast.prompt_digest(false),
                                     shots: [ Digest::SHA256.file(@shot).hexdigest ] })
     assert_equal legacy, Roast.request_key(**base)
     assert_equal legacy, Roast.request_key(**base, effort: "medium")
@@ -785,6 +785,56 @@ class RoastTest < Minitest::Test
     assert_equal "open P0 0, P1 1", Roast.decide(history, reader: READER)[:reason]
   end
 
+  def system_text(http) = JSON.parse(http.requests.first.body)["input"][0]["content"]
+
+  def test_a_screenshot_round_is_not_told_to_downgrade_findings_without_evidence
+    code, _, http = run_cli(http: RoastHttp.new(unverified("P1")))
+    assert_equal 0, code
+    refute_includes system_text(http), "a finding blocks only with evidence"
+    assert_includes system_text(http), "It never changes the priority."
+  end
+
+  def test_a_repo_text_round_is_told_the_evidence_bar
+    http = RoastHttp.new(CRITIC)
+    args = [ "--brief", @brief, "--text", repo_text, "--repo", @dir, "--cache", @cache, "--out-dir", @roast, "--audience", "a", "--purpose", "p", "--kind", "code" ]
+    assert_equal 0, Roast::Cli.run(args, out: @out, http: http), @out.string
+    assert_includes system_text(http), "a finding blocks only with evidence"
+    assert_includes system_text(http), "scripts/fail_before_fix.rb"
+  end
+
+  def test_a_checkable_and_a_plain_round_never_share_a_cache_key
+    inputs = { brief: "b", shots: [], texts: [ repo_text ], history: [], round: 1, model: "gpt-6.1-sol" }
+    refute_equal Roast.request_key(**inputs, evidence_checkable: true), Roast.request_key(**inputs, evidence_checkable: false)
+  end
+
+  # Three repo-text rounds, three P1s each, every citation quoting a line the
+  # current DESIGN.md no longer has except one in the newest round.
+  def write_moved_rounds(recorded)
+    FileUtils.mkdir_p(@roast)
+    stale = { "kind" => "policy", "quote" => "A line the fixes rewrote.", "ref" => "DESIGN.md" }
+    live = { "kind" => "policy", "quote" => POLICY_LINE, "ref" => "DESIGN.md" }
+    1.upto(3) do |r|
+      issues = Array.new(3) { |i| { "priority" => "P1", "where" => "w#{i}", "problem" => "p#{r}#{i}", "fix" => "f", "evidence" => r == 3 && i.zero? ? live : stale } }
+      Roast.write_round(@roast, r, CRITIC.merge("issues" => issues))
+      Roast.write_inputs(@roast, r, [ File.join(@dir, "DESIGN.md") ], evidence_checkable: true)
+      Roast.record_verified(@roast, r, recorded[r - 1], "abc123") if recorded[r - 1]
+    end
+  end
+
+  def test_recorded_verified_counts_three_two_one_are_not_a_stall_when_old_citations_moved
+    write_moved_rounds([ 3, 2, nil ])
+    assert_equal "roast decision: continue: open P0 0, P1 1", decide_line
+    refute File.exist?(Roast.handoff_path(@roast))
+    assert_equal [ 3, 2, 1 ], (1..3).map { |r| Roast.inputs_record(@roast, r)["verified_blockers"] }
+    assert_equal "working tree", Roast.inputs_record(@roast, 3)["verified_at"]
+  end
+
+  def test_past_rounds_with_no_recorded_count_fall_back_to_their_raw_count
+    write_moved_rounds([ nil, nil, nil ])
+    assert_equal "roast decision: continue: open P0 0, P1 1", decide_line
+    refute File.exist?(Roast.handoff_path(@roast))
+  end
+
   def test_image_rounds_flat_at_three_are_a_stall_even_with_a_reader
     assert Roast.stalled?(counts_history(3, 3, 3), reader: READER)
   end
@@ -826,15 +876,15 @@ class RoastTest < Minitest::Test
     assert_equal [ %w[kind quote ref], %w[test invariant policy none], %w[string null] ],
                  [ evidence[:required], evidence.dig(:properties, :kind, :enum), evidence.dig(:properties, :ref, :type) ]
     assert_includes RoastVideo::SCHEMA.dig("properties", "issues", "items", "required"), "evidence"
-    assert_includes Roast::SYSTEM_PROMPT, "scripts/fail_before_fix.rb"
-    assert_includes Roast::SYSTEM_PROMPT, "An unverifiable claim is a P2 advisory, never a reason to cap the score."
+    assert_includes Roast::CODE_PROMPT, "scripts/fail_before_fix.rb"
+    assert_includes Roast::CODE_PROMPT, "An unverifiable claim is a P2 advisory, never a reason to cap the score."
   end
 
   def test_a_round_cached_before_the_evidence_prompt_is_not_replayed
     inputs = { brief: "b", shots: [ @shot ], history: [], round: 1, model: "gpt-6.1-sol" }
     old_key = WalkthroughCache.key({ model: "gpt-6.1-sol", brief: "b", round: 1, history: [], shots: [ Digest::SHA256.file(@shot).hexdigest ] })
     refute_equal old_key, Roast.request_key(**inputs)
-    assert_equal Digest::SHA256.hexdigest(Roast::SYSTEM_PROMPT)[0, 16], Roast::PROMPT_DIGEST
+    assert_equal Digest::SHA256.hexdigest(Roast::SYSTEM_PROMPT)[0, 16], Roast.prompt_digest(false)
   end
 
   def counts_history(*counts) = counts.each_with_index.map { |n, i| hist(i + 1, 5, [ "P1" ] * n) }

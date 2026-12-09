@@ -84,6 +84,17 @@ class RoastVideoTest < Minitest::Test
   end
 
 
+  def test_a_video_round_is_not_told_to_downgrade_findings_without_evidence
+    http = Http.new
+    code = RoastVideo::Cli.run([ "--video", @mp4, "--brief", @brief, "--out-dir", @roast, "--cache", File.join(@dir, ".cache") ],
+                               out: StringIO.new, http: http, docker: fake_docker)
+    assert_equal 0, code
+    system_text = JSON.parse(http.requests.first.body)["input"][0]["content"]
+    refute_includes system_text, "a finding blocks only with evidence"
+    refute_includes system_text, "An unverifiable claim is a P2 advisory"
+    assert_includes system_text, "It never changes the priority."
+  end
+
   def test_one_request_with_labelled_frames_transcript_and_timestamped_round
     docker = fake_docker
     out = StringIO.new
@@ -256,7 +267,7 @@ class RoastVideoTest < Minitest::Test
   def test_video_medium_effort_keeps_the_pre_effort_cache_key
     args = { brief: "b", video_sha: "abc", transcript: nil, history: [], round: 1, fps: 1.5, width: 1280 }
     legacy = WalkthroughCache.key({ mode: "video", model: "gpt-6.1-sol", **args.slice(:brief), video: "abc", transcript: nil,
-                                    history: [], round: 1, fps: 1.5, width: 1280, craft: RoastVideo::CRAFT_VERSION, schema: RoastVideo::SCHEMA_DIGEST })
+                                    history: [], round: 1, fps: 1.5, width: 1280, craft: RoastVideo::CRAFT_VERSION, contract: RoastVideo::CONTRACT_DIGEST })
     assert_equal legacy, RoastVideo.request_key(**args, model: "gpt-6.1-sol")
     refute_equal legacy, RoastVideo.request_key(**args, model: "gpt-6.1-sol", effort: "high")
   end
@@ -266,7 +277,7 @@ class RoastVideoTest < Minitest::Test
     before_evidence = WalkthroughCache.key({ mode: "video", model: "gpt-6.1-sol", brief: "b", video: "abc", transcript: nil,
                                              history: [], round: 1, fps: 1.5, width: 1280, craft: RoastVideo::CRAFT_VERSION })
     refute_equal before_evidence, RoastVideo.request_key(**args)
-    assert_equal Digest::SHA256.hexdigest(JSON.generate(RoastVideo::SCHEMA))[0, 16], RoastVideo::SCHEMA_DIGEST
+    assert_equal Digest::SHA256.hexdigest(RoastVideo::SYSTEM_PROMPT + JSON.generate(RoastVideo::SCHEMA))[0, 16], RoastVideo::CONTRACT_DIGEST
   end
 
   def with_skills

@@ -159,13 +159,14 @@ module RoastVideo
   end
 
   # The craft version and any lenses join the key, so a critic cached under an
-  # older rubric is never recorded as a craft round. So does the answer schema:
-  # a round cached before a required field existed is asked again, not replayed.
-  SCHEMA_DIGEST = Digest::SHA256.hexdigest(JSON.generate(SCHEMA))[0, 16]
+  # older rubric is never recorded as a craft round. So do the prompt and the
+  # answer schema: a round cached under an older contract (before the evidence
+  # field, or before its wording changed) is asked again, not replayed.
+  CONTRACT_DIGEST = Digest::SHA256.hexdigest(SYSTEM_PROMPT + JSON.generate(SCHEMA))[0, 16]
 
   def request_key(brief:, video_sha:, transcript:, history:, round:, fps:, width:, model: model_for, effort: Roast::DEFAULT_EFFORT, lenses: [])
     WalkthroughCache.key({ mode: 'video', model: model, brief: brief, video: video_sha, transcript: transcript,
-                           history: history, round: round, fps: fps, width: width, craft: CRAFT_VERSION, schema: SCHEMA_DIGEST }
+                           history: history, round: round, fps: fps, width: width, craft: CRAFT_VERSION, contract: CONTRACT_DIGEST }
                            .merge(lenses.empty? ? {} : { lenses: lenses.map { |l| [ l.name, Digest::SHA256.hexdigest(l.body) ] } })
                            .merge(Roast.effort_key(effort)))
   end

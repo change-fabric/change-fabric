@@ -166,7 +166,7 @@ The bar covers code reviews only: a round whose inputs were text files inside th
 - `invariant`: `ref` is `path:line` and the quote, line by line, starts at that line. An unresolvable `--ref` is refused.
 - `none`, an empty quote, or a quote not found: advisory.
 
-Unverified P0s and P1s print as `advisory (no verified evidence): <ids>`, go into `followups` marked `"advisory": true` for the local pass, and never block. The no-progress stall counts the same blockers. The evidence prompt and schema changed the critic request, so every cached stills and video round re-runs once.
+Unverified P0s and P1s print as `advisory (no verified evidence): <ids>`, go into `followups` marked `"advisory": true` for the local pass, and never block. Only a code round's critic is told the bar; every other round is told the field never changes priority, and the two prompts never share a cached answer. `decide` stores the newest round's verified count as `verified_blockers` (with `verified_at`, the commit or working tree) in `round-N.inputs.json`; the no-progress stall reads those stored counts for earlier rounds (a round with none uses its raw open count) and verifies only the newest live. The evidence prompt and schema changed the critic request, so every cached stills and video round re-runs once.
 
 ## Stall handoff
 

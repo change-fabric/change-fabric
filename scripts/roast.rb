@@ -94,6 +94,19 @@ module Roast
   CLI_KINDS = RoastKind::CLI_KINDS
   KINDS = ChangeSchema::REVIEW_KINDS + CLI_KINDS
 
+  # The evidence instruction a code review gets (repo text only, see
+  # Cli.repo_text_only?): priority follows evidence the decide step can verify.
+  EVIDENCE_BAR = <<~TEXT.strip
+    evidence: a finding blocks only with evidence. kind test: a reproducing test, named in ref, that
+    the author can run with scripts/fail_before_fix.rb. kind invariant: a demonstrated invariant, with
+    ref as path:line and quote as the code text at that line. kind policy: a cited policy line, quoted
+    verbatim, with ref as its path or path:line. Otherwise kind none, an empty quote and a null ref.
+    An unverifiable claim is a P2 advisory, never a reason to cap the score.
+  TEXT
+  # Every other round (screens, video, documents from outside the repo): the
+  # field is a description only and priority keeps the rule above.
+  EVIDENCE_NOTE = 'evidence: kind none, quote a short description of what you saw, ref null. It never changes the priority.'
+
   SYSTEM_PROMPT = <<~TEXT
     You are a harsh, specific critic of a UX, a narrated walkthrough, a piece of writing (an email,
     a doc, a PR description, a post), a production architecture, a code diff, or infrastructure code.
@@ -103,11 +116,7 @@ module Roast
     the concrete problem the stated audience would hit, and a concrete fix the author can apply. Prioritize: P0 blocks the audience from the stated
     purpose, P1 badly hurts clarity or trust, P2 is polish.
     saving: estimated lines, files, deps removed if the fix is applied; null when not applicable.
-    evidence: a finding blocks only with evidence. kind test: a reproducing test, named in ref, that
-    the author can run with scripts/fail_before_fix.rb. kind invariant: a demonstrated invariant, with
-    ref as path:line and quote as the code text at that line. kind policy: a cited policy line, quoted
-    verbatim, with ref as its path or path:line. Otherwise kind none, an empty quote and a null ref.
-    An unverifiable claim is a P2 advisory, never a reason to cap the score.
+    #{EVIDENCE_NOTE}
 
     The artifact declares what it is: a review contract gives its kind, its audience, and its purpose,
     a list of outcomes a viewer must be able to state afterward. Judge it against that contract, not
@@ -162,7 +171,7 @@ module Roast
     as the scene id or the cue it concerns.
   TEXT
 
-  PROMPT_DIGEST = Digest::SHA256.hexdigest(SYSTEM_PROMPT)[0, 16]
+  CODE_PROMPT = SYSTEM_PROMPT.sub(EVIDENCE_NOTE, EVIDENCE_BAR).freeze
 
   # What an issue's fix would remove, as critic estimates: strict mode requires
   # the key, so "not applicable" is a null object or null counts.
@@ -229,6 +238,13 @@ module Roast
 
   module_function
 
+  # The critic prompt: the evidence bar for a code review, the plain priority
+  # rule for everything else. Its digest joins the cache key, so the two kinds
+  # of round never share a cached answer.
+  def system_prompt(evidence_checkable) = evidence_checkable ? CODE_PROMPT : SYSTEM_PROMPT
+
+  def prompt_digest(evidence_checkable) = Digest::SHA256.hexdigest(system_prompt(evidence_checkable))[0, 16]
+
   # Where an issue sits: `where` (screen, scene, quoted phrase, paragraph), or
   # `screen`, the field earlier rounds and walkthrough response files carry.
   def location(item) = (item['where'] || item['screen']).to_s
@@ -245,8 +261,10 @@ module Roast
       next unless n
 
       response = File.join(dir, "round-#{n}.response.json")
+      record = inputs_record(dir, n)
       { round: n.to_i, critic: JSON.parse(File.read(path)),
-        response: File.file?(response) ? JSON.parse(File.read(response)) : nil, checkable: evidence_checkable?(dir, n) }
+        response: File.file?(response) ? JSON.parse(File.read(response)) : nil, checkable: record['evidence_checkable'] == true,
+        verified_blockers: record['verified_blockers'] }
     end.sort_by { |h| h[:round] }
   end
 
@@ -346,8 +364,9 @@ module Roast
   # `prompt` is the SYSTEM_PROMPT digest: a prompt change (such as the one that
   # added the evidence field) re-runs every cached round instead of replaying
   # an answer written under the old contract.
-  def request_key(brief:, shots:, history:, round:, texts: [], transcript: nil, review: nil, lenses: [], model: MODEL, effort: DEFAULT_EFFORT, backend: 'api', pinned: false)
-    WalkthroughCache.key({ model: model, brief: brief, round: round, history: history, prompt: PROMPT_DIGEST,
+  def request_key(brief:, shots:, history:, round:, texts: [], transcript: nil, review: nil, lenses: [], model: MODEL, effort: DEFAULT_EFFORT, backend: 'api', pinned: false,
+                  evidence_checkable: false)
+    WalkthroughCache.key({ model: model, brief: brief, round: round, history: history, prompt: prompt_digest(evidence_checkable),
                            shots: shots.map { |s| Digest::SHA256.file(s).hexdigest } }
                            .merge(texts.empty? ? {} : { texts: texts.map { |t| Digest::SHA256.file(t).hexdigest } })
                            .merge(transcript ? { transcript: transcript } : {}).merge(review ? { review: review } : {})
@@ -448,14 +467,14 @@ module Roast
   end
 
   # The pure request description: the URL and the JSON body, no auth or cache key.
-  def build_request(brief:, shots:, history:, round:, texts: [], transcript: nil, review: nil, lenses: [], model: MODEL, effort: DEFAULT_EFFORT)
+  def build_request(brief:, shots:, history:, round:, texts: [], transcript: nil, review: nil, lenses: [], model: MODEL, effort: DEFAULT_EFFORT, evidence_checkable: false)
     images = shots.map do |s|
       { type: 'input_image', image_url: "data:#{mime_for(s)};base64,#{Base64.strict_encode64(File.binread(s))}" }
     end
     text = { type: 'input_text', text: user_text(brief, history, round, shots, texts: texts, transcript: transcript, review: review, lenses: lenses) }
     { url: RESPONSES_URL,
       body: { model: model, max_output_tokens: MAX_OUTPUT_TOKENS, reasoning: { effort: effort },
-              input: [ { role: 'system', content: SYSTEM_PROMPT }, { role: 'user', content: [ text, *images ] } ],
+              input: [ { role: 'system', content: system_prompt(evidence_checkable) }, { role: 'user', content: [ text, *images ] } ],
               text: { format: { type: 'json_schema', name: 'roast', strict: true, schema: SCHEMA } } } }
   end
 
@@ -612,11 +631,11 @@ module Roast
   # backend that answered and any subscription_tokens.
   def critique(brief:, shots:, history:, round:, cache_root:, texts: [], transcript: nil, review: nil, lenses: [], http: nil, model: MODEL, effort: DEFAULT_EFFORT,
                allow_sensitive: false, raw_dir: nil, out: $stdout, docker: RoastImageFit::DEFAULT_DOCKER, max_usd: nil,
-               backend: 'api', pin: {}, codex_runner: nil, env: ENV, info: nil, probed: false, key_cwd: Dir.pwd, project: nil)
+               backend: 'api', pin: {}, codex_runner: nil, env: ENV, info: nil, probed: false, key_cwd: Dir.pwd, project: nil, evidence_checkable: false)
     check_sensitive!(brief: brief, texts: texts, transcript: transcript, review: review, lenses: lenses, history: history, allow: allow_sensitive,
                      project: project)
     inputs = { brief: brief, shots: shots, history: history, round: round, texts: texts, transcript: transcript, review: review, lenses: lenses,
-               model: model, effort: effort }
+               model: model, effort: effort, evidence_checkable: evidence_checkable }
     run = { cache_root: cache_root, http: http, raw_dir: raw_dir, out: out, docker: docker, max_usd: max_usd, key_cwd: key_cwd }
     return api_critique(inputs, run, info) if backend == 'api'
 
@@ -700,7 +719,7 @@ module Roast
       Dir.mktmpdir('roast-fit') do |fit_dir|
         sent = RoastImageFit.fit_all(ci[:shots], tmp_dir: fit_dir, out: out, docker: run[:docker])
         user = user_text(ci[:brief], ci[:history], ci[:round], ci[:shots], texts: ci[:texts], transcript: ci[:transcript], review: ci[:review], lenses: ci[:lenses])
-        answer, used = codex_attempts(candidates, user, sent, ci[:effort], opts, out)
+        answer, used = codex_attempts(candidates, user, sent, ci, opts, out)
         tokens = answer.subscription_tokens
         out.puts("roast: codex answered with #{used}#{tokens ? ", #{tokens} subscription tokens" : ''}")
         info&.merge!(subscription_tokens: tokens)
@@ -726,10 +745,10 @@ module Roast
 
   # A rejected model costs no quota, so the next candidate is tried; every
   # other outcome ends the round. [Answer, model], or Unavailable(:model_rejected).
-  def codex_attempts(candidates, user, images, effort, opts, out)
+  def codex_attempts(candidates, user, images, inputs, opts, out)
     rejected = nil
     candidates.each do |model|
-      answer = RoastCodex.call(system: SYSTEM_PROMPT, user: user, images: images, model: model, effort: effort,
+      answer = RoastCodex.call(system: system_prompt(inputs[:evidence_checkable]), user: user, images: images, model: model, effort: inputs[:effort],
                                schema: SCHEMA, validate: method(:validate_critic!), **opts)
       return [ answer, model ]
     rescue RoastCodex::Rejected => e
@@ -907,11 +926,22 @@ module Roast
   # With a reader the count is of evidence-verified blockers, the same ones
   # decide blocks on, so advisory findings never read as a stall.
   def no_progress?(history, reader: nil)
-    counts = history.map { |h| blocking_count(h, reader) }
+    counts = stall_counts(history, reader)
     return false if counts.size < NO_PROGRESS_WINDOW + 1
 
     a, b, c = counts.last(3)
     b >= a && c >= b
+  end
+
+  # The blocker count per round for stall detection: the newest round verified
+  # live; each earlier round its verified_blockers recorded when it was
+  # decided. An earlier round with no record (older runs) falls back to its raw
+  # open P0/P1 count, the pre-bar count: it can only be higher, so it can make
+  # a stall look likelier but never hides one.
+  def stall_counts(history, reader)
+    history.each_with_index.map do |h, i|
+      i == history.size - 1 ? blocking_count(h, reader) : (h[:verified_blockers] || open_blockers(h).size)
+    end
   end
 
   # The follow-up entries for the round's open P1s, each carrying the state the
@@ -929,11 +959,20 @@ module Roast
     end
   end
 
-  # Whether round n in dir recorded itself evidence-checkable at critique time
-  # (repo text only: see Cli.critique). A round with no record is not.
-  def evidence_checkable?(dir, round)
+  # Round n's round-N.inputs.json, or {} when it kept none: evidence_checkable
+  # (repo text only, written at critique time; see Cli.repo_text_only?) and
+  # verified_blockers / verified_at (written when decide judged that round).
+  def inputs_record(dir, round)
     path = inputs_path(dir, round)
-    File.file?(path) && JSON.parse(File.read(path))['evidence_checkable'] == true
+    File.file?(path) ? JSON.parse(File.read(path)) : {}
+  end
+
+  # Records the round's verified blocker count and what it was verified
+  # against, beside its inputs, so later stall checks never re-verify it
+  # against a newer tree whose lines have moved.
+  def record_verified(dir, round, count, at)
+    path = inputs_path(dir, round)
+    File.write(path, "#{JSON.pretty_generate(inputs_record(dir, round).merge('verified_blockers' => count, 'verified_at' => at))}\n")
   end
 
   # The single stop rule over the latest logged round, findings only; the score
@@ -1050,7 +1089,7 @@ module Roast
     return "round cap #{cap} reached" if history.last[:round] >= cap
     return unless no_progress?(history, reader: reader)
 
-    counts = history.last(3).map { |h| blocking_count(h, reader) }
+    counts = stall_counts(history, reader).last(3)
     "no progress: open P0/P1 #{counts.join(', ')} over rounds #{history.last[:round] - 2}-#{history.last[:round]}"
   end
 
@@ -1474,6 +1513,7 @@ module Roast
       history = Roast.since_resume(Roast.load_history(opts[:out_dir]), opts[:out_dir])
       reader = Roast.evidence_reader(opts[:repo], ref: opts[:ref])
       d = Roast.decide(history, cap: opts[:cap], reader: reader)
+      record_verified(opts, history.last, reader) unless history.empty?
       out.puts("roast decision: #{d[:stop] ? 'stop' : 'continue'}: #{d[:reason]}")
       record_advisory(opts[:out_dir], d[:advisory], out)
       out.puts("p2: #{d[:p2_count] || 0} logged to #{RoastLedger.path(opts[:out_dir])}")
@@ -1483,6 +1523,13 @@ module Roast
       stall = Roast.since_resume(Roast.stall_history(opts[:out_dir]), opts[:out_dir])
       out.puts(*Roast.handoff_lines(Roast.write_handoff(stall, dir: opts[:out_dir]))) if Roast.stalled?(stall, reader: reader)
       0
+    end
+
+    # The newest round's verified count, stored beside it with the commit (or
+    # the working tree) it was verified against.
+    def record_verified(opts, last, reader)
+      at = opts[:ref] ? Roast.resolve_commit(File.expand_path(opts[:repo]), opts[:ref]) : 'working tree'
+      Roast.record_verified(opts[:out_dir], last[:round], Roast.blocking_count(last, reader), at)
     end
 
     # The open P1s of a stop, printed with their ids and upserted into the
@@ -1525,7 +1572,7 @@ module Roast
                                         docker: docker, max_usd: opts[:max_usd], backend: effective == 'codex' ? opts[:backend] : 'api',
                                         pin: opts[:pin] || {}, codex_runner: codex_runner, probed: true)
       Roast.write_round(opts[:out_dir], inputs[:round], critic)
-      Roast.write_inputs(opts[:out_dir], inputs[:round], [ *opts[:shots], *opts[:texts] ], evidence_checkable: repo_text_only?(opts))
+      Roast.write_inputs(opts[:out_dir], inputs[:round], [ *opts[:shots], *opts[:texts] ], evidence_checkable: inputs[:evidence_checkable])
       out.puts("roast: #{File.join(opts[:out_dir], "round-#{inputs[:round]}.json")} score #{critic['score']}/10")
     end
 
@@ -1589,7 +1636,8 @@ module Roast
         history: Roast.load_history(opts[:history] || opts[:out_dir]),
         round: opts[:round] || Roast.next_round(opts[:out_dir]),
         transcript: opts[:transcript_file] && File.read(opts[:transcript_file]).strip, review: review,
-        lenses: opts[:lenses] || [], model: model, effort: Roast.check_effort!(opts[:effort] || DEFAULT_EFFORT, model) }
+        lenses: opts[:lenses] || [], model: model, effort: Roast.check_effort!(opts[:effort] || DEFAULT_EFFORT, model),
+        evidence_checkable: repo_text_only?(opts) }
     end
 
     # The review contract; when no source names a kind, infers one from the
