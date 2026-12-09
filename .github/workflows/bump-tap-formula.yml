@@ -57,10 +57,15 @@ jobs:
           ssh-private-key: ${{ secrets.TAP_DEPLOY_KEY }}
       - name: Trust GitHub's published SSH host keys
         if: steps.gate.outputs.ready == 'true'
+        env:
+          # An anonymous call shares the runner's address quota and can get a
+          # 403; the job token has its own. It needs no permission for /meta.
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           mkdir -p ~/.ssh
-          curl -fsSL https://api.github.com/meta \
+          curl -fsSL --retry 5 --retry-delay 10 --retry-all-errors \
+            -H "Authorization: Bearer ${GH_TOKEN}" https://api.github.com/meta \
             | ruby -rjson -e 'JSON.parse(STDIN.read).fetch("ssh_keys").each { |k| puts "github.com #{k}" }' \
             >> ~/.ssh/known_hosts
           test -s ~/.ssh/known_hosts
