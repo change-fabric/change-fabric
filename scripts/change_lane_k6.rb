@@ -109,7 +109,8 @@ class ChangeLaneK6 < ChangeLane
       args: [ 'run', '--summary-export', "/work/#{File.basename(summary)}", "/work/#{script}" ],
       env: env,
       mounts: { dir => '/work' },
-      name: "#{ChangeDocker::RESOURCE_PREFIX}k6-#{SecureRandom.hex(4)}"
+      name: "#{ChangeDocker::RESOURCE_PREFIX}k6-#{SecureRandom.hex(4)}",
+      size: :long
     )
   end
 

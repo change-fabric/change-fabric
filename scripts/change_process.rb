@@ -14,8 +14,15 @@
 # output pipe, reading stops shortly after the step itself exits instead of
 # waiting for the server to close it.
 module ChangeProcess
-  Result = Struct.new(:status, :exit_code, :output, :timed_out, :duration, keyword_init: true) do
+  # `outcome` is the run's class for an outcome report: PASS, TEST_FAILURE (the
+  # step ran and exited non-zero), or INFRA_FAILURE (killed at its deadline or
+  # aborted by its watch). A killed step is never a pass. INCOMPLETE is the
+  # fourth class, for a step that could not start at all; callers set it.
+  OUTCOMES = %w[PASS TEST_FAILURE INFRA_FAILURE INCOMPLETE].freeze
+
+  Result = Struct.new(:status, :exit_code, :output, :timed_out, :duration, :outcome, keyword_init: true) do
     def success? = status == :pass
+    def exitstatus = exit_code
   end
 
   KILL_GRACE_SECONDS = 10
@@ -23,7 +30,9 @@ module ChangeProcess
 
   module_function
 
-  def run(cmd, env:, chdir:, timeout: nil, grace: KILL_GRACE_SECONDS)
+  # `watch`, when given, is called about every 0.1 s while the step runs; a
+  # truthy return kills the group at once, as a deadline would.
+  def run(cmd, env:, chdir:, timeout: nil, grace: KILL_GRACE_SECONDS, watch: nil)
     reader, writer = IO.pipe
     started = now
     pid = Process.spawn(env, '/bin/sh', '-c', cmd.to_s, unsetenv_others: true, chdir: chdir, pgroup: true,
@@ -31,7 +40,7 @@ module ChangeProcess
     writer.close
     output = +''
     drain = Thread.new { copy(reader, output) }
-    status, timed_out = wait(pid, timeout, grace)
+    status, timed_out = wait(pid, timeout, grace, watch)
     drain.join(READ_DRAIN_SECONDS)
     drain.kill if drain.alive?
     reader.close unless reader.closed?
@@ -41,8 +50,9 @@ module ChangeProcess
   def build_result(status, timed_out, output, duration)
     code = status&.exitstatus
     passed = !timed_out && status&.success?
+    outcome = timed_out ? 'INFRA_FAILURE' : 'TEST_FAILURE'
     Result.new(status: passed ? :pass : :fail, exit_code: code, output: output, timed_out: timed_out,
-               duration: duration.round(1))
+               duration: duration.round(1), outcome: passed ? 'PASS' : outcome)
   end
 
   def copy(reader, output)
@@ -53,14 +63,14 @@ module ChangeProcess
     nil
   end
 
-  def wait(pid, timeout, grace)
-    return [ Process.wait2(pid).last, false ] unless timeout
+  def wait(pid, timeout, grace, watch = nil)
+    return [ Process.wait2(pid).last, false ] unless timeout || watch
 
-    deadline = now + timeout
+    deadline = timeout ? now + timeout : Float::INFINITY
     loop do
       _done, status = Process.wait2(pid, Process::WNOHANG)
       return [ status, false ] if status
-      break if now >= deadline
+      break if now >= deadline || watch&.call
 
       sleep 0.1
     end

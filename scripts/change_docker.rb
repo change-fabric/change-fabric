@@ -10,6 +10,7 @@ require 'yaml'
 require_relative 'change_local_tls'
 require_relative 'change_process'
 require 'shellwords'
+require 'socket'
 
 # Ephemeral-container plumbing shared by every lane, holding the cf:docker
 # doctrine in one place: every runner image is digest-pinned, every container is
@@ -137,10 +138,132 @@ module ChangeDocker
   # and reachable by `sweep`. Extra args are the image plus its command.
   # Env values travel in the docker client's own environment and only the
   # names reach argv (`-e KEY`), so a key or token never shows up in `ps`.
-  def run(network:, image:, args:, env: {}, mounts: {}, name: nil, user: nil, workdir: nil, entrypoint: nil)
-    Open3.capture2e(child_env(env), *run_command(network: network, image: image, args: args, env: env, mounts: mounts,
-                                                 name: name, user: user, workdir: workdir, entrypoint: entrypoint,
-                                                 inline_env: false))
+  #
+  # In docker mode the client runs under a host-side deadline from `size:`
+  # (see bounded), so a hung client or daemon costs at most that deadline.
+  # The second element is a ChangeProcess::Result; its `outcome` says whether
+  # the run passed, failed, or was killed (INFRA_FAILURE).
+  def run(network:, image:, args:, env: {}, mounts: {}, name: nil, user: nil, workdir: nil, entrypoint: nil,
+          size: :moderate)
+    if native?
+      return Open3.capture2e(child_env(env), *run_command(network: network, image: image, args: args, env: env,
+                                                          mounts: mounts, name: name, user: user, workdir: workdir,
+                                                          entrypoint: entrypoint, inline_env: false))
+    end
+
+    name ||= test_container_name
+    argv = run_command(network: network, image: image, args: args, env: env, mounts: mounts, name: name, user: user,
+                       workdir: workdir, entrypoint: entrypoint, inline_env: false)
+    result = bounded(argv, name: name, env: child_env(env), size: size)
+    [ result.output, result ]
+  end
+
+  # Deadline classes for a container call, after Bazel's test sizes: short
+  # 60 s, moderate 300 s (ffmpeg, browserless renders), long 900 s, eternal
+  # 3600 s.
+  SIZE_SECONDS = { short: 60, moderate: 300, long: 900, eternal: 3600 }.freeze
+  # A container that has not left the Created state by this bound never will
+  # on its own; the run is an infrastructure failure, not a slow test.
+  START_TIMEOUT = 60
+  CLEANUP_TIMEOUT = 30
+  INSPECT_INTERVAL = 1.0
+  RUN_LABEL = 'cf.owner'
+  OUTPUT_TAIL_LINES = 50
+
+  def size_seconds(size)
+    SIZE_SECONDS.fetch(size.to_sym) do
+      raise ArgumentError, "unknown size #{size.inspect}; one of #{SIZE_SECONDS.keys.join(', ')}"
+    end
+  end
+
+  # The id every container of this process carries in its cf.owner label and
+  # its name, so a deadline or the hang watchdog can find and remove them.
+  def run_id
+    ENV.fetch('CF_TEST_RUN_ID') { "#{Socket.gethostname[/\A[^.]+/]}-#{Process.pid}" }.gsub(/[^A-Za-z0-9_.-]/, '-')
+  end
+
+  def test_container_name
+    @container_seq = (@container_seq || 0) + 1
+    "cf-test-#{run_id}-#{@container_seq}"
+  end
+
+  # The labels every container gets: run id, pid, host.
+  def run_labels
+    [ '--label', "#{RUN_LABEL}=#{run_id}", '--label', "cf.pid=#{Process.pid}",
+      '--label', "cf.host=#{Socket.gethostname}" ]
+  end
+
+  # Runs a docker client argv (`docker run ...`) under a deadline. While the
+  # client runs, a bounded `docker inspect` must see the container leave
+  # Created within `start_timeout`. On a deadline or a stuck start the
+  # client's process group gets TERM then KILL, the container gets a
+  # `docker rm -f` bounded at `cleanup_timeout`, and the result is
+  # INFRA_FAILURE with the last 50 lines of output and the run's labelled
+  # containers. A killed run is never PASS.
+  def bounded(argv, name:, env: {}, size: :moderate, timeout: nil, start_timeout: START_TIMEOUT,
+              cleanup_timeout: CLEANUP_TIMEOUT, grace: ChangeProcess::KILL_GRACE_SECONDS)
+    timeout ||= size_seconds(size)
+    stuck = start_watch(name, start_timeout)
+    result = ChangeProcess.run(Shellwords.join(with_labels(argv)), env: ENV.to_h.merge(env), chdir: Dir.pwd,
+                                                                   timeout: timeout, grace: grace, watch: stuck)
+    return result unless result.timed_out
+
+    reason = stuck.reason || "deadline #{format('%g', timeout)}s (size #{size}) passed"
+    remove_container(name, cleanup_timeout)
+    infra_failure(result, reason, cleanup_timeout)
+  end
+
+  # Inserts the run labels right after `docker run` or `docker create`.
+  def with_labels(argv)
+    at = argv.index { |a| %w[run create].include?(a) }
+    return argv unless argv.first == 'docker' && at
+
+    argv[0..at] + run_labels + argv[(at + 1)..]
+  end
+
+  # A watch proc for ChangeProcess.run: true once the container has stayed in
+  # Created (or never appeared) past start_timeout. `reason` names why.
+  def start_watch(name, start_timeout)
+    started = ChangeProcess.now
+    state = { up: false, reason: nil, last: nil }
+    watch = -> { start_stuck?(name, start_timeout, started, state) }
+    watch.define_singleton_method(:reason) { state[:reason] }
+    watch
+  end
+
+  def start_stuck?(name, start_timeout, started, state)
+    return false if state[:up]
+
+    elapsed = ChangeProcess.now - started
+    return false if state[:last] && ChangeProcess.now - state[:last] < INSPECT_INTERVAL && elapsed < start_timeout
+
+    state[:last] = ChangeProcess.now
+    status = container_state(name)
+    state[:up] = true if status && status != 'created'
+    return false if state[:up] || elapsed < start_timeout
+
+    state[:reason] = "container #{name} stayed #{status || 'absent'} past #{format('%g', start_timeout)}s"
+    true
+  end
+
+  def container_state(name)
+    out, ok = probe('docker', 'inspect', '-f', '{{.State.Status}}', name, timeout: 5, stderr: false)
+    ok ? out.strip : nil
+  end
+
+  def remove_container(name, cleanup_timeout)
+    ChangeProcess.run(Shellwords.join([ 'docker', 'rm', '-f', name ]), env: ENV.to_h, chdir: Dir.pwd,
+                                                                       timeout: cleanup_timeout, grace: 1)
+  rescue SystemCallError
+    nil
+  end
+
+  def infra_failure(result, reason, cleanup_timeout)
+    left, = probe('docker', 'ps', '-a', '--filter', "label=#{RUN_LABEL}=#{run_id}", timeout: cleanup_timeout)
+    tail = result.output.to_s.lines.last(OUTPUT_TAIL_LINES).join
+    output = "INFRA_FAILURE: #{reason}\n#{tail}\n[containers labelled #{RUN_LABEL}=#{run_id}]\n#{left}"
+    ChangeProcess::Result.new(status: :fail, exit_code: result.exit_code, output: output, timed_out: true,
+                              duration: result.duration, outcome: 'INFRA_FAILURE')
   end
 
   # The calling uid:gid. `user: :host` runs a container as it, so a file the

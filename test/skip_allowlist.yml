@@ -1,0 +1,22 @@
+# The only skips that pass. Each entry names a test file, a test method, and
+# why skipping it is intended. scripts/test_shards.rb verify fails a shard on
+# any other skip, and "docker not available" is never listed: a container test
+# that could not run is INCOMPLETE, not a pass.
+- file: test/walkthrough_pass2_docker_test.rb
+  test: test_soak_long_mp3_timeline_stays_bounded
+  reason: soak test, opt in with CF_WALKTHROUGH_SOAK=1
+- file: test/simplicity_signals_ts_test.rb
+  test: test_container_reports_the_unused_export
+  reason: container opt-in, CF_DOCKER_TESTS=1
+- file: test/simplicity_signals_ts_test.rb
+  test: test_container_reads_head_not_the_working_tree
+  reason: container opt-in, CF_DOCKER_TESTS=1
+- file: test/color_tokens_test.rb
+  test: test_locate_errors_on_an_unreadable_override
+  reason: root reads every file, so the unreadable case cannot exist
+- file: test/path_canon_test.rb
+  test: test_tmp_alias_resolves
+  reason: platform alias, /tmp is not a symlink on Linux
+- file: test/path_canon_test.rb
+  test: test_wrong_case_returns_on_disk_case
+  reason: platform alias, case-sensitive volume on Linux

@@ -4,6 +4,7 @@ require "minitest/autorun"
 require "tmpdir"
 require "fileutils"
 require "json"
+require_relative "../scripts/change_config"
 require_relative "../scripts/change_lane_k6"
 
 # Focuses on the threshold-verdict parsing, the bug the first real dogfood run

@@ -26,11 +26,14 @@ class HangWatchdogTest < Minitest::Test
     assert_includes out, "stuck_capturing"
   end
 
-  def test_an_unset_zero_negative_or_non_numeric_limit_arms_nothing
+  # Both timers are armed in every run: an unset or unusable limit falls back
+  # to the default instead of turning the backstop off.
+  def test_an_unset_zero_negative_or_non_numeric_limit_still_arms_the_defaults
     [ nil, "", "0", "-5", "abc" ].each do |value|
-      out, status = run_ruby({ "CF_TEST_HANG_SECONDS" => value }, "puts Thread.list.size")
+      out, status = run_ruby({ "CF_TEST_HANG_SECONDS" => value },
+                             "puts Thread.list.size; puts HangWatchdog.limit('CF_TEST_HANG_SECONDS', 1200)")
       assert_equal 0, status.exitstatus, "limit #{value.inspect}"
-      assert_equal "1", out.strip, "limit #{value.inspect}"
+      assert_equal %w[3 1200], out.split, "limit #{value.inspect}"
     end
   end
 

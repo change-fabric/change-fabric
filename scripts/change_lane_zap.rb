@@ -75,7 +75,8 @@ class ChangeLaneZap < ChangeLane
       image: ChangeDocker::ZAP_IMAGE,
       args: [ SCRIPTS.fetch(mode), '-t', target, '-J', report, '-r', 'report.html' ],
       mounts: { dir => '/zap/wrk' },
-      name: "#{ChangeDocker::RESOURCE_PREFIX}zap-#{SecureRandom.hex(4)}"
+      name: "#{ChangeDocker::RESOURCE_PREFIX}zap-#{SecureRandom.hex(4)}",
+      size: :eternal
     )
   end
 

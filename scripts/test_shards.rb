@@ -13,10 +13,14 @@ require 'json'
 # added test file lands in some shard with no edit here. A file whose cost
 # grows is one line in WEIGHTS.
 #
-# The guard does not trust the split: each shard job reports the files it
-# actually ran, and `verify` fails unless those reports cover the current
-# test/*_test.rb listing exactly, with no duplicate and no missing file, and
-# the shards' run counts add up to at least MIN_RUNS.
+# The guard does not trust the split, but only as far as its input goes. A
+# report written from the planned split alone ('files' is the plan, 'runs' the
+# minitest summary) proves coverage of the listing and the run floors, not that
+# each file loaded. When a report carries a run report ('loaded', one entry
+# per file with its runs, skips and outcome), `verify` also fails on a planned
+# file that did not load, a file with 0 runs, a skip not on
+# test/skip_allowlist.yml, and an INCOMPLETE or INFRA_FAILURE outcome. Every
+# shard must reach MIN_SHARD_RUNS and the total MIN_RUNS.
 module TestShards
   module_function
 
@@ -44,6 +48,19 @@ module TestShards
   # written; a drop below the floor means tests stopped loading, not that a
   # shard was rebalanced.
   MIN_RUNS = 2_450
+
+  # Floor on each shard's runs. The smallest shard on the last main run had
+  # 1,708; a shard under 1,000 lost files.
+  MIN_SHARD_RUNS = 1_000
+
+  ALLOWLIST = File.expand_path('../test/skip_allowlist.yml', __dir__)
+  BAD_OUTCOMES = %w[INCOMPLETE INFRA_FAILURE].freeze
+
+  # [file, test] pairs whose skip passes.
+  def allowlist(path = ALLOWLIST)
+    require 'yaml'
+    Array(YAML.safe_load_file(path)).map { |e| [ e.fetch('file'), e.fetch('test') ] }
+  end
 
   def files(root = Dir.pwd)
     Dir.chdir(root) { Dir[GLOB].sort }
@@ -84,9 +101,9 @@ module TestShards
 
   # Problems with a set of shard reports (each { 'files' => [...], 'runs' => n })
   # against the expected file list. Empty means the shards covered it.
-  def problems(reports, expected, min_runs: MIN_RUNS)
+  def problems(reports, expected, min_runs: MIN_RUNS, min_shard_runs: MIN_SHARD_RUNS, allowed: allowlist)
     ran = reports.flat_map { |r| Array(r['files']) }
-    errors = []
+    errors = reports.flat_map { |r| shard_problems(r, min_shard_runs, allowed) }
     dupes = ran.tally.select { |_, n| n > 1 }.keys.sort
     errors << "ran in more than one shard: #{dupes.join(', ')}" unless dupes.empty?
     missing = expected - ran
@@ -96,6 +113,49 @@ module TestShards
     runs = reports.sum { |r| r['runs'].to_i }
     errors << "only #{runs} runs across shards, expected at least #{min_runs}" if runs < min_runs
     errors
+  end
+
+  # One shard's own problems: its run floor and, when it carries a run report
+  # ('loaded' => [{ 'file', 'runs', 'skips' => [{ 'name', 'message' }],
+  # 'outcome' }]), what actually loaded and how it ended.
+  def shard_problems(report, min_shard_runs, allowed)
+    name = report['shard'] || '?'
+    errors = []
+    runs = report['runs'].to_i
+    errors << "shard #{name} ran #{runs} tests, under the per-shard floor #{min_shard_runs}" if runs < min_shard_runs
+    return errors unless report.key?('loaded')
+
+    loaded = Array(report['loaded'])
+    files = loaded.map { |e| e['file'] }
+    not_loaded = Array(report['files']) - files
+    errors << "shard #{name} planned but did not load: #{not_loaded.join(', ')}" unless not_loaded.empty?
+    loaded.each { |entry| errors.concat(entry_problems(name, entry, allowed)) }
+    errors
+  end
+
+  def entry_problems(name, entry, allowed)
+    file = entry['file']
+    errors = []
+    errors << "shard #{name} loaded #{file} with 0 runs" if entry['runs'].to_i.zero?
+    Array(entry['skips']).each do |skip|
+      next if allowed.include?([ file, skip['name'] ])
+
+      errors << "shard #{name} skip not on the allowlist: #{file} #{skip['name']} (#{skip['message']})"
+    end
+    outcome = entry['outcome'].to_s
+    errors << "shard #{name} #{file} ended #{outcome}" if BAD_OUTCOMES.include?(outcome)
+    errors
+  end
+
+  # One entry per file line of a run report (JSON lines with a 'file' key);
+  # a missing report reads as nothing loaded, so verify fails every file.
+  def read_run_report(path)
+    return [] unless File.exist?(path)
+
+    File.readlines(path).filter_map do |line|
+      entry = JSON.parse(line)
+      entry if entry['file']
+    end
   end
 
   # The run count from minitest's summary line in a shard's output.
@@ -110,8 +170,10 @@ module TestShards
       out.puts(for_spec(argv[1]))
       0
     when 'report'
-      _, spec, log, dest = argv
-      File.write(dest, JSON.generate('shard' => spec, 'files' => for_spec(spec), 'runs' => runs_in(File.read(log))))
+      _, spec, log, dest, run_report = argv
+      data = { 'shard' => spec, 'files' => for_spec(spec), 'runs' => runs_in(File.read(log)) }
+      data['loaded'] = read_run_report(run_report) if run_report
+      File.write(dest, JSON.generate(data))
       0
     when 'verify'
       reports = argv.drop(1).map { |path| JSON.parse(File.read(path)) }
@@ -120,7 +182,7 @@ module TestShards
       out.puts "test shards: #{reports.size} shards ran #{reports.sum { |r| r['runs'].to_i }} tests" if errors.empty?
       errors.empty? ? 0 : 1
     else
-      err.puts 'usage: test_shards.rb list N/T | report N/T LOG OUT.json | verify REPORT.json...'
+      err.puts 'usage: test_shards.rb list N/T | report N/T LOG OUT.json [RUN_REPORT.jsonl] | verify REPORT.json...'
       2
     end
   end

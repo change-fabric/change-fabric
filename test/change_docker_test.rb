@@ -49,12 +49,15 @@ class ChangeDockerTest < Minitest::Test
   # argv, so `ps` never shows a key or the browserless token.
   def test_run_keeps_env_values_off_argv
     seen = nil
-    original = Open3.method(:capture2e)
-    Open3.define_singleton_method(:capture2e) { |*call| seen = call and [ "", nil ] }
+    original = ChangeDocker.method(:bounded)
+    ChangeDocker.define_singleton_method(:bounded) do |argv, env:, **|
+      seen = [ env, *argv ]
+      ChangeProcess::Result.new(status: :pass, output: "", outcome: "PASS")
+    end
     begin
       ChangeDocker.run(network: nil, image: "img", args: %w[cmd], env: { "API_KEY" => "sk-never-on-argv" })
     ensure
-      Open3.define_singleton_method(:capture2e, original)
+      ChangeDocker.define_singleton_method(:bounded, original)
     end
     env, *argv = seen
     assert_equal({ "API_KEY" => "sk-never-on-argv" }, env)
