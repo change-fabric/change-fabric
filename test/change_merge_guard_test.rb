@@ -10,11 +10,14 @@ require_relative "../scripts/change_merge_guard"
 require_relative "../scripts/change_gate_store"
 require_relative "../scripts/change_override_store"
 require_relative "support/autopilot_stub"
+require_relative "support/unprotected_ci_api"
 
 # A guard with the two shell-backed lookups stubbed, so the decision logic can be
 # exercised without a real repo or gh. The CHANGE.md policy read and the gate
 # store read stay real (they read files under the stubbed root and HOME).
 class StubMergeGuard < ChangeMergeGuard
+  include UnprotectedCiApi
+
   # base_policy: :same_as_root (default) makes the base read behave as if
   # the base branch's CHANGE.md were identical to the working tree's, so the
   # large existing suite below keeps exercising the policy-interpretation
@@ -336,6 +339,8 @@ class ChangeMergeGuardTest < Minitest::Test
   # The base policy is fetched from the PR's canonical repository into a
   # scratch repository (never through the checkout or its git configuration).
   class PolicyGuard < ChangeMergeGuard
+    include UnprotectedCiApi
+
     def initialize(event, tip:, **opts)
       super(event, **opts)
       @tip = tip
@@ -769,6 +774,8 @@ class ChangeMergeGuardHeadBoundTest < Minitest::Test
   # `reads` are what gh would answer to successive `pr view` calls, the last
   # one repeating. `api` answers the API's base ref.
   class LocalGuard < ChangeMergeGuard
+    include UnprotectedCiApi
+
     def initialize(event, root:, reads:, base_policy:, proof_store:, api:, fetch_url:)
       super(event, fetch_url: fetch_url)
       @root = root
@@ -1144,6 +1151,8 @@ class ChangeMergeGuardShapeTest < Minitest::Test
   GATED = ChangePolicy.new({ "promotion" => { "main" => { "require_change_pass" => true } } }, "base")
 
   class ShapeGuard < ChangeMergeGuard
+    include UnprotectedCiApi
+
     def initialize(event, root:, pr: :real, policy: GATED, spent: false)
       super(event)
       @root = root

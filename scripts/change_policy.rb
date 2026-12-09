@@ -432,6 +432,32 @@ class ChangePolicy
     { 'receipt_key_fingerprint' => pins['receipt_key_fingerprint'].to_s, 'rp_id' => pins['rp_id'].to_s }
   end
 
+  # change_policy.required_checks (0.40.0): the check run names GitHub CI must
+  # pass at the exact head, joined with the base branch protection's list.
+  # [] when unset or set to []; nil when not a list of non-empty strings, which
+  # the guard refuses rather than reading as unset.
+  def required_checks
+    return [] unless required_checks_declared?
+
+    checks = @policy['required_checks']
+    return nil unless checks.is_a?(Array) && checks.all? { |check| check.is_a?(String) && !check.strip.empty? }
+
+    checks.map(&:strip).uniq
+  end
+
+  # Whether the key is present at all: an explicit [] opts out of CI when the
+  # branch protection cannot be read; an absent key does not.
+  def required_checks_declared? = @policy.key?('required_checks')
+
+  # change_policy.required_check_app_id (0.40.0): the GitHub App whose check
+  # runs count, GitHub Actions (15368) when unset; nil when malformed.
+  def required_check_app_id
+    return ChangeSchema::GITHUB_ACTIONS_APP_ID unless @policy.key?('required_check_app_id')
+
+    id = @policy['required_check_app_id']
+    id.is_a?(Integer) && id.positive? ? id : nil
+  end
+
   # change_policy.admin_bypass.carve_out_paths (0.26.0): the glob list, [] when unset.
   def carve_out_paths
     paths = @policy.dig('admin_bypass', 'carve_out_paths')

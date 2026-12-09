@@ -18,7 +18,7 @@
 require_relative 'figma_url'
 
 module ChangeSchema
-  VERSION = '0.39.0'
+  VERSION = '0.40.0'
 
   # The six lanes, the authoritative list the config validator enforces: five
   # dockerized audit lanes plus a host-run command lane (0.17.0).
@@ -634,6 +634,11 @@ module ChangeSchema
     # FNM_PATHNAME, ** crossing directories) naming the files whose change
     # makes a PR a carve-out, read from the PR base policy.
     'change_policy.admin_bypass.carve_out_paths',
+    # required_checks and required_check_app_id (0.40.0): the check runs GitHub
+    # CI must pass at the exact head, and the app that must have posted them,
+    # verified by the merge guard and the ready bar. Read from the PR base.
+    'change_policy.required_checks',
+    'change_policy.required_check_app_id',
     # change_policy.trackers.<tracker> (0.19.0): the per-project tracker
     # workflow, validated by TrackerPolicy. Roles only, never a person.
     #   <event> a cf event (dispatch, agent_started, asked, pr_opened, merged,
@@ -843,6 +848,8 @@ module ChangeSchema
 
   APPROVAL_PROOF_LEVELS = %w[local remote passkey].freeze
   RECEIPT_KEY_FINGERPRINT = /\Asha256:[0-9a-f]{64}\z/
+  # The GitHub App id of GitHub Actions, the default required_check_app_id.
+  GITHUB_ACTIONS_APP_ID = 15_368
 
   def self.approval_proof_errors(policy)
     return [] unless policy.is_a?(Hash)
@@ -851,7 +858,7 @@ module ChangeSchema
     if policy.key?('require_approval_proof') && !APPROVAL_PROOF_LEVELS.include?(policy['require_approval_proof'])
       errors << "change_policy.require_approval_proof must be one of #{APPROVAL_PROOF_LEVELS.join(', ')}"
     end
-    errors + approval_pins_errors(policy) + carve_out_paths_errors(policy)
+    errors + approval_pins_errors(policy) + carve_out_paths_errors(policy) + required_checks_errors(policy)
   end
 
   # change_policy.approval_pins (0.26.0): required under passkey, and when
@@ -877,6 +884,21 @@ module ChangeSchema
     return [] if paths.is_a?(Array) && paths.all? { |path| path.is_a?(String) && !path.strip.empty? }
 
     [ 'change_policy.admin_bypass.carve_out_paths must be a list of non-empty glob strings' ]
+  end
+
+  # change_policy.required_checks (0.40.0) and required_check_app_id.
+  def self.required_checks_errors(policy)
+    errors = []
+    if policy.key?('required_checks')
+      checks = policy['required_checks']
+      unless checks.is_a?(Array) && checks.all? { |check| check.is_a?(String) && !check.strip.empty? }
+        errors << 'change_policy.required_checks must be a list of check run names'
+      end
+    end
+    if policy.key?('required_check_app_id') && !(policy['required_check_app_id'].is_a?(Integer) && policy['required_check_app_id'].positive?)
+      errors << 'change_policy.required_check_app_id must be a positive integer'
+    end
+    errors
   end
 
   # Every problem with change_policy.gate.require_on / gate.trunk, as messages

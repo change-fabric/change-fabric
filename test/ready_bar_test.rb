@@ -26,8 +26,8 @@ class ReadyBarTest < Minitest::Test
     FileUtils.remove_entry(@root)
   end
 
-  def via(pr: {}, commit_ci: "passed", ci_local: false, change_pass: true, ancestor: true, seen: [], base_policy: ->(_url, _base, _head) { nil })
-    ReadyBar::Sources.new(pr: ->(_url) { READY_PR.merge(pr) }, commit_ci: ->(_root, _sha) { commit_ci }, ci_local: ->(_sha) { ci_local },
+  def via(pr: {}, commit_ci: "passed", change_pass: true, ancestor: true, seen: [], base_policy: ->(_url, _base, _head) { nil })
+    ReadyBar::Sources.new(pr: ->(_url) { READY_PR.merge(pr) }, commit_ci: ->(_root, _sha, _policy, _base) { commit_ci },
                           change_pass: lambda { |_root, sha, profile, apps, _policy|
                             seen << [ sha, profile, apps ]
                             change_pass
@@ -60,12 +60,8 @@ class ReadyBarTest < Minitest::Test
     assert_equal HEAD, seen.first.first
   end
 
-  def test_red_github_ci_without_a_ci_local_pass_is_unmet
-    assert_equal [ "CI is failed at aaaaaaa and no ci_local PASS is recorded for it" ], carve_out(pr: { ci: "failed" })
-  end
-
-  def test_red_github_ci_with_a_ci_local_pass_at_head_meets_the_bar
-    assert_empty carve_out(pr: { ci: "failed" }, ci_local: true)
+  def test_red_github_ci_is_unmet
+    assert_equal [ "GitHub CI is failed at aaaaaaa (a ci_local PASS does not count)" ], carve_out(commit_ci: "failed")
   end
 
   def test_a_merge_state_other_than_clean_is_unmet
@@ -102,12 +98,8 @@ class ReadyBarTest < Minitest::Test
     assert_equal [ "trunk main cannot be resolved to check that aaaaaaa is on it" ], release(ancestor: nil)
   end
 
-  def test_a_release_without_green_ci_or_a_ci_local_pass_is_unmet
-    assert_equal [ "CI is pending at aaaaaaa and no ci_local PASS is recorded for it" ], release(commit_ci: "pending")
-  end
-
-  def test_a_release_with_a_ci_local_pass_at_its_commit_meets_the_bar
-    assert_empty release(commit_ci: "unknown", ci_local: true)
+  def test_a_release_without_green_github_ci_is_unmet
+    assert_equal [ "GitHub CI is pending at aaaaaaa (a ci_local PASS does not count)" ], release(commit_ci: "pending")
   end
 
   def test_a_release_without_a_cf_change_pass_is_unmet

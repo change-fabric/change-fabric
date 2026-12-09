@@ -18,6 +18,25 @@ Every version below has a frozen, permanently addressable rendering at
 field set: major for a removed, renamed or newly required field, minor for a new
 optional field, patch for a documentation-only clarification.
 
+## [0.40.0] - 2026-12-09
+
+GitHub CI at the exact head. Additive: both fields are optional. The merge
+guard now requires CI wherever branch protection or `required_checks` names a
+required context; a repo where neither names one is unaffected. A repo whose
+branch protection the merging token cannot read must declare `required_checks`
+(or `[]` to opt out).
+
+### Added
+
+- `change_policy.required_checks`: the check run names GitHub CI must pass at
+  the exact head. The merge guard denies a merge into a protected branch (plain,
+  `--admin` or `--auto`) unless the latest check run of each, joined with the
+  base branch protection's required contexts, at exactly the head sha and from
+  the required app, concluded success, and the PR head has not moved since. The
+  ready bar applies the same rule. A `ci_local` PASS never counts.
+- `change_policy.required_check_app_id`: the GitHub App whose check runs count,
+  15368 (GitHub Actions) by default.
+
 ## [0.39.0] - 2026-12-02
 
 Risky paths declaration. Additive: the new field is optional and report-only.

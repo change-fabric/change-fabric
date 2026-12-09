@@ -1,0 +1,137 @@
+# frozen_string_literal: true
+
+require "minitest/autorun"
+require "json"
+require "tmpdir"
+require "fileutils"
+require_relative "../scripts/ready_bar"
+
+# ReadyBar.live_commit_ci under the merge guard's rule (schema 0.40.0), over a
+# fake gh runner: each required context's latest check run at exactly the sha,
+# from GitHub Actions, concluded success. Nothing here reaches GitHub.
+class ReadyBarCiTest < Minitest::Test
+  SHA = "c3" * 20
+  OTHER = "d4" * 20
+  CONTEXTS = %w[ci platform platform-web].freeze
+  ACTIONS = 15_368
+  Status = Struct.new(:success?)
+  FORBIDDEN = "gh: Resource not accessible by integration (HTTP 403)"
+  NOT_PROTECTED = "gh: Branch not protected (HTTP 404)"
+
+  def setup
+    @root = Dir.mktmpdir
+  end
+
+  def teardown
+    FileUtils.remove_entry(@root)
+  end
+
+  def policy(**extra)
+    body = { "promotion" => { "main" => { "require_change_pass" => true } } }
+    extra.each { |key, value| body[key.to_s] = value }
+    ChangePolicy.new(body, "base")
+  end
+
+  def run_of(name, conclusion = "success", status: "completed", sha: SHA, app: ACTIONS, id: 100)
+    { "id" => id, "name" => name, "head_sha" => sha, "status" => status, "conclusion" => conclusion, "app" => { "id" => app } }
+  end
+
+  def green = CONTEXTS.each_with_index.map { |name, index| run_of(name, id: 100 + index) }
+
+  def with_ci(run) = green.reject { |other| other["name"] == run["name"] } + [ run ]
+
+  # `protection` is a context list or a gh error; `runs` a check-run list, or
+  # :timeout for a failed read. The combined status always reads success.
+  def ci(runs: green, protection: CONTEXTS, policy: self.policy(required_checks: CONTEXTS), base: "main")
+    @calls = []
+    runner = lambda do |argv, _dir|
+      path = argv.last
+      @calls << path
+      if path.include?("/protection/")
+        next [ protection, Status.new(false) ] if protection.is_a?(String)
+
+        [ JSON.generate("contexts" => protection), Status.new(true) ]
+      elsif path.include?("/check-runs")
+        next [ "timed out", Status.new(false) ] if runs == :timeout
+
+        [ JSON.generate([ { "check_runs" => runs } ]), Status.new(true) ]
+      else
+        [ JSON.generate("state" => "success", "total_count" => 1, "statuses" => [ { "state" => "success" } ]), Status.new(true) ]
+      end
+    end
+    ReadyBar.live_commit_ci(@root, SHA, policy, base, runner: runner)
+  end
+
+  def test_all_three_passing_is_passed
+    assert_equal "passed", ci
+  end
+
+  %w[skipped neutral cancelled timed_out action_required failure].each do |conclusion|
+    define_method("test_a_#{conclusion}_conclusion_is_failed") do
+      assert_equal "failed: platform concluded #{conclusion}", ci(runs: with_ci(run_of("platform", conclusion)))
+    end
+  end
+
+  def test_a_missing_context_is_pending
+    assert_equal "pending: platform-web has no check run at #{SHA[0, 12]}", ci(runs: green.first(2))
+  end
+
+  def test_a_same_name_run_from_another_app_does_not_count
+    assert_match(/\Afailed: ci has a check run only from app 999/, ci(runs: with_ci(run_of("ci", app: 999))))
+  end
+
+  def test_a_run_at_another_sha_does_not_count
+    assert_match(/\Afailed: ci has a check run only at another sha/, ci(runs: with_ci(run_of("ci", sha: OTHER))))
+  end
+
+  def test_a_newer_failing_rerun_after_an_older_success_is_failed
+    assert_equal "failed: ci concluded failure", ci(runs: green + [ run_of("ci", "failure", id: 900) ])
+  end
+
+  def test_a_rerun_race_older_success_newer_in_progress_is_pending
+    assert_equal "pending: ci is in_progress", ci(runs: green + [ run_of("ci", nil, status: "in_progress", id: 900) ])
+  end
+
+  def test_an_unreadable_check_run_list_is_unknown
+    assert_match(/\Aunknown \(gh api .*check-runs.* failed/, ci(runs: :timeout))
+  end
+
+  def test_a_commit_status_never_stands_in_for_a_check_run
+    assert_match(/\Apending: ci has no check run/, ci(runs: green.reject { |run| run["name"] == "ci" }))
+    refute(@calls.any? { |path| path.end_with?("/status") })
+  end
+
+  def test_protection_listing_none_still_gates_on_the_change_md_list
+    assert_equal "failed: ci concluded cancelled", ci(protection: [], runs: with_ci(run_of("ci", "cancelled")))
+  end
+
+  def test_protection_only_contexts_gate
+    assert_match(/\Apending: ci has no check run/, ci(policy: policy, protection: %w[ci], runs: []))
+  end
+
+  def test_neither_naming_a_context_falls_back_to_the_aggregate
+    assert_equal "passed", ci(policy: policy, protection: NOT_PROTECTED, runs: [])
+  end
+
+  def test_forbidden_protection_with_the_key_absent_is_unknown_naming_the_fix
+    assert_match(/\Aunknown \(.*set it to \[\] to opt out/, ci(policy: policy, protection: FORBIDDEN))
+  end
+
+  def test_forbidden_protection_with_an_explicit_empty_list_falls_back
+    assert_equal "passed", ci(policy: policy(required_checks: []), protection: FORBIDDEN, runs: [])
+  end
+
+  def test_forbidden_protection_with_a_listed_context_runs_the_check
+    assert_match(/\Apending: ci has no check run/, ci(policy: policy(required_checks: %w[ci]), protection: FORBIDDEN, runs: []))
+  end
+
+  def test_a_release_without_a_base_reads_only_the_pinned_list
+    assert_equal "passed", ci(base: nil)
+    refute(@calls.any? { |path| path.include?("/protection/") })
+  end
+
+  def test_the_ready_bar_names_red_ci_and_ignores_ci_local
+    item = ReadyBar.ci_item(ci(runs: with_ci(run_of("ci", "failure"))), SHA)
+    assert_equal "GitHub CI is failed: ci concluded failure at c3c3c3c (a ci_local PASS does not count)", item
+  end
+end

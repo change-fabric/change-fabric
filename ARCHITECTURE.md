@@ -65,6 +65,9 @@ in plan.md, and `/cf:pulse off` opts a session out. Deterministic integrity
 checks (`pulse_integrity.rb`) run with no model and keep running after the
 budget is spent; only a P0 integrity finding interrupts the human.
 
+The merge guard and ready bar require GitHub CI green at the exact head
+(`scripts/required_ci.rb`; contexts from protection plus `required_checks`).
+
 `scripts/force_push_guard.rb` denies force-push, history rewrite and deletion of trunk
 or a protected branch in every mode and fails closed. Autopilot
 (`scripts/change_autopilot.rb`, receipts in `scripts/change_autopilot_store.rb` under
