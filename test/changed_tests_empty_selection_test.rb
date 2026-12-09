@@ -148,11 +148,13 @@ class ChangedTestsEmptySelectionTest < Minitest::Test
     assert_equal [ :deleted_tests, %w[test/gone_test.rb] ], ChangedTests.selection(@dir, [], deleted: %w[test/gone_test.rb])
   end
 
-  def test_a_deleted_file_with_an_explicit_mapping_runs_those_tests
-    write("test/install_test.rb", "")
-    write("test/install_githooks_test.rb", "")
-    assert_equal [ :files, %w[test/install_githooks_test.rb test/install_test.rb] ],
-                 ChangedTests.selection(@dir, [], deleted: %w[install.rb])
+  # An EXPLICIT key's mapped tests are not all of its dependents: deleting
+  # scripts/cf_doctor.rb must not run only the hooks_path test.
+  def test_a_deleted_file_with_an_explicit_mapping_is_still_unmapped
+    write("test/cf_doctor_test.rb", "")
+    write("test/cf_doctor_hooks_path_test.rb", "")
+    assert_equal [ :full, %w[scripts/cf_doctor.rb] ],
+                 ChangedTests.selection(@dir, [], deleted: %w[scripts/cf_doctor.rb])
   end
 
   def test_a_renames_old_path_brings_its_own_tests

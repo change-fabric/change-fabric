@@ -55,9 +55,8 @@ module ChangedTests
   #   :docs           every path is markdown outside skills/ and not CHANGE.md
   #   :files          every path maps to a test
   #   :full           anything else, with the unmapped paths
-  # A deleted test file needs no run. Any other deleted path maps only through
-  # EXPLICIT (its basename test may be gone or may never have loaded it), so
-  # it is unmapped otherwise. A rename's old path counts like a changed file:
+  # A deleted test file needs no run. Any other deleted code path is unmapped:
+  # neither its basename test nor its EXPLICIT tests are all of what loaded it. A rename's old path counts like a changed file:
   # its basename and EXPLICIT tests run beside the new path's, and with none
   # it is unmapped.
   def selection(root, paths, deleted: [], renamed_from: [])
@@ -70,10 +69,10 @@ module ChangedTests
 
     code = ->(list) { list.reject { |rel| docs?(rel) } }
     unmapped = code.(paths + renamed_from).select { |rel| for_paths(root, [ rel ]).empty? } +
-               code.(deleted).select { |rel| explicit(root, rel).empty? }
+               code.(deleted)
     return [ :full, unmapped ] unless unmapped.empty?
 
-    files = for_paths(root, paths + renamed_from) | deleted.flat_map { |rel| explicit(root, rel) }
+    files = for_paths(root, paths + renamed_from)
     files |= DOCS_TESTS if all.any? { |rel| docs?(rel) }
     [ :files, files.sort ]
   end
@@ -108,7 +107,7 @@ module ChangedTests
   # The staged changes as selection's keywords: { paths:, deleted:, renamed_from: }.
   # A rename lists its new path under paths and its old one under renamed_from.
   def staged(root)
-    out, status = Open3.capture2('git', '-C', root, 'diff', '--cached', '--name-status', '-M', '--diff-filter=ACMRD')
+    out, status = Open3.capture2('git', '-C', root, '-c', 'core.quotePath=false', 'diff', '--cached', '--name-status', '-M', '--diff-filter=ACMRD')
     changes = { paths: [], deleted: [], renamed_from: [] }
     return changes unless status.success?
 
