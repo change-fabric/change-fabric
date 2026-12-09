@@ -13,9 +13,11 @@ require_relative 'color_browser'
 # needs one, and hands the resulting CSS to a pinned Chromium (ColorBrowser)
 # to parse, cascade and resolve: whatever the browser computes is the
 # answer. This module is policy only now: pairing, the dark-mechanism
-# agreement rule, contrast math and reporting. Never raises on a bad file.
+# agreement rule, contrast math and reporting. Never raises on a bad file,
+# but an infrastructure failure (ChangeDocker::InfraFailure: the container or
+# browser failed) raises instead of reading as a report with no contrast.
 # Exits 0 by default; under --strict, token-file errors or failing contrast
-# pairs exit 1.
+# pairs exit 1; an infrastructure failure exits 3.
 #
 # Full contract: skills/color/SKILL.md.
 module ColorCheck
@@ -37,7 +39,10 @@ module ColorCheck
   # The report boundary: every failure, expected or not, comes back as a
   # Report. Expected cases (a bad --tokens, no docker, a failed compile) get
   # their own message; anything else (a browser start failure, a timeout, a
-  # malformed browser reply) becomes "could not audit: <message>".
+  # malformed browser reply) becomes "could not audit: <message>". The one
+  # exception is ChangeDocker::InfraFailure, which propagates: a container
+  # or browser that failed has said nothing about the file, and an empty
+  # report would read as "nothing to grade".
   def run(root, tokens_override: nil, strict: false, probe: ColorBrowser)
     path = nil
     located = ColorTokens.locate(root, tokens_override)
@@ -53,6 +58,8 @@ module ColorCheck
 
     probed = probe.probe(compiled.css)
     build_report(path, probed, strict)
+  rescue ChangeDocker::InfraFailure
+    raise
   rescue StandardError => e
     error_report(path, "could not audit: #{e.message.to_s.scrub}", strict)
   end
@@ -308,7 +315,12 @@ module ColorCheck
         end
       end
 
-      report = ColorCheck.run(root || '.', tokens_override: tokens, strict:)
+      begin
+        report = ColorCheck.run(root || '.', tokens_override: tokens, strict:)
+      rescue ChangeDocker::InfraFailure => e
+        warn "color_check: infrastructure failure: #{e.message}"
+        exit(3)
+      end
       out.puts(json ? ColorCheck.to_json_report(report) : ColorCheck.render(report))
       exit(report.exit_code)
     end
