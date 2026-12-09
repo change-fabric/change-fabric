@@ -466,6 +466,84 @@ class ResourceProbeTest < Minitest::Test
     end
   end
 
+  def test_relay_sends_no_signal_once_the_child_is_reaped
+    sent = []
+    runner = RP::Runner.new(killer: ->(sig, pid) { sent << [ sig, pid ] })
+    dead = Thread.new { nil }.tap(&:join)
+    queue = Queue.new
+    queue << :TERM << :stop
+    runner.send(:relay, queue, dead, 999_999)
+    assert_empty sent, "a reaped child's pid may be reused, so nothing is sent"
+  end
+
+  # A sample blocked on ps or Docker must not hold the cancel back from the child.
+  def test_cancel_is_forwarded_while_a_sample_is_blocked
+    forwarded = Queue.new
+    entered = Queue.new
+    first = true
+    got = nil
+    tree = Object.new
+    tree.define_singleton_method(:rss_mb) do |_|
+      if first
+        first = false
+        entered << true # the trap is installed before the first sample
+        got = forwarded.pop(timeout: 3) # blocked here until a cancel is forwarded
+      end
+      1.0
+    end
+    disk = Struct.new(:x) { def read(_) = { free_gb: 1.0, used_gb: 1.0 } }.new
+    Thread.new { Process.kill("TERM", Process.pid) if entered.pop(timeout: 3) }
+    RP::Runner.new(tree: tree, disk: disk, interval: 0.05, killer: ->(sig, _pid) { forwarded << sig })
+              .run([ RbConfig.ruby, "-e", "sleep 1.5" ], root: @root, cwd: @root)
+    assert_equal "TERM", got, "the cancel must reach the child while sampling is blocked"
+  end
+
+  # Every signal queued before :stop is forwarded while the child lives.
+  def test_relay_drains_queued_signals_to_a_live_child
+    sent = []
+    runner = RP::Runner.new(killer: ->(sig, pid) { sent << [ sig, pid ] })
+    live = Thread.new { sleep }
+    queue = Queue.new
+    queue << "TERM" << :stop
+    runner.send(:relay, queue, live, 4242)
+    assert_equal [ [ "TERM", 4242 ] ], sent
+  ensure
+    live&.kill
+  end
+
+  # A Thread#join in trap context can lose its wakeup (the CI hang), so the
+  # descendant lookup must not run inside the trap. Mutex#lock raises there.
+  def test_cancel_lookup_does_not_run_inside_the_trap
+    disk = Struct.new(:x) { def read(_) = { free_gb: 1.0, used_gb: 1.0 } }.new
+    tree = Struct.new(:x) do
+      def rss_mb(_) = 1.0
+      def descendants(_) = Mutex.new.synchronize { [] }
+    end.new
+    Thread.new { sleep 0.2; Process.kill("TERM", Process.pid) }
+    res = RP::Runner.new(tree: tree, disk: disk, interval: 0.05)
+                    .run([ RbConfig.ruby, "-e", "sleep 5" ], root: @root, cwd: @root)
+    assert_equal "TERM", res[:signal]
+  end
+
+  # A descendant lookup that never returns must not stop the cancel reaching the child.
+  def test_cancel_with_a_stuck_descendant_lookup_still_ends_the_child
+    script = <<~RUBY
+      require #{File.expand_path('../scripts/resource_probe', __dir__).inspect}
+      rp = ResourceProbe
+      disk = Struct.new(:x) { def read(_) = { free_gb: 1.0, used_gb: 1.0 } }.new
+      tree = Struct.new(:x) { def rss_mb(_) = 1.0; def descendants(_) = sleep }.new
+      Thread.new { sleep 0.2; Process.kill("TERM", Process.pid) }
+      res = rp::Runner.new(tree: tree, disk: disk, interval: 0.05)
+                      .run([ RbConfig.ruby, "-e", "sleep 30" ], root: Dir.pwd, cwd: Dir.pwd)
+      print res[:signal]
+    RUBY
+    out, = Open3.capture2(RbConfig.ruby, "-e", "pid = spawn(RbConfig.ruby, '-e', ARGV[0], out: $stdout, pgroup: true)
+      deadline = Time.now + 6
+      sleep 0.05 until Process.wait(pid, Process::WNOHANG) || Time.now > deadline
+      Process.kill('KILL', -pid) && print('HUNG') if Time.now > deadline", script, chdir: @root)
+    assert_equal "TERM", out, "runner must finish within the cancel lookup bound"
+  end
+
   def test_runner_missing_command_is_127
     res = RP::Runner.new.run([ "/nonexistent/cf-probe-cmd" ], root: @root, cwd: @root)
     assert_equal 127, res[:exit]
