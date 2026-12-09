@@ -106,6 +106,22 @@ class ChangeDockerTest < Minitest::Test
     assert_equal 1, calls.size
   end
 
+  # A 400 whose body is only a DOM event name is the page failing, not our
+  # script, so it gets its own class; a 400 with a message stays plain.
+  def test_run_function_raises_page_event_on_a_400_with_a_bare_event_body
+    [ "Event", "ErrorEvent\n", "[object Event]" ].each do |body|
+      session, calls = scripted_session(http_response(Net::HTTPBadRequest, "400", body), ok_response)
+      error = assert_raises(ChangeDocker::Browserless::PageEvent) { session.run_function("code") }
+      assert_match(/400/, error.message)
+      assert_equal 1, calls.size
+    end
+    [ "Error: Event handler missing", "boom", "TypeError: x is not a function" ].each do |body|
+      session, = scripted_session(http_response(Net::HTTPBadRequest, "400", body), ok_response)
+      error = assert_raises(RuntimeError) { session.run_function("code") }
+      refute_kind_of ChangeDocker::Browserless::PageEvent, error, body
+    end
+  end
+
   # A full queue never started the job, so it gets its own class: the
   # testcases lane retries it with backoff and does not count it as an attempt.
   def test_run_function_raises_queue_rejected_on_a_429_or_503

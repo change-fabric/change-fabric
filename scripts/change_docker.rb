@@ -668,6 +668,15 @@ module ChangeDocker
 
     QUEUE_REJECTION_CODES = %w[429 503].freeze
 
+    # A 400 whose whole body is a DOM event's class name ("Event",
+    # "ErrorEvent"): the page or browser raised a bare event, such as a
+    # crashed target or a failed resource load, and browserless stringified
+    # it. A script of ours that throws sends an Error with a message instead.
+    # Its own class so a caller whose module is a pure replay can re-run it.
+    class PageEvent < RuntimeError; end
+
+    PAGE_EVENT_BODY = /\A\[?(?:object )?(?:[A-Z][A-Za-z]*)?Event\]?\s*\z/
+
     # The client read timeout for a call with browserless timeout `ms`: the
     # default call keeps its 120 s, a longer one waits 5 s past the server.
     def self.read_timeout_s(ms) = [ 120, (ms / 1000.0).ceil + 5 ].max
@@ -687,6 +696,7 @@ module ChangeDocker
         failure = "browserless /function failed: #{response.code} #{response.body}"
         raise TimedOut, failure if response.code.to_s == '408'
         raise QueueRejected, failure if QUEUE_REJECTION_CODES.include?(response.code.to_s)
+        raise PageEvent, failure if response.code.to_s == '400' && response.body.to_s.match?(PAGE_EVENT_BODY)
         raise failure
       end
 
