@@ -49,8 +49,10 @@ class RoastScopeTest < Minitest::Test
     FileUtils.remove_entry(@dir)
   end
 
+  # --backend api pins the fake HTTP path: the flag beats CF_ROAST_BACKEND, and
+  # auto would probe the host's real codex CLI.
   def run_cli(*args, http: Http.new("200"))
-    code = Roast::Cli.run([ "--brief", @brief, "--shot", @shot, "--cache", File.join(@dir, ".cache"), "--out-dir", @roast,
+    code = Roast::Cli.run([ "--brief", @brief, "--shot", @shot, "--cache", File.join(@dir, ".cache"), "--out-dir", @roast, "--backend", "api",
                             "--audience", "Buyers", "--purpose", "See the app", *args ], out: @out, http: http)
     [ code, http ]
   end
