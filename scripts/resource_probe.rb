@@ -34,6 +34,7 @@ module ResourceProbe
   RAISE_RATIO = 1.25
   DECAY = 0.9
   SAMPLE_INTERVAL = 1.0
+  CANCEL_LOOKUP_TIMEOUT = 2.0
   FORWARDED_SIGNALS = %w[INT TERM HUP].freeze
   # Flags whose value is a credential; -u and --user take user:password (curl, others).
   SECRET_FLAG = Regexp.union(/\A--?[\w-]*(token|secret|password|passwd|apikey|api-key|key|auth|credential)[\w-]*\z/i, /\A(-u|--user|--proxy-user)\z/i)
@@ -291,11 +292,16 @@ module ResourceProbe
                   docker_disk_delta_gb: [ docker&.disk_gb.to_f - docker0[:disk], 0.0 ].max.round(2))
     end
 
+    # The trap only records the signal: a Thread#join inside a trap handler (as
+    # Open3.capture2 does) can miss its wakeup and block forever, so the relay,
+    # which shells out to ps, runs here in the loop instead.
     def sample_until_exit(pid, docker)
-      old = FORWARDED_SIGNALS.to_h { |s| [ s, Signal.trap(s) { forward(s, pid) } ] }
+      pending = []
+      old = FORWARDED_SIGNALS.to_h { |s| [ s, Signal.trap(s) { pending << s } ] }
       stats = { peak_rss_mb: 0.0, docker_mem_peak_mb: 0.0, samples: 0 }
       waiter = Thread.new { Process.wait2(pid).last }
       loop do
+        forward(pending.shift, pid) until pending.empty?
         sample(pid, stats, docker)
         break if waiter.join(@interval)
       end
@@ -315,12 +321,24 @@ module ResourceProbe
     # Stays in the terminal's process group (a separate group would be stopped by
     # SIGTTIN on input), so a cancel is relayed to the child and its workers by pid.
     def forward(signal, pid)
-      pids = @tree.respond_to?(:descendants) ? @tree.descendants(pid) : []
-      (pids + [ pid ]).each do |target|
+      (cancel_targets(pid) + [ pid ]).each do |target|
         Process.kill(signal, target)
       rescue SystemCallError
         nil
       end
+    end
+
+    # Descendants of pid, or none when the lookup outlasts CANCEL_LOOKUP_TIMEOUT:
+    # a stuck ps must not stop the cancel reaching the child itself.
+    def cancel_targets(pid)
+      return [] unless @tree.respond_to?(:descendants)
+
+      lookup = Thread.new { @tree.descendants(pid) }
+      lookup.report_on_exception = false
+      return lookup.value if lookup.join(CANCEL_LOOKUP_TIMEOUT)
+
+      lookup.kill
+      []
     end
   end
 
