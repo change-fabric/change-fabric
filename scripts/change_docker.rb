@@ -266,7 +266,6 @@ module ChangeDocker
     ok ? out.strip : nil
   end
 
-  # True when `docker rm -f` finished cleanly within the bound.
   # True when the container is gone: `docker rm -f` finished cleanly, or
   # reported that no such container exists (the deadline hit during a pull,
   # before anything was created). A hung or otherwise failed rm is false.
