@@ -72,6 +72,25 @@ class HangWatchdogPerTestTest < Minitest::Test
     refute_includes out, "INCOMPLETE"
   end
 
+  # A detached start whose container never leaves Created must end on its
+  # own start bound with InfraFailure, past the 1 s per-test limit.
+  def test_a_detached_start_reaches_its_own_failure_before_the_watchdog
+    File.write(File.join(@dir, "docker"),
+               "#!/bin/sh\necho \"$*\" >> \"$FAKE_LOG\"\n[ \"$1\" = inspect ] && echo created\nexit 0\n")
+    lib = File.expand_path("../scripts/change_docker", __dir__)
+    out, status = run_tests(<<~RUBY.tr("\n", ";"))
+      def test_stuck_start
+      require #{lib.inspect}
+      ChangeDocker.start_detached(%w[docker run -d --name cf-qa-wd img], name: "cf-qa-wd", timeout: 1, start_timeout: 2, cleanup_timeout: 1, grace: 0.2)
+      rescue ChangeDocker::InfraFailure => e
+      puts "RAISED=" + e.message.lines.first
+      end
+    RUBY
+    assert_equal 0, status.exitstatus, out
+    assert_includes out, "RAISED=INFRA_FAILURE: container cf-qa-wd stayed created past 2s"
+    refute_includes out, "INCOMPLETE"
+  end
+
   def test_tests_inside_the_limit_pass_untouched
     out, status = run_tests("def test_quick = assert(true); def test_also_quick = sleep(0.2)", timeout: "2")
     assert_equal 0, status.exitstatus, out

@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "minitest/autorun"
+require_relative "require_docker"
 require "stringio"
 require "tmpdir"
 require_relative "../scripts/diagram_lint"
@@ -144,7 +145,7 @@ class DiagramMeasureTest < Minitest::Test
   end
 
   def test_real_browserless_full_box_matches_static
-    skip "docker not available" unless ChangeDocker.available?
+    require_docker!
 
     body = %(<text id="mid" x="200" y="100" font-family="sans-serif" font-size="14" text-anchor="middle">Submit order</text>) +
            %(<text id="two" x="200" y="150" font-family="sans-serif" font-size="14" text-anchor="middle"><tspan x="200">Line one</tspan><tspan x="200" dy="17">Line two</tspan></text>)
@@ -161,7 +162,7 @@ class DiagramMeasureTest < Minitest::Test
   end
 
   def test_real_browserless_measures_text
-    skip "docker not available" unless ChangeDocker.available?
+    require_docker!
 
     d = doc
     widths = DiagramMeasure::Browserless.new(cache_dir: @dir).widths(d)

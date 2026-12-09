@@ -127,8 +127,108 @@ module ChangeDocker
     "#{argv.first(2).join(' ')} did not answer within #{format('%g', timeout)}s; is the Docker daemon running?"
   end
 
+  # Whether the daemon answers `docker info` within the bound. Cheap and
+  # uncached; production callers use it. The stronger start-and-exit check is
+  # container_start_status, for the test suite and a preflight.
   def available?(timeout: PROBE_TIMEOUT)
     probe('docker', 'info', timeout: timeout).last
+  end
+
+  # Bound on the start-and-exit probe container.
+  START_PROBE_TIMEOUT = 30
+  # Images the suite already pulls, smallest first. The first one present
+  # locally is probed; in CI with none present, the first is pulled.
+  PROBE_IMAGES = -> { [ NODE_IMAGE, FFMPEG_IMAGE, BROWSERLESS_IMAGE ] }
+
+  # Whether a container can actually start here, cached once per process
+  # whatever the arguments (reset_container_start_status! clears it):
+  #   :ok           a probe container started and exited
+  #   :no_daemon    `docker info` did not answer
+  #   :cannot_start the daemon answered but the probe did not start and exit,
+  #                 or (CI only) the probe image could not be pulled
+  #   :unverified   local only: no probe image is present and a local run
+  #                 never pulls, so only `docker info` was checked; printed once
+  def container_start_status(ci: ENV.key?('CI'), start_timeout: START_PROBE_TIMEOUT,
+                             pull_timeout: size_seconds(:moderate))
+    @container_start_status ||= compute_start_status(ci, start_timeout, pull_timeout)
+  end
+
+  def reset_container_start_status! = @container_start_status = nil
+
+  def compute_start_status(ci, start_timeout, pull_timeout)
+    return :no_daemon unless available?
+
+    image = PROBE_IMAGES.call.find { |img| probe('docker', 'image', 'inspect', img, stderr: false).last }
+    if image.nil? && !ci
+      # A Docker test that then fails is the expected local signal of a daemon
+      # that answers but cannot start containers; this notice names the fix.
+      warn "[cf] Docker is unverified: no probe image present; pull #{PROBE_IMAGES.call.first} " \
+           'to verify container starts (docker info answered; a local run never pulls)'
+      return :unverified
+    end
+    image ||= pull_probe_image(pull_timeout)
+    return :cannot_start unless image
+
+    start_probe(image, start_timeout) ? :ok : :cannot_start
+  end
+
+  # CI only: pulls the smallest probe image under its own deadline. Returns
+  # the image, or nil when the pull failed or was killed.
+  def pull_probe_image(pull_timeout)
+    image = PROBE_IMAGES.call.first
+    extend_test_limit(pull_timeout + ChangeProcess::KILL_GRACE_SECONDS)
+    result = ChangeProcess.run(Shellwords.join([ 'docker', 'pull', image ]), env: ENV.to_h, chdir: Dir.pwd,
+                                                                             timeout: pull_timeout, grace: 1)
+    result.success? ? image : nil
+  rescue SystemCallError
+    nil
+  end
+
+  def start_probe(image, start_timeout)
+    name = "cf-probe-#{run_id}-#{SecureRandom.hex(3)}"
+    argv = [ 'docker', 'run', '--rm', '--pull', 'never', '--name', name, '--entrypoint', 'true', image ]
+    bounded(argv, name: name, timeout: start_timeout, start_timeout: start_timeout, cleanup_timeout: 10,
+                  grace: 1).success?
+  end
+
+  # Raised when a detached container start was killed at its deadline or its
+  # container never reached running; the message starts INFRA_FAILURE.
+  class InfraFailure < RuntimeError; end
+
+  # Starts a detached container (`docker run -d`) under a deadline, then
+  # requires `docker inspect` to see it running within `start_timeout`.
+  # Either bound passing removes the container (bounded) and raises
+  # InfraFailure. Returns [output, ChangeProcess::Result] of the client call.
+  def start_detached(argv, name:, env: {}, size: :moderate, timeout: nil, start_timeout: START_TIMEOUT,
+                     cleanup_timeout: CLEANUP_TIMEOUT, grace: ChangeProcess::KILL_GRACE_SECONDS)
+    timeout ||= size_seconds(size)
+    extend_test_limit(timeout + grace + start_timeout + cleanup_timeout)
+    result = ChangeProcess.run(Shellwords.join(with_labels(argv)), env: ENV.to_h.merge(env), chdir: Dir.pwd,
+                                                                   timeout: timeout, grace: grace)
+    detached_failure!(name, "deadline #{format('%g', timeout)}s (size #{size}) passed", result,
+                      cleanup_timeout) if result.timed_out
+    return [ result.output, result ] unless result.success?
+
+    state = wait_running(name, start_timeout)
+    detached_failure!(name, "container #{name} stayed #{state || 'absent'} past #{format('%g', start_timeout)}s",
+                      result, cleanup_timeout) unless state == 'running'
+    [ result.output, result ]
+  end
+
+  def wait_running(name, start_timeout)
+    deadline = ChangeProcess.now + start_timeout
+    loop do
+      state = container_state(name)
+      return state if state && state != 'created'
+      return state if ChangeProcess.now >= deadline
+
+      sleep [ INSPECT_INTERVAL, start_timeout / 4.0 ].min
+    end
+  end
+
+  def detached_failure!(name, reason, result, cleanup_timeout)
+    remove_container(name, cleanup_timeout)
+    raise InfraFailure, infra_failure(result, reason, cleanup_timeout).output
   end
 
   # Runs a one-shot container to completion and returns [stdout+stderr, ok?].
@@ -145,16 +245,28 @@ module ChangeDocker
   # the run passed, failed, or was killed (INFRA_FAILURE).
   def run(network:, image:, args:, env: {}, mounts: {}, name: nil, user: nil, workdir: nil, entrypoint: nil,
           size: :moderate, timeout: nil)
-    if native?
-      return Open3.capture2e(child_env(env), *run_command(network: network, image: image, args: args, env: env,
-                                                          mounts: mounts, name: name, user: user, workdir: workdir,
-                                                          entrypoint: entrypoint, inline_env: false))
-    end
-
-    name ||= test_container_name
+    name ||= test_container_name unless native?
     argv = run_command(network: network, image: image, args: args, env: env, mounts: mounts, name: name, user: user,
                        workdir: workdir, entrypoint: entrypoint, inline_env: false)
-    result = bounded(argv, name: name, env: child_env(env), size: size, timeout: timeout)
+    run_argv(argv, env: child_env(env), size: size, timeout: timeout)
+  end
+
+  # Runs an argv from run_command under the same deadline as `run`, for a
+  # caller that builds the argv itself. A docker argv without --name gets a
+  # cf-test name so the deadline can remove its container; a native argv
+  # (its trailing options hash dropped) runs in its own process group under
+  # the size-class deadline. Returns [output, ChangeProcess::Result].
+  def run_argv(argv, env: {}, size: :moderate, timeout: nil)
+    argv = argv.reject { |a| a.is_a?(Hash) }
+    if argv.first == 'docker' && %w[run create].include?(argv[1])
+      name = argv[argv.index('--name') + 1] if argv.include?('--name')
+      argv = argv[0..1] + [ '--name', name = test_container_name ] + argv[2..] unless name
+      result = bounded(argv, name: name, env: env, size: size, timeout: timeout)
+    else
+      timeout ||= size_seconds(size)
+      extend_test_limit(timeout + ChangeProcess::KILL_GRACE_SECONDS)
+      result = ChangeProcess.run(Shellwords.join(argv), env: ENV.to_h.merge(env), chdir: Dir.pwd, timeout: timeout)
+    end
     [ result.output, result ]
   end
 
@@ -162,6 +274,10 @@ module ChangeDocker
   # stuck start (INFRA_FAILURE). A lane must read that as a failure, never as
   # a pass, an empty result, or "nothing found".
   def killed?(status) = status.is_a?(ChangeProcess::Result) && status.infra_failure?
+
+  # Removes a named container with the bounded cleanup, for callers outside
+  # this module. True when `docker rm -f` finished cleanly.
+  def remove(name) = remove_container(name, CLEANUP_TIMEOUT)
 
   # Deadline classes for a container call, after Bazel's test sizes: short
   # 60 s, moderate 300 s (ffmpeg, browserless renders), long 900 s, eternal
@@ -482,7 +598,7 @@ module ChangeDocker
       session.wait_ready or raise 'browserless did not become ready'
       yield session
     ensure
-      Open3.capture2e('docker', 'rm', '-f', name)
+      remove_container(name, CLEANUP_TIMEOUT)
     end
   end
 
@@ -543,7 +659,8 @@ module ChangeDocker
   class PortBindFailed < RuntimeError; end
 
   def run_browserless_start(argv, token)
-    out, status = Open3.capture2e({ 'TOKEN' => token.to_s }, *argv)
+    name = argv[argv.index('--name') + 1]
+    out, status = start_detached(argv, name: name, env: { 'TOKEN' => token.to_s }, size: :moderate)
     return if status.success?
 
     message = "failed to start browserless container: #{out.strip}"
@@ -562,7 +679,7 @@ module ChangeDocker
       yield port
       port
     rescue PortBindFailed
-      Open3.capture2e('docker', 'rm', '-f', name)
+      remove_container(name, CLEANUP_TIMEOUT)
       retry if attempt < PORT_START_ATTEMPTS
       raise
     end

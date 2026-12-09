@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "minitest/autorun"
+require_relative "require_docker"
 require "tmpdir"
 require "json"
 require "socket"
@@ -71,9 +72,9 @@ class ChangeLaneTestcasesPlaywrightDockerTest < Minitest::Test
   JS
 
   def setup
-    skip "docker not available" unless ChangeDocker.available?
+    require_docker!
     @modules = install_playwright
-    skip "could not install @playwright/test #{PLAYWRIGHT_VERSION}" unless @modules
+    flunk "could not install @playwright/test #{PLAYWRIGHT_VERSION}" unless @modules
     @server = TCPServer.new("0.0.0.0", 0)
     @port = @server.addr[1]
     @thread = Thread.new { serve }

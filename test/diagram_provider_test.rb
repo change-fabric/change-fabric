@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "minitest/autorun"
+require_relative "require_docker"
 require "tmpdir"
 require "stringio"
 require_relative "../scripts/diagram_lint"
@@ -60,7 +61,7 @@ class DiagramProviderTest < Minitest::Test
   end
 
   def styled(name)
-    skip "docker not available" unless StyledMeasurer.available?
+    require_docker!
     self.class.warm
     lint_source(STYLED.fetch(name), measurer: StyledMeasurer.new)
   end

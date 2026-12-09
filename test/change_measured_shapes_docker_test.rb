@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "minitest/autorun"
+require_relative "require_docker"
 require "json"
 require_relative "../scripts/change_docker"
 require_relative "../scripts/change_flow_compiler"
@@ -16,7 +17,7 @@ class ChangeMeasuredShapesDockerTest < Minitest::Test
   PAGES = File.expand_path("fixtures/measured", __dir__)
 
   def setup
-    skip "docker not available" unless ChangeDocker.available?
+    require_docker!
   end
 
   # Runs the named case against the good and the bad page in one browser.

@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "minitest/autorun"
+require_relative "require_docker"
 require "tmpdir"
 require "json"
 require_relative "../scripts/change_config"
@@ -28,7 +29,7 @@ class ChangeTestcasesEvidenceDockerTest < Minitest::Test
   YAML
 
   def setup
-    skip "docker not available" unless ChangeDocker.available?
+    require_docker!
   end
 
   def test_checkpoints_land_in_the_attempt_dir

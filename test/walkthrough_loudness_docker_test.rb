@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "minitest/autorun"
+require_relative "require_docker"
 require "fileutils"
 require "json"
 require "open3"
@@ -19,7 +20,7 @@ class WalkthroughLoudnessDockerTest < Minitest::Test
   TOTAL_MS = 20_000
 
   def setup
-    skip "docker not available" unless ChangeDocker.available?
+    require_docker!
     @dir = Dir.mktmpdir
   end
 
@@ -41,7 +42,7 @@ class WalkthroughLoudnessDockerTest < Minitest::Test
 
   def make!(args)
     out, status = ffmpeg([ "-hide_banner", "-v", "error", "-y" ] + args)
-    skip "could not make fixtures: #{out.lines.last(3).join}" unless status.success?
+    flunk "could not make fixtures: #{out.lines.last(3).join}" unless status.success?
   end
 
   # A tone 20 dB quieter for its second half: low crest factor, so the gain

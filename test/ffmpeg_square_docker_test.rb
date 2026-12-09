@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "minitest/autorun"
+require_relative "require_docker"
 require "fileutils"
 require "open3"
 require "tmpdir"
@@ -17,7 +18,7 @@ class FfmpegSquareDockerTest < Minitest::Test
   PHYS = [ 7839, 7807 ].freeze
 
   def setup
-    skip "docker not available" unless ChangeDocker.available?
+    require_docker!
     @dir = Dir.mktmpdir
   end
 

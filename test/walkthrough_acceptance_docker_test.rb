@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "minitest/autorun"
+require_relative "require_docker"
 require "fileutils"
 require "json"
 require "open3"
@@ -23,7 +24,7 @@ class WalkthroughAcceptanceDockerTest < Minitest::Test
   STAGE = File.read(File.join(ACCEPTANCE, "screens", "stage.html"))
 
   def setup
-    skip "docker not available" unless ChangeDocker.available?
+    require_docker!
     @dir = Dir.mktmpdir
     @board = WalkthroughStoryboard.load(File.join(ACCEPTANCE, "board.json"))
   end

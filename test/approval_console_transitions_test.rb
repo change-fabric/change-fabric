@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "minitest/autorun"
+require_relative "require_docker"
 require "json"
 require "open3"
 require "timeout"
@@ -20,7 +21,7 @@ class ApprovalConsoleTransitionsTest < Minitest::Test
   SCRIPT = File.expand_path("approval_console_transitions.mjs", __dir__)
 
   def setup
-    skip "docker not available" unless ChangeDocker.available?
+    require_docker!
   end
 
   def self.start_preview

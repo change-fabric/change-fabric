@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "minitest/autorun"
+require_relative "require_docker"
 require "open3"
 require "tmpdir"
 require_relative "../scripts/change_docker"
@@ -20,7 +21,7 @@ class WalkthroughTransitionDockerTest < Minitest::Test
   BLUE = [ 0, 0, 255 ].freeze
 
   def setup
-    skip "docker not available" unless ChangeDocker.available?
+    require_docker!
   end
 
   # rgb24 frames of A then B through one xfade, planar RGB so no chroma

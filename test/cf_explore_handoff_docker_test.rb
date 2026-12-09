@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "minitest/autorun"
+require_relative "require_docker"
 require "tmpdir"
 require "json"
 require "socket"
@@ -32,7 +33,7 @@ class CfExploreHandoffDockerTest < Minitest::Test
   HTML
 
   def setup
-    skip "docker not available" unless ChangeDocker.available?
+    require_docker!
     skip "node not available" unless system("node", "--version", out: File::NULL, err: File::NULL)
     @env = ENV.to_h.slice("CI", "GITHUB_ACTIONS", "CF_QA_SESSIONS_DIR", "CF_EXPLORE_MEDIA")
     %w[CI GITHUB_ACTIONS].each { |name| ENV.delete(name) }

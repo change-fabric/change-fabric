@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "minitest/autorun"
+require_relative "require_docker"
 require "open3"
 require "tmpdir"
 require_relative "../scripts/walkthrough_storyboard"
@@ -127,7 +128,7 @@ class WalkthroughInsetTest < Minitest::Test
   # Ten flat gray frames with a red square; the inset shows a magnified red
   # region at the corner only inside its window. Runs the pinned FFmpeg.
   def test_composite_in_container
-    skip "docker not available" unless ChangeDocker.available?
+    require_docker!
 
     Dir.mktmpdir do |dir|
       gen = ChangeDocker.run_command(network: "none", image: ChangeDocker::FFMPEG_IMAGE, mounts: { dir => "/w" }, workdir: "/w",

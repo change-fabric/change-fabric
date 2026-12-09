@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "minitest/autorun"
+require_relative "require_docker"
 require "json"
 require_relative "../scripts/change_docker"
 require_relative "../scripts/change_flow_compiler"
@@ -18,7 +19,7 @@ class ChangeFlowWaitsDockerTest < Minitest::Test
   HTML
 
   def setup
-    skip "docker not available" unless ChangeDocker.available?
+    require_docker!
   end
 
   def run_steps(steps)

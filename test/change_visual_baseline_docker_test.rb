@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "minitest/autorun"
+require_relative "require_docker"
 require "json"
 require "tmpdir"
 require "fileutils"
@@ -20,7 +21,7 @@ class ChangeVisualBaselineDockerTest < Minitest::Test
   HTML
 
   def setup
-    skip "docker not available" unless ChangeDocker.available?
+    require_docker!
   end
 
   # Runs the steps against a page and judges them against `root`'s baselines.

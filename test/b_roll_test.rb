@@ -64,6 +64,18 @@ class BRollTest < Minitest::Test
 
   # -- model and cost ------------------------------------------------------
 
+  # Renders can be long: the default runner bounds ffmpeg and ffprobe with
+  # the :long class, not the :moderate default.
+  def test_the_default_docker_runner_uses_the_long_size_class
+    seen = nil
+    original = ChangeDocker.method(:run_argv)
+    ChangeDocker.define_singleton_method(:run_argv) { |argv, **opts| (seen = opts) and [ "", argv ] }
+    BRoll::DEFAULT_DOCKER.call(%w[docker run img])
+    assert_equal({ size: :long }, seen)
+  ensure
+    ChangeDocker.define_singleton_method(:run_argv, original)
+  end
+
   def test_default_model_is_live_omni
     assert_equal "gemini-omni-1.1-flash", BRoll::MODEL unless ENV["CF_BROLL_MODEL"]
   end

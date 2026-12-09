@@ -349,6 +349,35 @@ class CfExploreHandoffTest < Minitest::Test
     assert_equal "file 'frames/000003.jpg'", list.lines.last.strip, "the last frame is repeated so its duration counts"
   end
 
+  # A fake docker whose encode hangs: the bounded path kills it at the
+  # injected limit, run_docker raises, and no video is produced even though
+  # a partial output file was already on disk.
+  def test_a_hung_encode_is_killed_and_never_yields_a_video
+    dir = make_session
+    FileUtils.mkdir_p(File.join(dir, "frames"))
+    File.write(File.join(dir, "frames", "000001.jpg"), "jpg")
+    File.write(File.join(dir, ".session-tmp.webm"), "partial")
+    bin = Dir.mktmpdir("cf-fake-docker")
+    File.write(File.join(bin, "docker"), "#!/bin/sh\n[ \"$1\" = run ] && exec sleep 30\nexit 0\n")
+    File.chmod(0o755, File.join(bin, "docker"))
+    old_path = ENV.fetch("PATH")
+    ENV["PATH"] = "#{bin}:#{old_path}"
+    old = CfExploreMedia::VIDEO_TIMEOUT_S
+    CfExploreMedia.send(:remove_const, :VIDEO_TIMEOUT_S)
+    CfExploreMedia.const_set(:VIDEO_TIMEOUT_S, 1)
+    started = Time.now
+    path, note = CfExploreMedia.video(dir, frames: [ { "t" => 0, "file" => "frames/000001.jpg" } ], shots: [])
+    assert_operator Time.now - started, :<, 15
+    assert_nil path
+    assert_match(/\ANo video: INFRA_FAILURE: deadline 1s/, note)
+    refute_path_exists File.join(dir, "session.webm")
+  ensure
+    ENV["PATH"] = old_path
+    CfExploreMedia.send(:remove_const, :VIDEO_TIMEOUT_S)
+    CfExploreMedia.const_set(:VIDEO_TIMEOUT_S, old)
+    FileUtils.rm_rf(bin)
+  end
+
   def test_the_video_runs_in_the_pinned_ffmpeg_container_with_no_network
     dir = make_session
     FileUtils.mkdir_p(File.join(dir, "frames"))

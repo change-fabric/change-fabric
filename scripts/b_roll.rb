@@ -49,7 +49,8 @@ module BRoll
   POLL_TIMEOUT = 300
   MIN_PROBE_SECONDS = 0.5
   WORK = '/work'
-  DEFAULT_DOCKER = ->(argv) { Open3.capture2e(*argv) }
+  # :long (900 s): a long or high-resolution render can pass :moderate.
+  DEFAULT_DOCKER = ->(argv) { ChangeDocker.run_argv(argv, size: :long) }
 
   module_function
 

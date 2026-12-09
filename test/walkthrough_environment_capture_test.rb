@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "minitest/autorun"
+require_relative "require_docker"
 require "digest"
 require "tmpdir"
 require_relative "../scripts/change_docker"
@@ -15,7 +16,7 @@ class WalkthroughEnvironmentCaptureTest < Minitest::Test
   FIXTURE = File.expand_path("fixtures/walkthrough/desktop", __dir__)
 
   def test_two_captures_produce_identical_frames
-    skip "docker not available" unless ChangeDocker.available?
+    require_docker!
 
     Dir.mktmpdir do |root|
       FileUtils.cp_r("#{FIXTURE}/.", root)
