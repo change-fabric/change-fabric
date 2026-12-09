@@ -886,16 +886,22 @@ module ChangeSchema
     [ 'change_policy.admin_bypass.carve_out_paths must be a list of non-empty glob strings' ]
   end
 
+  # The one shape test for change_policy.required_checks (0.40.0): a list,
+  # possibly empty, of non-empty strings. The validator and ChangePolicy (and
+  # so the merge guard) both ask it, so they cannot disagree.
+  def self.required_checks_valid?(checks)
+    checks.is_a?(Array) && checks.all? { |check| check.is_a?(String) && !check.strip.empty? }
+  end
+
+  def self.required_check_app_id_valid?(id) = id.is_a?(Integer) && id.positive?
+
   # change_policy.required_checks (0.40.0) and required_check_app_id.
   def self.required_checks_errors(policy)
     errors = []
-    if policy.key?('required_checks')
-      checks = policy['required_checks']
-      unless checks.is_a?(Array) && checks.all? { |check| check.is_a?(String) && !check.strip.empty? }
-        errors << 'change_policy.required_checks must be a list of check run names'
-      end
+    if policy.key?('required_checks') && !required_checks_valid?(policy['required_checks'])
+      errors << 'change_policy.required_checks must be a list of check run names'
     end
-    if policy.key?('required_check_app_id') && !(policy['required_check_app_id'].is_a?(Integer) && policy['required_check_app_id'].positive?)
+    if policy.key?('required_check_app_id') && !required_check_app_id_valid?(policy['required_check_app_id'])
       errors << 'change_policy.required_check_app_id must be a positive integer'
     end
     errors

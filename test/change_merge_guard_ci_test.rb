@@ -229,8 +229,14 @@ class ChangeMergeGuardCiTest < Minitest::Test
     assert_nil verdict(policy: policy(required_checks: %w[ci]), protection: FORBIDDEN, runs: [ run_of("ci") ])
   end
 
-  def test_a_malformed_required_checks_fails_closed
-    assert_match(/malformed/, verdict(policy: policy(required_checks: "ci")))
+  MALFORMED_FIX = /malformed.*Fix it on the base branch: required_checks must be a list of check run names \(or \[\] to opt out\) and required_check_app_id a positive integer/
+
+  def test_a_malformed_required_checks_fails_closed_naming_the_fix
+    assert_match MALFORMED_FIX, verdict(policy: policy(required_checks: "ci"))
+  end
+
+  def test_a_malformed_required_check_app_id_fails_closed_naming_the_fix
+    assert_match MALFORMED_FIX, verdict(policy: policy(required_checks: CONTEXTS, required_check_app_id: "15368"))
   end
 
   def test_a_custom_app_id_is_honored
@@ -272,18 +278,23 @@ class ChangeMergeGuardCiTest < Minitest::Test
     assert_nil verdict(waived: true)
   end
 
-  # The API, alias, chained and unreadable forms are denied whatever CI says,
-  # so none of them lands a red head.
-  [
-    "gh api -X PUT repos/acme/widgets/pulls/7/merge",
-    "gh api graphql -f query='mutation { mergePullRequest(input: {pullRequestId: \"x\"}) { clientMutationId } }'",
-    "gh api graphql -F query=@merge.gql",
-    "gh alias set m 'pr merge'",
-    "gh pr merge 7 --squash --match-head-commit #{SHA} && echo done",
-    "bash -c 'gh pr merge 7 --squash'"
-  ].each_with_index do |command, index|
-    define_method("test_the_non_plain_form_#{index}_is_denied_even_with_green_ci") do
-      refute_nil verdict(command: command), "#{command} must be denied"
+  # The API, alias, chained and unreadable forms are denied by the shape check
+  # whatever CI says, so none of them lands a red head. Each asserts its own
+  # shape denial, so a CI deny cannot make it pass.
+  {
+    "rest_put" => [ "gh api -X PUT repos/acme/widgets/pulls/7/merge", /merging through `gh api` or a `gh alias` skips/ ],
+    "graphql_mutation" => [ "gh api graphql -f query='mutation { mergePullRequest(input: {pullRequestId: \"x\"}) { clientMutationId } }'",
+                            /merging through `gh api` or a `gh alias` skips/ ],
+    "graphql_file" => [ "gh api graphql -F query=@merge.gql", /reads its query from a file/ ],
+    "alias_set" => [ "gh alias set m 'pr merge'", /merging through `gh api` or a `gh alias` skips/ ],
+    "chained" => [ "gh pr merge 7 --squash --match-head-commit #{SHA} && echo done", /chained with other commands/ ],
+    "bash_c" => [ "bash -c 'gh pr merge 7 --squash'", /in a form the guard cannot read/ ]
+  }.each do |name, (command, shape)|
+    define_method("test_the_#{name}_form_gets_the_shape_denial_even_with_green_ci") do
+      reason = verdict(command: command)
+      refute_nil reason, "#{command} must be denied"
+      assert_match shape, reason
+      refute_match(/GitHub CI/, reason)
     end
   end
 end

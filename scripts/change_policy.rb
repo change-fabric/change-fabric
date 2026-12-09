@@ -440,7 +440,7 @@ class ChangePolicy
     return [] unless required_checks_declared?
 
     checks = @policy['required_checks']
-    return nil unless checks.is_a?(Array) && checks.all? { |check| check.is_a?(String) && !check.strip.empty? }
+    return nil unless ChangeSchema.required_checks_valid?(checks)
 
     checks.map(&:strip).uniq
   end
@@ -455,7 +455,7 @@ class ChangePolicy
     return ChangeSchema::GITHUB_ACTIONS_APP_ID unless @policy.key?('required_check_app_id')
 
     id = @policy['required_check_app_id']
-    id.is_a?(Integer) && id.positive? ? id : nil
+    ChangeSchema.required_check_app_id_valid?(id) ? id : nil
   end
 
   # change_policy.admin_bypass.carve_out_paths (0.26.0): the glob list, [] when unset.

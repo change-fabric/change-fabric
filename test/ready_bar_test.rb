@@ -16,7 +16,7 @@ require_relative "../scripts/cf_project_identity"
 class ReadyBarTest < Minitest::Test
   HEAD = "a" * 40
   PR = "https://github.com/acme/widgets/pull/7"
-  READY_PR = { state: "OPEN", ci: "passed", clean: true, unresolved_threads: 0, head: HEAD, base: "main" }.freeze
+  READY_PR = { state: "OPEN", clean: true, unresolved_threads: 0, head: HEAD, base: "main" }.freeze
 
   def setup
     @root = Dir.mktmpdir

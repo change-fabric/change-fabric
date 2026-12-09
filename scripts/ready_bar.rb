@@ -17,7 +17,7 @@ require_relative 'triage/gh_live'
 # ci_local PASS is a pre-push convenience and never meets the bar.
 module ReadyBar
   # The facts the bar reads, each a lambda so a test can supply them:
-  #   pr:          url -> { state:, ci:, clean:, unresolved_threads:, head:, base: }
+  #   pr:          url -> { state:, clean:, unresolved_threads:, head:, base: }
   #   commit_ci:   (root, sha, policy, base) -> 'passed', or what is unmet ('failed: ...', 'pending: ...', 'none', 'unknown')
   #   change_pass: (root, sha, profile, apps, policy) -> true when cf:change passed at sha, judged as the
   #                guard does: proofs at the policy's level against its approval_pins
@@ -121,7 +121,7 @@ module ReadyBar
     raise ChangePrFacts::Unreadable, "not a pull request URL: #{url}" unless number
 
     facts = Triage::GhLive.new.pr(host == 'github.com' ? "#{owner}/#{name}" : "#{host}/#{owner}/#{name}", number)
-    { state: facts.state, ci: facts.ci, clean: facts.clean, unresolved_threads: facts.unresolved_threads, head: head[:sha], base: head[:base] }
+    { state: facts.state, clean: facts.clean, unresolved_threads: facts.unresolved_threads, head: head[:sha], base: head[:base] }
   end
 
   # GitHub CI at `sha` under the merge guard's rule (RequiredCi): each required

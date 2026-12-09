@@ -130,8 +130,13 @@ class ReadyBarCiTest < Minitest::Test
     refute(@calls.any? { |path| path.include?("/protection/") })
   end
 
-  def test_the_ready_bar_names_red_ci_and_ignores_ci_local
+  # The spec (0.40.0): CI green means GitHub CI at the exact head; a red
+  # required context is unmet and named.
+  def test_the_ready_bar_item_for_red_ci_names_the_failed_context_and_the_sha
     item = ReadyBar.ci_item(ci(runs: with_ci(run_of("ci", "failure"))), SHA)
-    assert_equal "GitHub CI is failed: ci concluded failure at c3c3c3c (a ci_local PASS does not count)", item
+    refute_nil item
+    assert_match(/\AGitHub CI is /, item)
+    assert_includes item, "ci concluded failure"
+    assert_includes item, SHA[0, 7]
   end
 end

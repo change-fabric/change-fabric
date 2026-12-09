@@ -398,7 +398,8 @@ class ChangeMergeGuard
     app_id = policy.required_check_app_id
     if pinned.nil? || app_id.nil?
       return "#{ci_kind} into '#{base}' is gated: the base CHANGE.md change_policy.required_checks or required_check_app_id is malformed, " \
-             "so GitHub CI cannot be judged and the guard fails closed. #{escape_note}"
+             "so GitHub CI cannot be judged and the guard fails closed. Fix it on the base branch: required_checks must be a list of " \
+             "check run names (or [] to opt out) and required_check_app_id a positive integer. #{escape_note}"
     end
 
     verdict = ci_verdict(base, sha, pinned, app_id, policy.required_checks_declared?)
