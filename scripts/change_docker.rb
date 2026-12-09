@@ -8,6 +8,8 @@ require 'json'
 require 'uri'
 require 'yaml'
 require_relative 'change_local_tls'
+require_relative 'change_process'
+require 'shellwords'
 
 # Ephemeral-container plumbing shared by every lane, holding the cf:docker
 # doctrine in one place: every runner image is digest-pinned, every container is
@@ -100,11 +102,32 @@ module ChangeDocker
 
   def native? = runner == :native
 
-  def available?
-    _out, status = Open3.capture2e('docker', 'info')
-    status.success?
-  rescue StandardError
-    false
+  # A hung daemon never answers `docker info`; every daemon probe runs under
+  # this bound so a test or lane fails fast instead of hanging.
+  PROBE_TIMEOUT = 10
+
+  # Runs one docker CLI probe through ChangeProcess with a deadline, killing
+  # its process group on timeout. Returns [output, ok?]; a timeout warns with
+  # the probe's name and bound and returns ['', false]. stderr: false drops
+  # stderr so JSON output stays parseable.
+  def probe(*argv, timeout: PROBE_TIMEOUT, stderr: true)
+    cmd = Shellwords.join(argv) + (stderr ? '' : ' 2>/dev/null')
+    result = ChangeProcess.run(cmd, env: ENV.to_h, chdir: Dir.pwd, timeout: timeout, grace: 1)
+    if result.timed_out
+      warn probe_timeout_message(argv, timeout)
+      return [ '', false ]
+    end
+    [ result.output, result.success? ]
+  rescue SystemCallError
+    [ '', false ]
+  end
+
+  def probe_timeout_message(argv, timeout)
+    "#{argv.first(2).join(' ')} did not answer within #{format('%g', timeout)}s; is the Docker daemon running?"
+  end
+
+  def available?(timeout: PROBE_TIMEOUT)
+    probe('docker', 'info', timeout: timeout).last
   end
 
   # Runs a one-shot container to completion and returns [stdout+stderr, ok?].
@@ -583,9 +606,9 @@ module ChangeDocker
     true
   end
 
-  def matching_names(*cmd)
-    out, status = Open3.capture2e(*cmd)
-    return [] unless status.success?
+  def matching_names(*cmd, timeout: PROBE_TIMEOUT)
+    out, ok = probe(*cmd, timeout: timeout)
+    return [] unless ok
 
     out.split("\n").map(&:strip).reject(&:empty?)
   end

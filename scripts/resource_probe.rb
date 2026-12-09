@@ -10,6 +10,7 @@ require_relative 'cf_project_identity'
 require_relative 'path_canon'
 require_relative 'resource_fingerprint'
 require_relative 'resource_gate'
+require_relative 'change_docker'
 
 # Learns what heavy commands cost, so the resource gate can size its need.
 #
@@ -172,6 +173,10 @@ module ResourceProbe
   end
 
   CAPTURE = ->(*argv) { Open3.capture2(*argv).first }
+  # Docker reads only: a hung daemon must not hang a probe (see
+  # ChangeDocker.probe). ps, df and du keep CAPTURE, since a cold du over a
+  # large repo can outlast the probe bound and would then read as zero.
+  DOCKER_CAPTURE = ->(*argv) { ChangeDocker.probe(*argv, stderr: false).first }
 
   # Default samplers. Tests inject fakes, so no test reads a real process.
   class TreeSampler
@@ -230,7 +235,7 @@ module ResourceProbe
   class DockerSampler
     UNIT = { 'b' => 1.0 / (1024 * 1024), 'k' => 1.0 / 1024, 'm' => 1.0, 'g' => 1024.0, 't' => 1024.0 * 1024 }.freeze
 
-    def initialize(runner: CAPTURE) = @runner = runner
+    def initialize(runner: DOCKER_CAPTURE) = @runner = runner
 
     def mem_mb
       rows('docker', 'stats', '--no-stream', '--format', '{{json .}}').sum { |r| mb(r['MemUsage'].to_s.split('/').first) }
