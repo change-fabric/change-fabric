@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "minitest/autorun"
+require_relative "support/bounded_command"
 require_relative "../scripts/browserless_js"
 require_relative "../scripts/change_config"
 require_relative "../scripts/change_lane_browserless"
@@ -86,8 +87,8 @@ class BrowserlessJsTest < Minitest::Test
       __cfAdvance(160);
       console.log(JSON.stringify(counts));
     JS
-    out = IO.popen([ "timeout", "10", "node", "-e", driver ], &:read)
-    assert $?.success?, "clock driver hung or failed: #{out}"
+    out, status = BoundedCommand.capture([ "node", "-e", driver ], seconds: 10)
+    assert status.success?, "clock driver hung or failed: #{out}"
     counts = JSON.parse(out)
     assert_equal 10, counts["raf"]
     assert_equal 160, counts["timeout0"]

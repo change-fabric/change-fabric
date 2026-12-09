@@ -2,6 +2,7 @@
 
 require "minitest/autorun"
 require "json"
+require_relative "support/bounded_command"
 require_relative "../scripts/browserless_js"
 
 # Drives BrowserlessJs::FRAME_CLOCK_JS under node with a fake browser rAF, so
@@ -68,8 +69,8 @@ class FrameClockTest < Minitest::Test
       #{BrowserlessJs::FRAME_CLOCK_JS}
       (async () => { #{body} })().then((r) => console.log(JSON.stringify(r)));
     JS
-    out = IO.popen([ "timeout", "10", "node", "-e", driver ], &:read)
-    assert $?.success?, "frame clock driver failed: #{out}"
+    out, status = BoundedCommand.capture([ "node", "-e", driver ], seconds: 10)
+    assert status.success?, "frame clock driver failed: #{out}"
     JSON.parse(out)
   end
 end

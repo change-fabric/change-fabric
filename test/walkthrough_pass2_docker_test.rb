@@ -5,6 +5,7 @@ require_relative "require_docker"
 require "fileutils"
 require "open3"
 require "tmpdir"
+require_relative "support/bounded_command"
 require_relative "../scripts/change_docker"
 require_relative "../scripts/ffmpeg_watchdog"
 require_relative "../scripts/walkthrough_ffmpeg"
@@ -32,7 +33,7 @@ class WalkthroughPass2DockerTest < Minitest::Test
   def ffmpeg(args, entrypoint: nil, timeout: 120)
     argv = ChangeDocker.run_command(network: "none", image: ChangeDocker::FFMPEG_IMAGE, args: args, entrypoint: entrypoint,
                                     mounts: { @dir => "/work" }, workdir: "/work")
-    Open3.capture2e("timeout", timeout.to_s, *argv)
+    BoundedCommand.capture(argv, seconds: timeout, merge_err: true)
   end
 
   def make!(args)

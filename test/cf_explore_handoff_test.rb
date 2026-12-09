@@ -6,6 +6,7 @@ require "json"
 require "open3"
 require "fileutils"
 require "rbconfig"
+require_relative "support/bounded_command"
 require_relative "../scripts/cf_explore"
 
 # The handoff bundle without a browser or a container: the markdown sections
@@ -64,8 +65,8 @@ class CfExploreHandoffTest < Minitest::Test
       window.__cfMark()
       console.log(JSON.stringify(els.map((e) => e.set.length)))
     JS
-    out = IO.popen([ "timeout", "10", "node", "-e", driver ], &:read)
-    assert $?.success?, out
+    out, status = BoundedCommand.capture([ "node", "-e", driver ], seconds: 10)
+    assert status.success?, out
     assert_equal [ 1, 1, 1, 0, 1, 1 ], JSON.parse(out)
   end
 

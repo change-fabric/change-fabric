@@ -6,6 +6,7 @@ require "fileutils"
 require "json"
 require "open3"
 require "tmpdir"
+require_relative "support/bounded_command"
 require_relative "../scripts/change_docker"
 require_relative "../scripts/walkthrough_ffmpeg"
 require_relative "../scripts/walkthrough_loudness"
@@ -31,7 +32,7 @@ class WalkthroughLoudnessDockerTest < Minitest::Test
   def ffmpeg(args, entrypoint: nil)
     argv = ChangeDocker.run_command(network: "none", image: ChangeDocker::FFMPEG_IMAGE, args: args, entrypoint: entrypoint,
                                     mounts: { @dir => "/work" }, workdir: "/work")
-    Open3.capture2e("timeout", "300", *argv)
+    BoundedCommand.capture(argv, seconds: 300, merge_err: true)
   end
 
   def ffmpeg!(args)
@@ -94,7 +95,7 @@ class WalkthroughLoudnessDockerTest < Minitest::Test
     p = plan
     ffmpeg!(WalkthroughFfmpeg.pass2(p, WalkthroughFfmpeg.parse_loudnorm(ffmpeg!(WalkthroughFfmpeg.pass1(p)))))
     board = { "scenes" => [ { "id" => "s0", "narration" => { "text" => "x" } } ] }
-    result = WalkthroughLoudness.check(File.join(@dir, "out.mp4"), board, docker: ->(argv) { Open3.capture2e("timeout", "120", *argv) })
+    result = WalkthroughLoudness.check(File.join(@dir, "out.mp4"), board, docker: ->(argv) { BoundedCommand.capture(argv, seconds: 120, merge_err: true) })
     assert result.pass?, result.reason
   end
 
