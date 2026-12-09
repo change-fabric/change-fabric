@@ -3,6 +3,7 @@
 require_relative "test_helpers"
 require "rake"
 require "rake/testtask"
+require "open3"
 
 # What the Rakefile must keep doing: preload the fixture guard, the hang
 # watchdog and the run reporter before every test file, in a CI shard and in
@@ -47,7 +48,7 @@ class RakefileTest < Minitest::Test
     app, task = load_rakefile("TEST_SHARD" => nil)
     assert_nil task, "no TestTask: the lane runner owns the full run"
     assert app.lookup("test"), "rake test still exists"
-    assert_includes File.read(File.join(ROOT, "Rakefile")), "ruby 'scripts/test_run.rb', '--full'"
+    assert_includes File.read(File.join(ROOT, "Rakefile")), "[ '--full' ]"
   end
 
   def test_the_full_run_covers_the_whole_suite
@@ -65,5 +66,31 @@ class RakefileTest < Minitest::Test
   def test_in_ci_no_suite_pass_is_recorded
     app, = load_rakefile("CI" => "true")
     assert_equal 1, app.lookup("test").actions.size
+  end
+
+  # nowrite makes the task's `ruby` call print its command instead of running it.
+  DRY = 'require "rake"; Rake::FileUtilsExt.nowrite(true); Rake::FileUtilsExt.verbose(true); Rake.application.run(["test"])'
+
+  def planned_command(env)
+    out, = Open3.capture2e(env, "bundle", "exec", "ruby", "-e", DRY, chdir: ROOT)
+    out.lines.grep(/test_run\.rb/).join
+  end
+
+  def test_test_selects_exactly_those_files
+    cmd = planned_command("TEST" => "test/rakefile_test.rb,test/run_report_test.rb", "TEST_SHARD" => "")
+    assert_includes cmd, "--files test/rakefile_test.rb,test/run_report_test.rb"
+    refute_includes cmd, "--full"
+  end
+
+  def test_testopts_are_forwarded_to_minitest
+    cmd = planned_command("TEST" => "test/rakefile_test.rb", "TESTOPTS" => "-n /plain/ -v", "TEST_SHARD" => "")
+    assert_includes cmd, "--test-opts"
+    assert_includes cmd, "-n /plain/ -v"
+  end
+
+  def test_neither_set_stays_full
+    cmd = planned_command("TEST" => nil, "TESTOPTS" => nil, "TEST_SHARD" => "")
+    assert_includes cmd, "--full"
+    refute_includes cmd, "--test-opts"
   end
 end

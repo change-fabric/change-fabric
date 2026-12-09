@@ -168,4 +168,18 @@ class TestRunTest < Minitest::Test
       assert_includes out.string, "lack docker"
     end
   end
+
+  def test_test_opts_follow_the_files_after_a_separator
+    cmd = TestRun.lane_command([ "test/a_test.rb" ], TestRun.parse([ "--test-opts", "-n /x/ -v" ])[:test_opts])
+    assert_equal [ "test/a_test.rb", "--", "-n", "/x/", "-v" ], cmd.drop_while { |a| a != "test/a_test.rb" }
+  end
+
+  def test_test_opts_reach_the_runner
+    with_repo({ "a_test.rb" => entry("parallel") }) do |root|
+      seen = []
+      runner = ->(_files, _root, _out, test_opts: []) { seen << test_opts; [ true, [ 1, 1, 0, 0, 0 ] ] }
+      run_cli([ "--files", "a_test.rb", "--test-opts", "-v" ], root, runner)
+      assert_equal [ [ "-v" ] ], seen
+    end
+  end
 end

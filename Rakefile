@@ -7,7 +7,13 @@ require 'rake/testtask'
 # (scripts/test_shards.rb picks them, weighted by the manifest).
 if (shard = ENV.fetch('TEST_SHARD', '')).empty?
   desc 'Full suite, lane by lane (scripts/test_run.rb --full)'
-  task(:test) { ruby 'scripts/test_run.rb', '--full' }
+  # TEST=a,b (or a glob) runs just those files; TESTOPTS is forwarded to minitest.
+  task :test do
+    files = ENV.fetch('TEST', '').split(',').flat_map { |f| Dir.glob(f).then { |m| m.empty? ? [ f ] : m } }
+    selection = files.empty? ? [ '--full' ] : [ '--files', files.join(',') ]
+    opts = ENV.fetch('TESTOPTS', '')
+    ruby 'scripts/test_run.rb', *selection, *(opts.strip.empty? ? [] : [ '--test-opts', opts ])
+  end
 else
   Rake::TestTask.new(:test) do |t|
     require_relative 'scripts/test_shards'

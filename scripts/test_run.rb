@@ -3,6 +3,7 @@
 require 'open3'
 require 'optparse'
 require 'rbconfig'
+require 'shellwords'
 require_relative 'test_manifest'
 require_relative 'changed_tests'
 
@@ -32,18 +33,20 @@ module TestRun
   # The preloads every lane process gets; the Rakefile's TEST_SHARD task
   # carries the same list (test/test_run_test.rb holds them equal).
   RUBY_OPTS = %w[-w -Itest -rgit_fixture -rhang_watchdog -rrun_report -rtest_caps].freeze
-  LOADER = 'ARGV.each { |f| require File.expand_path(f) }'
+  # Files come before a `--`; what follows is minitest's own options (-n, -v).
+  LOADER = 'files = ARGV.shift(ARGV.index("--")); ARGV.shift; files.each { |f| require File.expand_path(f) }'
   SUMMARY = /\A(\d+) runs, (\d+) assertions, (\d+) failures, (\d+) errors, (\d+) skips/
   BASE = 'origin/main'
 
   def parse(argv)
-    opts = { mode: :full, dry_run: false }
+    opts = { mode: :full, dry_run: false, test_opts: [] }
     OptionParser.new do |o|
       o.on('--full') { opts[:mode] = :full }
       o.on('--lane L', TestManifest::LANES) { |v| opts.merge!(mode: :lane, lane: v) }
       o.on('--system S', TestManifest::SYSTEMS) { |v| opts.merge!(mode: :system, system: v) }
       o.on('--changed') { opts[:mode] = :changed }
       o.on('--files LIST', Array) { |v| opts.merge!(mode: :files, files: v) }
+      o.on('--test-opts STRING') { |v| opts[:test_opts] = Shellwords.split(v) }
       o.on('--dry-run') { opts[:dry_run] = true }
     end.parse!(argv.dup)
     opts
@@ -100,13 +103,13 @@ module TestRun
     (by_name + by_cover).uniq.sort
   end
 
-  def lane_command(files) = [ RbConfig.ruby, *RUBY_OPTS, '-e', LOADER, *files ]
+  def lane_command(files, test_opts = []) = [ RbConfig.ruby, *RUBY_OPTS, '-e', LOADER, *files, '--', *test_opts ]
 
   # Runs one lane's files in one process, streaming its output. Returns
   # [success, summary counts or nil].
-  def run_lane(files, root, out)
+  def run_lane(files, root, out, test_opts: [])
     summary = nil
-    status = Open3.popen2e(*lane_command(files), chdir: root) do |stdin, io, wait|
+    status = Open3.popen2e(*lane_command(files, test_opts), chdir: root) do |stdin, io, wait|
       stdin.close
       io.each_line do |line|
         out.print line
@@ -147,7 +150,7 @@ module TestRun
 
     results = lanes.reject { |_, files| files.empty? }.map do |lane, files|
       out.puts "test run: lane #{lane} starting (#{files.size} files)"
-      ok, summary = runner.call(files, root, out)
+      ok, summary = opts[:test_opts].empty? ? runner.call(files, root, out) : runner.call(files, root, out, test_opts: opts[:test_opts])
       err.puts "test run: lane #{lane} printed no minitest summary" unless summary
       [ lane, ok && summary, summary ]
     end
