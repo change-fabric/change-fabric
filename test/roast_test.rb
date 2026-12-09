@@ -653,6 +653,70 @@ class RoastTest < Minitest::Test
     assert_nil reader.call("missing.md")
   end
 
+  def committed_repo
+    repo = File.join(@dir, "repo")
+    FileUtils.mkdir_p(repo)
+    system("git", "-C", repo, "init", "-q", exception: true)
+    File.write(File.join(repo, "POLICY.md"), "line\n")
+    system("git", "-C", repo, "add", ".", exception: true)
+    system("git", "-C", repo, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "base", exception: true)
+    repo
+  end
+
+  def test_decide_refuses_a_dash_leading_ref_instead_of_passing_it_to_git_as_an_option
+    repo = committed_repo
+    err = assert_raises(Roast::UsageError) { Roast.evidence_reader(repo, ref: "--output=/tmp/x") }
+    assert_includes err.message, "does not resolve to a commit"
+  end
+
+  def test_decide_cli_refuses_an_unresolvable_ref_instead_of_reading_nothing
+    repo = committed_repo
+    FileUtils.mkdir_p(@roast)
+    Roast.write_round(@roast, 1, CRITIC)
+    out = StringIO.new
+    assert_equal 2, Roast::Cli.run([ "decide", "--repo", repo, "--out-dir", @roast, "--ref", "no-such-branch" ], out: out)
+    assert_includes out.string, "error: decide --ref \"no-such-branch\" does not resolve to a commit"
+  end
+
+  def test_escaping_paths_read_as_nil_with_a_ref_and_without
+    repo = committed_repo
+    File.write(File.join(@dir, "outside.md"), "secret\n")
+    [ Roast.evidence_reader(repo), Roast.evidence_reader(repo, ref: "HEAD") ].each do |reader|
+      [ "../outside.md", File.join(@dir, "outside.md"), ":POLICY.md", "-POLICY.md", "a/../POLICY.md", "" ].each do |path|
+        assert_nil reader.call(path), path
+      end
+      assert_equal "line\n", reader.call("POLICY.md")
+    end
+  end
+
+  def test_an_invariant_whose_first_line_matches_but_whose_quote_is_elsewhere_is_advisory
+    files = { "a.rb" => "def a\n  x\nend\ndef b\n  y\nend\n" }
+    evidence = { "kind" => "invariant", "quote" => "end\ndef b", "ref" => "a.rb:6" }
+    d = Roast.decide([ ev_round(1, "P0", evidence) ], reader: ->(p) { files[p] })
+    assert_equal [ 0, [ "P0" ] ], [ d[:p0_open], d[:advisory].map { |a| a["priority"] } ]
+  end
+
+  def test_a_multi_line_invariant_starting_at_the_cited_line_verifies
+    files = { "a.rb" => "def a\n  x\nend\ndef b\n  y\nend\n" }
+    evidence = { "kind" => "invariant", "quote" => "\ndef b\n  y\nend\n\n", "ref" => "a.rb:4" }
+    d = Roast.decide([ ev_round(1, "P0", evidence) ], reader: ->(p) { files[p] })
+    assert_equal 1, d[:p0_open]
+  end
+
+  TEST_EVIDENCE = { "kind" => "test", "quote" => "fails on the base", "ref" => "test_gate" }.freeze
+
+  def test_a_reproduced_flag_on_another_issues_row_does_not_verify
+    response = { "responses" => [ { "id" => "R1-P1-2", "verdict" => "accept", "change" => "c", "reproduced" => true } ] }
+    d = Roast.decide([ ev_round(1, "P1", TEST_EVIDENCE, response: response) ], reader: READER)
+    assert_equal [ 0, 1 ], [ d[:p1_open], d[:advisory].size ]
+  end
+
+  def test_an_id_less_reproduced_row_does_not_verify
+    response = { "responses" => [ { "verdict" => "accept", "change" => "c", "reproduced" => true } ] }
+    d = Roast.decide([ ev_round(1, "P1", TEST_EVIDENCE, response: response) ], reader: READER)
+    assert_equal [ 0, 1 ], [ d[:p1_open], d[:advisory].size ]
+  end
+
   def test_decide_cli_records_advisory_followups_in_the_round_response
     FileUtils.mkdir_p(@roast)
     critic = CRITIC.merge("issues" => [ CRITIC["issues"][0].merge("evidence" => NO_EVIDENCE) ])

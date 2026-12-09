@@ -961,24 +961,23 @@ module Roast
   end
 
   # [blocking issues, advisory follow-up entries] for the round's open P0/P1s.
+  # A test citation verifies only from the response row carrying the issue's
+  # own id; a row at the same position or with no id never vouches for it.
   def evidence_split(entry, reader)
     open = standing(entry, BLOCKING)
     return [ open.map(&:first), [] ] unless reader
 
     responses = response_entries(entry[:response])
-    verified, unverified = open.partition { |issue, i| evidence_verified?(issue, response_row(responses, issue, i), reader) }
+    verified, unverified = open.partition { |issue, _| evidence_verified?(issue, responses.find { |r| r['id'] == issue['id'] }, reader) }
     raw = Array(entry[:critic]['issues'])
     [ verified.map(&:first), unverified.map { |issue, i| RoastFollowups.advisory_entry(entry[:round], i, raw[i], severity_of(issue)) } ]
   end
 
-  # The response row for an issue: the one carrying its id, else the row at its position.
-  def response_row(responses, issue, index) = responses.find { |r| r['id'] == issue['id'] } || responses[index]
-
   # Whether an issue's evidence holds at the reviewed ref. test: the author ran
   # the cited test with scripts/fail_before_fix.rb and its response row says
   # `reproduced: true`. policy: the quote is in the cited file verbatim.
-  # invariant: the quote is in the cited file and its first line is on the
-  # cited line. none, an empty quote, or a quote not found: false.
+  # invariant: the quote starts at the cited line (invariant_at?). none, an
+  # empty quote, or a quote not found: false.
   def evidence_verified?(issue, row, reader)
     ev = issue['evidence']
     return false unless ev.is_a?(Hash) && !ev['quote'].to_s.strip.empty?
@@ -991,30 +990,48 @@ module Roast
     end
   end
 
+  # The quote's lines (stripped, blank lines trimmed at both ends) equal the
+  # file's lines from the cited line onward, line by line.
   def invariant_at?(evidence, reader)
     path, line = evidence['ref'].to_s.split(':', 2)
     return false unless line.to_s.match?(/\A[1-9]\d*\z/)
 
-    text = reader.call(path.to_s).to_s
-    first = evidence['quote'].lines.map(&:strip).find { |l| !l.empty? }
-    text.include?(evidence['quote']) && text.lines[line.to_i - 1].to_s.include?(first)
+    quote = evidence['quote'].lines.map(&:strip).drop_while(&:empty?).reverse.drop_while(&:empty?).reverse
+    file = reader.call(path.to_s).to_s.lines.map(&:strip)
+    !quote.empty? && file[line.to_i - 1, quote.size] == quote
+  end
+
+  # A path the reader may look up: relative, non-empty, no `..` segment, and
+  # not starting with `:` or `-` (which git would read as a ref or option).
+  def evidence_path?(path)
+    path = path.to_s
+    !path.strip.empty? && !path.match?(%r{\A[/:-]}) && !path.split(%r{[/\\]}).include?('..')
   end
 
   # Reads a repo file for the evidence bar: at `ref` through git show, or from
-  # the working tree. nil for a blank path, a path outside the repo, or a file
-  # that does not exist there.
+  # the working tree. nil for a path evidence_path? rejects, a path outside the
+  # repo, or a file that does not exist there. A ref is resolved to a commit
+  # sha once, up front; one that does not resolve raises UsageError.
   def evidence_reader(repo, ref: nil)
     root = File.expand_path(repo)
+    sha = ref && resolve_commit(root, ref)
     lambda do |path|
-      next nil if path.to_s.strip.empty?
+      next nil unless evidence_path?(path)
 
-      if ref
-        text, status = Open3.capture2('git', '-C', root, 'show', "#{ref}:#{path}", err: File::NULL)
+      if sha
+        text, status = Open3.capture2('git', '-C', root, 'show', "#{sha}:#{path}", err: File::NULL)
         next status.success? ? text : nil
       end
       full = File.expand_path(path, root)
       PathCanon.strictly_within?(full, root) && File.file?(full) ? File.read(full) : nil
     end
+  end
+
+  def resolve_commit(root, ref)
+    out, status = Open3.capture2('git', '-C', root, 'rev-parse', '--verify', '--quiet', '--end-of-options', "#{ref}^{commit}", err: File::NULL)
+    raise UsageError, "decide --ref #{ref.inspect} does not resolve to a commit in #{root}" unless status.success? && out.strip.match?(/\A\h{40,64}\z/)
+
+    out.strip
   end
 
   # Why the loop must stop though findings are open, or nil to continue.

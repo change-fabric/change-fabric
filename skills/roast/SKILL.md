@@ -159,9 +159,9 @@ No progress means the open P0 plus P1 count did not drop across two consecutive 
 
 Every critic issue carries `evidence: { kind, quote, ref }`, kind one of `test`, `invariant`, `policy`, `none`. An answer without it, or with a bad kind, is malformed: the round fails (exit 1, no round file) and is retried, never passed. `roast.rb decide` (always given `--repo`, default the working directory, and `--ref <sha>` to read files at the reviewed commit) counts an open P0 or P1 as open only when its evidence verifies:
 
-- `test`: run the cited test with `scripts/fail_before_fix.rb`; when it fails on the base and the finding reproduces, set `"reproduced": true` on that issue's row in `round-N.response.json` (or in the `--verdicts` entry).
+- `test`: run the cited test with `scripts/fail_before_fix.rb`; when it fails on the base and the finding reproduces, set `"reproduced": true` on the row carrying that issue's id in `round-N.response.json` (or in the `--verdicts` entry).
 - `policy`: the quote is in the cited file verbatim.
-- `invariant`: `ref` is `path:line`, the quote is in that file, and its first line is on that line.
+- `invariant`: `ref` is `path:line` and the quote, line by line, starts at that line. An unresolvable `--ref` is refused.
 - `none`, an empty quote, or a quote not found: advisory.
 
 Unverified P0s and P1s print as `advisory (no verified evidence): <ids>`, go into `followups` marked `"advisory": true` for the local pass, and never block. The stills and fidelity loops review images and keep the plain rule. The evidence prompt changed the critic request, so every cached roast round re-runs once.
