@@ -3,7 +3,6 @@
 require "minitest/autorun"
 require_relative "require_docker"
 require "fileutils"
-require "open3"
 require "tmpdir"
 require_relative "support/bounded_command"
 require_relative "../scripts/change_docker"

@@ -14,6 +14,12 @@ class BoundedCommandTest < Minitest::Test
     assert_equal "hi\nerr\n", out
   end
 
+  def test_stderr_is_not_captured_by_default
+    out, status = BoundedCommand.capture([ "sh", "-c", "echo hi; echo err >&2" ], seconds: 5)
+    assert status.success?
+    assert_equal "hi\n", out
+  end
+
   def test_a_slow_child_fails_fast_and_leaves_no_survivor
     Dir.mktmpdir do |dir|
       pidfile = File.join(dir, "grandchild.pid")

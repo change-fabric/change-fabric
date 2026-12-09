@@ -30,7 +30,7 @@ module BoundedCommand
     drain.join
     [ output, status ]
   ensure
-    reader&.close unless reader.nil? || reader.closed?
+    reader.close if reader && !reader.closed?
     drain&.kill if drain&.alive?
   end
 
