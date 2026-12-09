@@ -210,8 +210,6 @@ module Roast
   class ReviewError < RequestError; end
   # A text input matched the user's sensitive-terms list and was not allowed.
   class SensitiveError < StandardError; end
-  # A paid round refused because the loop stalled (see stall_handoff).
-  class StallError < StandardError; end
 
   module_function
 
@@ -968,7 +966,23 @@ module Roast
     record
   end
 
+  # Each round's artifact paths, kept beside its round file so a handoff written
+  # by decide (which never sees the artifact) can name it.
+  def inputs_path(dir, round, kind: nil) = File.join(dir.to_s, "round-#{round}#{".#{kind}" if kind}.inputs.json")
+
+  def write_inputs(dir, round, artifact, kind: nil)
+    FileUtils.mkdir_p(dir)
+    File.write(inputs_path(dir, round, kind: kind), "#{JSON.pretty_generate('artifact' => artifact.map(&:to_s))}\n")
+  end
+
+  # The newest round's recorded artifact paths, or [] when none were kept.
+  def latest_artifact(dir)
+    path = Dir.glob(File.join(dir.to_s, 'round-*.inputs.json')).max_by { |f| [ f[/round-(\d+)/, 1].to_i, f.include?('.video.') ? 1 : 0 ] }
+    path ? Array(JSON.parse(File.read(path))['artifact']) : []
+  end
+
   def stall_handoff(history, dir:, artifact: [])
+    artifact = latest_artifact(dir) if artifact.empty?
     last = history.last
     findings = open_blockers(last).map { |i| i.slice('id', 'priority', 'severity', 'where', 'screen', 'problem', 'fix').compact }
     { 'stalled_at_round' => last[:round], 'open_counts' => history.last(NO_PROGRESS_WINDOW + 1).map { |h| open_blockers(h).size },
@@ -1032,6 +1046,7 @@ module Roast
         args.shift
         return respond(parse_respond(args), out)
       end
+      return 1 unless paid_round_allowed?(args, out)
       if args.include?('--video')
         return video(args, out, http)
       end
@@ -1072,7 +1087,7 @@ module Roast
     rescue RoastCodex::Error => e
       out.puts(e.message)
       1
-    rescue StallError, CeilingError, SensitiveError, RequestError, RoastImageFit::FitError, WalkthroughEnv::MissingKeyError, SystemCallError, DesignConfig::Error => e
+    rescue CeilingError, SensitiveError, RequestError, RoastImageFit::FitError, WalkthroughEnv::MissingKeyError, SystemCallError, DesignConfig::Error => e
       out.puts("error: #{e.message}")
       1
     end
@@ -1345,7 +1360,6 @@ module Roast
       opts[:shots].each { |s| Roast.mime_for(s) }
       suggest_lenses(opts[:texts], opts[:lenses] || [], out)
       inputs = inputs_for(opts, out)
-      refuse_stalled!(opts, inputs, out)
       Roast.check_sensitive!(**inputs.slice(:brief, :texts, :transcript, :review, :lenses, :history), allow: opts[:allow_sensitive], project: opts[:project])
       effective = Roast.route(opts[:backend], inputs: inputs, cache_root: opts[:cache], pin: opts[:pin], runner: codex_runner, out: out)
       if effective == 'codex'
@@ -1361,19 +1375,41 @@ module Roast
                                         docker: docker, max_usd: opts[:max_usd], backend: effective == 'codex' ? opts[:backend] : 'api',
                                         pin: opts[:pin] || {}, codex_runner: codex_runner, probed: true)
       Roast.write_round(opts[:out_dir], inputs[:round], critic)
+      Roast.write_inputs(opts[:out_dir], inputs[:round], [ *opts[:shots], *opts[:texts] ])
       out.puts("roast: #{File.join(opts[:out_dir], "round-#{inputs[:round]}.json")} score #{critic['score']}/10")
     end
 
-    # No paid round after a stall, and no automatic resume: a handoff on record
-    # refuses every later round until a human removes it.
-    def refuse_stalled!(opts, inputs, out)
-      dir = opts[:out_dir]
-      history = Roast.since_resume(inputs[:history], dir)
-      return unless File.exist?(Roast.handoff_path(dir)) || Roast.stalled?(history)
+    SUBCOMMANDS = %w[decide resume infer settings respond].freeze
 
-      handoff = Roast.write_handoff(history, dir: dir, artifact: [ *opts[:shots], *opts[:texts] ])
-      out.puts(*Roast.handoff_lines(handoff))
-      raise StallError, "roast stalled; handoff at #{Roast.handoff_path(dir)}"
+    # The one stall guard, at dispatch, for every paid round (stills, --video,
+    # --audio, --audio-regen). No paid round after a stall and no automatic
+    # resume: a handoff on record refuses until `roast.rb resume`.
+    def paid_round_allowed?(args, out)
+      return true if SUBCOMMANDS.include?(args.first)
+
+      audio = args.include?('--audio') || args.include?('--audio-regen')
+      dir = peek_option(args, '--out-dir') || (audio ? 'roast-audio' : DEFAULT_OUT_DIR)
+      history = Roast.since_resume(stall_history(dir, video: args.include?('--video')), dir)
+      return true unless File.exist?(Roast.handoff_path(dir)) || Roast.stalled?(history)
+
+      out.puts(*Roast.handoff_lines(Roast.write_handoff(history, dir: dir)))
+      out.puts("error: roast stalled; handoff at #{Roast.handoff_path(dir)}")
+      false
+    end
+
+    def stall_history(dir, video:)
+      return Roast.load_history(dir) unless video
+
+      require_relative 'roast_video'
+      RoastVideo.load_history(dir)
+    end
+
+    # The value of `--name VALUE` or `--name=VALUE`, leaving args untouched.
+    def peek_option(args, name)
+      i = args.index { |a| a == name || a.start_with?("#{name}=") }
+      return unless i
+
+      args[i].include?('=') ? args[i].split('=', 2).last : args[i + 1]
     end
 
     # The directory the API key is looked up against. A cached round and a run

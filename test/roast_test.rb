@@ -5,6 +5,8 @@ require "json"
 require "stringio"
 require "tmpdir"
 require_relative "../scripts/roast"
+require_relative "../scripts/roast_video"
+require_relative "../scripts/roast_audio"
 require_relative "imagegen_helpers"
 require_relative "enroll_helpers"
 require_relative "key_project_helpers"
@@ -558,7 +560,63 @@ class RoastTest < Minitest::Test
 
   def write_flat_rounds(n)
     FileUtils.mkdir_p(@roast)
-    1.upto(n) { |r| Roast.write_round(@roast, r, CRITIC) }
+    1.upto(n) do |r|
+      Roast.write_round(@roast, r, CRITIC)
+      Roast.write_inputs(@roast, r, [ @shot ])
+    end
+  end
+
+  def test_decide_first_names_the_real_artifact_in_the_handoff
+    FileUtils.mkdir_p(@roast)
+    1.upto(3) do |r|
+      @out = StringIO.new
+      code, = run_cli("--round", r.to_s, http: RoastHttp.new)
+      assert_equal 0, code, @out.string
+      assert_equal 0, Roast::Cli.run([ "decide", "--out-dir", @roast ], out: StringIO.new)
+    end
+    assert_equal [ @shot ], JSON.parse(File.read(Roast.handoff_path(@roast)))["artifact"]
+  end
+
+  # Counts calls into a paid path's own CLI while the stall guard decides.
+  def dispatched(mod)
+    calls = 0
+    original = mod::Cli.method(:run)
+    mod::Cli.define_singleton_method(:run) { |*, **| (calls += 1) && 0 }
+    yield
+    calls
+  ensure
+    mod::Cli.define_singleton_method(:run, original) if original
+  end
+
+  def test_video_refuses_after_a_stall_with_no_paid_call
+    write_flat_rounds(3)
+    Roast.write_handoff(Roast.load_history(@roast), dir: @roast)
+    http = RoastHttp.new
+    out = StringIO.new
+    code = nil
+    calls = dispatched(RoastVideo) { code = Roast::Cli.run([ "--video", File.join(@dir, "a.mp4"), "--brief", @brief, "--out-dir", @roast ], out: out, http: http) }
+    assert_equal [ 1, 0, 0 ], [ code, calls, http.requests.size ]
+    assert_includes out.string, "error: roast stalled; handoff at #{Roast.handoff_path(@roast)}"
+  end
+
+  def test_audio_refuses_after_a_stall_with_no_paid_call
+    write_flat_rounds(3)
+    Roast.write_handoff(Roast.load_history(@roast), dir: @roast)
+    http = RoastHttp.new
+    %w[--audio --audio-regen].each do |flag|
+      code = nil
+      calls = dispatched(RoastAudio) { code = Roast::Cli.run([ flag, File.join(@dir, "a.mp3"), "--brief", @brief, "--out-dir=#{@roast}" ], out: StringIO.new, http: http) }
+      assert_equal [ 1, 0 ], [ code, calls ], flag
+    end
+    assert_empty http.requests
+  end
+
+  def test_video_runs_after_a_human_resume
+    write_flat_rounds(3)
+    Roast.write_handoff(Roast.load_history(@roast), dir: @roast)
+    Roast.resume!(@roast, reason: "new brief")
+    calls = dispatched(RoastVideo) { Roast::Cli.run([ "--video", "a.mp4", "--brief", @brief, "--out-dir", @roast ], out: StringIO.new) }
+    assert_equal 1, calls
   end
 
   def test_decide_on_a_stall_prints_and_records_the_handoff

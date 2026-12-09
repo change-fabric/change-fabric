@@ -157,7 +157,7 @@ No progress means the open P0 plus P1 count did not drop across two consecutive 
 
 ## Stall handoff
 
-A no-progress stop is a stall. `decide` then prints `roast handoff: ...` lines and writes `roast/stall-handoff.json` (round, open counts, artifact, open findings). From then on `roast.rb` refuses every paid round (exit 1, no critic call). Paid rounds never resume on their own. Only the human resumes them, with `roast.rb resume --out-dir roast --reason '<why>'`: it records the latest round in `roast/stall-resume.json` and clears the handoff, and a new stall then counts only from that round on. Deleting the handoff file alone does not resume. On a stall, launch one background adversarial review agent (`run_in_background`, no paid calls) with the current artifact and the open findings, then run the local P1 pass on what it confirms.
+A no-progress stop is a stall. `decide` then prints `roast handoff: ...` lines and writes `roast/stall-handoff.json` (round, open counts, artifact, open findings). Each round keeps its artifact paths in `round-N.inputs.json`, so the handoff names them. From then on `roast.rb` refuses every paid round in that `--out-dir`, stills, `--video`, `--audio` and `--audio-regen` alike (exit 1, no critic call). Paid rounds never resume on their own. Only the human resumes them, with `roast.rb resume --out-dir roast --reason '<why>'`: it records the latest round in `roast/stall-resume.json` and clears the handoff, and a new stall then counts only from that round on. Deleting the handoff file alone does not resume. On a stall, launch one background adversarial review agent (`run_in_background`, no paid calls) with the current artifact and the open findings, then run the local P1 pass on what it confirms.
 
 ## Open P1s at the stop
 
