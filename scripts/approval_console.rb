@@ -21,6 +21,7 @@ require_relative 'change_autopilot'
 require_relative 'change_override_store'
 require_relative 'change_policy'
 require_relative 'change_pr_facts'
+require_relative 'cf_run_approved'
 require_relative 'change_prod_autopilot_ref'
 require_relative 'cf_project_identity'
 require_relative 'tap_ledger'
@@ -129,8 +130,8 @@ module ApprovalConsoleCli
 
     refusal = resolve_renewal(opts, ctx) || request_refusal(opts, ctx)
     if refusal
-      ledger_row(ctx, repo_id: CfProjectIdentity.for(File.expand_path(opts[:repo] || Dir.pwd)).id, event: 'refused', type: opts[:type],
-                      detail: refusal)
+      ledger_row(ctx, repo_id: CfProjectIdentity.for(File.expand_path(opts[:repo] || Dir.pwd)).id, event: opts[:covered_by] ? 'covered' : 'refused',
+                      type: opts[:type], window_id: opts[:covered_by], detail: refusal)
       return refuse(ctx.stderr, 'request', refusal)
     end
 
@@ -228,7 +229,89 @@ module ApprovalConsoleCli
 
     health = ApprovalConsole::HostHealth.refusal(opts[:type], ApprovalConsole::HostHealth.check(store: ctx.store))
     return health if health
-    typed_refusal(opts)
+
+    coverage_refusal(opts, ctx) || typed_refusal(opts)
+  end
+
+  # Types a window never covers: never waived, or not a window gate.
+  UNCOVERED_TYPES = %w[grant override money prod-op step].freeze
+
+  # Refuses a request an active window already covers, naming the window, so
+  # no tap is spent on an action the guard will waive. Uses the guards' own
+  # predicate (ChangeAutopilot#covering). An unreadable store covers nothing.
+  def coverage_refusal(opts, ctx)
+    return if UNCOVERED_TYPES.include?(opts[:type])
+
+    autopilot = opts[:autopilot] || ctx.io[:autopilot] ||
+                ChangeAutopilot.new(project: File.expand_path(opts[:repo] || Dir.pwd), store: ctx.store, now: opts[:now],
+                                    pins: ctx.io.fetch(:autopilot_pins, :authoritative))
+    window = covering_window(opts, autopilot, ctx) or return
+    opts[:covered_by] = window.id
+    "already covered by autopilot #{window.id[0, 12]} (#{window.scope_list.join(', ')}) until #{window.expires_at.utc.iso8601}; " \
+      'no tap needed. Proceed with the action; the guard will waive it. ' \
+      'If your session is not autopilot-eligible, run the action from an eligible session.'
+  rescue StandardError
+    nil
+  end
+
+  def covering_window(opts, autopilot, ctx)
+    case opts[:type]
+    when 'release' then covering_release(opts[:tag].to_s.strip, autopilot)
+    when 'run-script' then covering_run_script(opts, autopilot)
+    when 'carve-out' then covering_carve_out(opts, autopilot, ctx)
+    when 'autopilot' then covering_autopilot(opts, autopilot)
+    end
+  end
+
+  # The runner checks a recorded receipt for this script and commit before any
+  # window and refuses a stale one without falling back, so such a receipt
+  # means the window would not run it: not covered.
+  def covering_run_script(opts, autopilot)
+    window = autopilot.covering('run_script') or return
+    root = File.expand_path(opts[:repo] || Dir.pwd)
+    text = File.binread(File.expand_path(opts[:script])).force_encoding(Encoding::UTF_8)
+    window unless CfRunApproved.recorded(root, opts[:sha] || git_head(root), text)
+  end
+
+  # Covered only when the merge guard would waive this exact PR: a carve_out
+  # window, and the guard's own decision over the PR's repo, its changed files
+  # and the CHANGE.md on its base. Any read that fails leaves it uncovered.
+  def covering_carve_out(opts, autopilot, ctx)
+    window = autopilot.covering('carve_out') or return
+    gh = ctx.io[:gh] || ChangePrFacts.method(:gh)
+    head = ChangePrFacts.head(opts[:pr_url], runner: gh)
+    files, text = ChangePrFacts::Session.open(url: opts[:pr_url], base_branch: head[:base], head_sha: head[:sha], gh: gh,
+                                              remote_url: ctx.io[:fetch_url]) do |session|
+      [ session.change(patch: false).files, session.change_md ]
+    end
+    policy = text && ChangePolicy.parse_ref_policy(text, "#{head[:base]}:CHANGE.md")
+    return unless policy
+
+    root = File.expand_path(opts[:repo] || Dir.pwd)
+    window if ChangeAutopilot.carve_out_waivable?(policy, files, pr_repo: ChangePrFacts.repo_id(opts[:pr_url]), root: root)
+  end
+
+  # Mirrors the tag guard: image/v* is never waived, and the family is the
+  # text before the first `/` when it is a valid family name.
+  def covering_release(tag, autopilot)
+    return if tag.empty? || tag.start_with?('image/')
+
+    family, rest = tag.split('/', 2)
+    autopilot.covering('release', release_tag: rest && family.match?(ApprovalConsole::Canonical::RELEASE_TAG_FAMILY) ? family : nil)
+  end
+
+  # One active window that lists every requested gate, admits every requested
+  # release family, and ends no earlier than the requested end.
+  def covering_autopilot(opts, autopilot)
+    gates = grant_scopes(opts)
+    expiry = grant_expiry(opts)
+    return if gates.empty? || expiry.nil?
+
+    families = opts[:release_tags].nil? ? nil : release_tags(opts)
+    autopilot.active.find do |window|
+      (gates - window.scope_list).empty? && window.expires_at >= expiry &&
+        (!gates.include?('release') || window.release_tags.nil? || (families && (families - window.release_tags).empty?))
+    end
   end
 
   def typed_refusal(opts)

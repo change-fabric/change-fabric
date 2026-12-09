@@ -90,6 +90,16 @@ class ChangeAutopilot
     nil
   end
 
+  # The merge guard's pure decision whether a carve_out window may stand in
+  # for a PR's tap: the PR belongs to `root`'s own repo, and it changes no
+  # policy file outside LOCKED_PATHS (a registered app config still taps).
+  # The guard and the request path both ask this; neither keeps a copy.
+  def self.carve_out_waivable?(policy, files, pr_repo:, root:)
+    return false if files.any? { |file| policy.policy_file?(file) && !locked_path?(file) }
+
+    pr_repo == CfProjectIdentity.for(root).id
+  end
+
   def self.locked_path?(path)
     LOCKED_PATHS.any? do |glob|
       glob = "#{glob}/*" if glob.end_with?('/**')
@@ -115,10 +125,10 @@ class ChangeAutopilot
     @autopilots.all.each_with_index.filter_map { |record, index| load(record, index) }
   end
 
-  # The first active window that lists the gate and admits `match` (for the
-  # release gate, `release_tag: family`). With several, any one that admits is
-  # enough.
-  def active_for(gate, **match)
+  # The one coverage predicate guards and the request path share: the first
+  # active window that lists the gate and admits `match` (for the release
+  # gate, `release_tag: family`). With several, any one that admits is enough.
+  def covering(gate, **match)
     active.find { |autopilot| autopilot.scope_list.include?(gate.to_s) && autopilot.admits?(gate, match) }
   end
 
@@ -143,7 +153,7 @@ class ChangeAutopilot
   end
 
   def covers?(gate)
-    !active_for(gate).nil?
+    !covering(gate).nil?
   rescue StandardError
     false
   end
@@ -152,7 +162,7 @@ class ChangeAutopilot
   def waive!(gate, guard:, detail: nil, command: nil, session: nil, match: {})
     return nil unless ModelRoles.autopilot_eligible?(session)
 
-    autopilot = active_for(gate, **match) or return nil
+    autopilot = covering(gate, **match) or return nil
     @autopilots.append_ledger(autopilot.id, { 'at' => @now.utc.iso8601, 'gate' => gate.to_s, 'guard' => guard.to_s,
                                               'command_sha256' => command && Digest::SHA256.hexdigest(command.to_s),
                                               'detail' => detail, 'session' => session })

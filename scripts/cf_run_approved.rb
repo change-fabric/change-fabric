@@ -67,6 +67,15 @@ class CfRunApproved
     @autopilot = autopilot || method(:autopilot_waiver)
   end
 
+  # The recorded receipt for this exact script at this commit, or nil. When
+  # one exists, `run` takes the receipt path and never asks an autopilot, so
+  # the request path asks this too before calling a run_script window cover.
+  def self.recorded(root, sha, text, home: Dir.home)
+    repo = CfProjectIdentity.for(root).id
+    ChangeRunScriptStore.new(root: File.join(home, '.claude', 'cf', 'change', ChangeRunScriptStore::DIR))
+                        .lookup(repo: repo, script_sha256: Digest::SHA256.hexdigest(text.b), sha: sha)
+  end
+
   # Exit status: 0 ran and succeeded, 1 refused, else the script's own status.
   def run(script, repo: Dir.pwd)
     path = File.expand_path(script)
@@ -113,11 +122,7 @@ class CfRunApproved
     out.strip
   end
 
-  def recorded(root, sha, text)
-    repo = CfProjectIdentity.for(root).id
-    ChangeRunScriptStore.new(root: File.join(@home, '.claude', 'cf', 'change', ChangeRunScriptStore::DIR))
-                        .lookup(repo: repo, script_sha256: Digest::SHA256.hexdigest(text.b), sha: sha)
-  end
+  def recorded(root, sha, text) = self.class.recorded(root, sha, text, home: @home)
 
   def approved_request(proof, root, sha, path, text)
     verify(proof, root, sha, path, text)

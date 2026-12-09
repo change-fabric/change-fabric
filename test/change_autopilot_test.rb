@@ -8,6 +8,7 @@ require "json"
 require "stringio"
 require "shellwords"
 require_relative "support/phone_console"
+require_relative "support/pr_git_fixture"
 require_relative "../scripts/approval_console"
 require_relative "../scripts/change_autopilot"
 
@@ -15,6 +16,7 @@ require_relative "../scripts/change_autopilot"
 # recorded by the one Recorder and re-verified by ChangeAutopilot on every read.
 class ChangeAutopilotTest < Minitest::Test
   include PhoneConsole
+  include PrGitFixture
 
   SHA = "b" * 40
   T0 = Time.utc(2026, 11, 24, 15, 0, 0)
@@ -507,6 +509,289 @@ class ChangeAutopilotTest < Minitest::Test
     narrow = record(narrowed(%w[skills], ends: T0 + 5 * 3600))
     record(narrowed(%w[skills spec], ends: T0 + 60 * 3600))
     assert_equal "due", renewal_state(narrow, @now)
+  end
+
+  # --- window coverage: the request path refuses what a window already covers ---
+
+  def ask(type, *args, io: {}, sha: SHA)
+    guard = File.join(@home, ApprovalConsole::HostHealth::GUARD)
+    FileUtils.mkdir_p(File.dirname(guard))
+    File.write(guard, "")
+    err = StringIO.new
+    io = { client: client, clock: -> { @now }, autopilot_pins: authoritative_pins }.merge(io)
+    status = ApprovalConsoleCli.run([ "request", "--type", type, "--no-wait", "--sha", sha, "--repo", @project ] + args,
+                                    stdin: StringIO.new, stdout: StringIO.new, stderr: err, env: {}, store: @store,
+                                    parents: -> { [] }, io: io)
+    [ status, err.string ]
+  end
+
+  def taps = File.readlines(Dir.glob(File.join(@home, ".claude", "cf", "change", "taps", "*.jsonl")).first).map { |line| JSON.parse(line) }
+
+  def test_a_release_request_under_a_release_window_is_refused_and_names_the_window
+    id = record(attrs(scope: %w[release]))
+    status, err = ask("release", "--tag", "skills/v1.0.0")
+    assert_equal 2, status
+    assert_includes err, "already covered by autopilot #{id[0, 12]} (release) until #{(T0 + 7200).utc.iso8601}; no tap needed."
+    assert_includes err, "the guard will waive it"
+    assert_includes err, "If your session is not autopilot-eligible, run the action from an eligible session."
+    row = taps.last
+    assert_equal %w[covered release], row.values_at("event", "type")
+    assert_equal id, row["window_id"]
+  end
+
+  def assert_tap(event, window_id)
+    row = taps.last
+    assert_equal event, row["event"]
+    window_id.nil? ? assert_nil(row["window_id"]) : assert_equal(window_id, row["window_id"])
+  end
+
+  def test_a_release_request_outside_the_window_families_is_posted
+    record(narrowed(%w[spec]))
+    status, err = ask("release", "--tag", "skills/v1.0.0")
+    assert_equal 0, status, err
+    assert_tap "requested", nil
+  end
+
+  def test_a_release_request_inside_the_window_families_is_refused
+    id = record(narrowed(%w[spec]))
+    assert_equal 2, ask("release", "--tag", "spec/v1.0.0").first
+    assert_tap "covered", id
+  end
+
+  def test_an_image_tag_request_is_posted_under_a_release_window
+    record(attrs(scope: %w[release]))
+    status, err = ask("release", "--tag", "image/v1.0.0")
+    assert_equal 0, status, err
+    assert_tap "requested", nil
+  end
+
+  def test_a_site_tag_request_is_refused_under_an_unnarrowed_release_window
+    id = record(attrs(scope: %w[release]))
+    assert_equal 2, ask("release", "--tag", "site/v1.0.0").first
+    assert_tap "covered", id
+  end
+
+  # --- carve-out coverage: only when the merge guard would waive that PR ---
+
+  GOVERNED_CHANGE_MD = <<~MD
+    ---
+    change_config:
+      project: widgets
+      apps:
+        portal: { config: apps/portal/CHANGE.app.yml }
+    change_policy:
+      carve_out_paths: [CHANGE.md, scripts/*guard*.rb]
+    ---
+  MD
+
+  # @project becomes a checkout of acme/widgets, the PR fixture's repo, so a
+  # window recorded for @repo is this PR's own repo.
+  def widgets_project!
+    git!(@project, "init", "-q")
+    git!(@project, "remote", "add", "origin", "https://github.com/acme/widgets.git")
+    @repo = CfProjectIdentity.for(@project).id
+  end
+
+  def widgets_pr(files)
+    dir = File.join(@home, "fx")
+    FileUtils.mkdir_p(dir)
+    build_pr_fixture(dir, base: { "CHANGE.md" => GOVERNED_CHANGE_MD, "apps/portal/CHANGE.app.yml" => "a: 1\n" }, pr_files: files)
+  end
+
+  def pr_gh(fx)
+    lambda do |*args|
+      next "#{fx[:base_sha]}\n" if args.first == "api"
+      raise ChangePrFacts::Unreadable, "unexpected gh call #{args.first(2)}" unless args.first(2) == %w[pr view]
+
+      JSON.generate("headRefOid" => fx[:head_sha], "baseRefName" => "main", "title" => "t")
+    end
+  end
+
+  def ask_carve_out(fx, url: PrGitFixture::PR_URL, gh: pr_gh(fx))
+    ask("carve-out", "--summary", "x", "--pr-url", url, io: { gh: gh, fetch_url: fx[:origin] }, sha: fx[:head_sha])
+  end
+
+  def test_a_plain_carve_out_pr_under_a_carve_out_window_is_covered
+    widgets_project!
+    id = record(attrs(scope: %w[carve_out]))
+    status, err = ask_carve_out(widgets_pr("scripts/x_guard.rb" => "x\n"))
+    assert_equal 2, status
+    assert_includes err, "already covered by autopilot #{id[0, 12]}"
+    assert_tap "covered", id
+  end
+
+  def test_an_app_policy_file_under_a_carve_out_window_is_posted
+    widgets_project!
+    record(attrs(scope: %w[carve_out]))
+    status, err = ask_carve_out(widgets_pr("apps/portal/CHANGE.app.yml" => "a: 2\n"))
+    assert_equal 0, status, err
+    assert_tap "requested", nil
+  end
+
+  def test_a_window_for_this_repo_does_not_cover_a_pr_in_another_repo
+    widgets_project!
+    record(attrs(scope: %w[carve_out]))
+    status, err = ask_carve_out(widgets_pr("scripts/x_guard.rb" => "x\n"), url: "https://github.com/acme/other/pull/612")
+    assert_equal 0, status, err
+    assert_tap "requested", nil
+  end
+
+  def test_a_locked_policy_file_under_a_carve_out_window_is_covered
+    widgets_project!
+    id = record(attrs(scope: %w[carve_out]))
+    status, err = ask_carve_out(widgets_pr("CHANGE.md" => "#{GOVERNED_CHANGE_MD}\nmore\n"))
+    assert_equal 2, status, err
+    assert_tap "covered", id
+  end
+
+  def test_a_base_with_no_change_md_is_posted
+    widgets_project!
+    record(attrs(scope: %w[carve_out]))
+    dir = File.join(@home, "fx")
+    FileUtils.mkdir_p(dir)
+    fx = build_pr_fixture(dir, pr_files: { "scripts/x_guard.rb" => "x\n" })
+    status, err = ask_carve_out(fx)
+    assert_equal 0, status, err
+    assert_tap "requested", nil
+  end
+
+  # Fails the first call `gh` gets that matches `kind` (the coverage check
+  # reads first); every later call works, so the request itself posts.
+  def failing_once(fx, kind)
+    failed = false
+    lambda do |*args|
+      if args.first(kind.size) == kind && !failed
+        failed = true
+        raise ChangePrFacts::Unreadable, "down"
+      end
+
+      pr_gh(fx).call(*args)
+    end
+  end
+
+  def test_a_failing_base_branch_read_is_posted
+    widgets_project!
+    record(attrs(scope: %w[carve_out]))
+    fx = widgets_pr("scripts/x_guard.rb" => "x\n")
+    status, err = ask_carve_out(fx, gh: failing_once(fx, %w[api]))
+    assert_equal 0, status, err
+    assert_tap "requested", nil
+  end
+
+  def test_a_failing_pr_view_head_read_is_posted
+    widgets_project!
+    record(attrs(scope: %w[carve_out]))
+    fx = widgets_pr("scripts/x_guard.rb" => "x\n")
+    status, err = ask_carve_out(fx, gh: failing_once(fx, %w[pr view]))
+    assert_equal 0, status, err
+    assert_tap "requested", nil
+  end
+
+  # The coverage check's fetch finds no repository; the origin appears at the
+  # fetch URL when the request itself reads the PR head.
+  def test_a_failing_session_file_and_change_md_read_is_posted
+    widgets_project!
+    record(attrs(scope: %w[carve_out]))
+    fx = widgets_pr("scripts/x_guard.rb" => "x\n")
+    late = "#{fx[:origin]}-late"
+    views = 0
+    gh = lambda do |*args|
+      views += 1 if args.first(2) == %w[pr view]
+      File.rename(fx[:origin], late) if views == 2 && !File.exist?(late)
+      pr_gh(fx).call(*args)
+    end
+    status, err = ask("carve-out", "--summary", "x", "--pr-url", PrGitFixture::PR_URL, io: { gh: gh, fetch_url: late }, sha: fx[:head_sha])
+    assert_equal 0, status, err
+    assert_tap "requested", nil
+  end
+
+  def test_an_autopilot_request_covered_in_gates_and_end_is_refused
+    id = record(attrs(scope: %w[carve_out review], ends: T0 + 5 * 3600))
+    status, err = ask("autopilot", "--summary", "x", "--scope", "review", "--expires", "4h")
+    assert_equal 2, status
+    assert_includes err, "already covered by autopilot #{id[0, 12]} (carve_out, review)"
+    assert_tap "covered", id
+  end
+
+  def test_an_autopilot_request_that_extends_the_end_is_posted
+    record(attrs(scope: %w[carve_out review], ends: T0 + 5 * 3600))
+    status, err = ask("autopilot", "--summary", "x", "--scope", "review", "--expires", "6h")
+    assert_equal 0, status, err
+    assert_tap "requested", nil
+  end
+
+  def test_an_autopilot_request_that_adds_a_gate_is_posted
+    record(attrs(scope: %w[carve_out review], ends: T0 + 5 * 3600))
+    status, err = ask("autopilot", "--summary", "x", "--scope", "review,run_script", "--expires", "2h")
+    assert_equal 0, status, err
+    assert_tap "requested", nil
+  end
+
+  def test_an_override_request_under_a_window_listing_every_gate_is_posted
+    record(attrs(scope: ApprovalConsole::Canonical::AUTOPILOT_GATES - %w[carve_out_locked]))
+    status, err = ask("override", "--reason", "a reason of twenty-plus characters")
+    assert_equal 0, status, err
+    assert_tap "requested", nil
+  end
+
+  def test_a_run_script_request_with_no_prior_receipt_under_a_run_script_window_is_covered
+    id = record(attrs(scope: %w[run_script]))
+    assert_equal 2, ask("run-script", "--script", __FILE__, "--title", "t").first
+    assert_tap "covered", id
+  end
+
+  # The runner takes a recorded receipt for this script and commit first and
+  # refuses a stale one without asking the window, so the window cannot run it.
+  def test_a_run_script_request_with_a_stale_receipt_under_a_run_script_window_is_posted
+    record(attrs(scope: %w[run_script]))
+    ChangeRunScriptStore.new(root: File.join(@home, ".claude", "cf", "change", ChangeRunScriptStore::DIR))
+                        .record(repo: @repo, script_sha256: Digest::SHA256.hexdigest(File.binread(__FILE__)), sha: SHA,
+                                proof: { "kind" => "webauthn+totp", "body" => "{}" }, policy_sha: "x", recorded_by: "t")
+    status, err = ask("run-script", "--script", __FILE__, "--title", "t")
+    assert_equal 0, status, err
+    assert_tap "requested", nil
+  end
+
+  # A window narrowed to spec waives spec tags and no other family, on both paths.
+  def test_waive_and_the_request_path_agree_on_the_same_windows
+    record(narrowed(%w[spec]))
+    refute_nil autopilot.waive!("release", guard: "g", match: { release_tag: "spec" })
+    assert_equal 2, ask("release", "--tag", "spec/v1.0.0").first
+    assert_nil autopilot.waive!("release", guard: "g", match: { release_tag: "skills" })
+    assert_equal 0, ask("release", "--tag", "skills/v1.0.0").first
+  end
+
+  def test_an_unreadable_autopilot_store_posts_the_request
+    record(attrs(scope: %w[release]))
+    broken = Object.new
+    broken.define_singleton_method(:all) { raise Errno::EACCES, "nope" }
+    status, err = ask("release", "--tag", "skills/v1.0.0", io: { autopilot: autopilot(autopilots: broken) })
+    assert_equal 0, status, err
+    assert_tap "requested", nil
+  end
+
+  def test_a_blank_release_tag_is_refused_for_the_tag_not_as_covered
+    record(attrs(scope: %w[release]))
+    status, err = ask("release", "--tag", " ")
+    assert_equal 2, status
+    assert_includes err, "release needs --tag"
+    assert_tap "refused", nil
+  end
+
+  def test_an_autopilot_request_with_empty_scopes_is_refused_not_covered
+    record(attrs(scope: %w[review]))
+    status, err = ask("autopilot", "--summary", "x", "--scope", ",", "--expires", "90m")
+    assert_equal 2, status
+    assert_includes err, "autopilot needs --scope"
+    assert_tap "refused", nil
+  end
+
+  def test_an_expired_window_does_not_cover
+    record(attrs(scope: %w[release], ends: T0 + 7200))
+    @now = T0 + 7200
+    status, err = ask("release", "--tag", "skills/v1.0.0")
+    assert_equal 0, status, err
+    assert_tap "requested", nil
   end
 
   def test_renew_check_with_no_window_exits_zero
