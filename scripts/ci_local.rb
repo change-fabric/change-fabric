@@ -181,6 +181,15 @@ module CiLocal
     pass ? 0 : 1
   end
 
+  # True only when the receipt written for `sha` names that sha and passed. A
+  # missing or unreadable receipt is no pass.
+  def pass_at?(sha, state_dir: STATE_DIR)
+    body = JSON.parse(File.read(File.join(state_dir, "#{sha}.json")))
+    body['sha'] == sha && body['pass'] == true
+  rescue SystemCallError, JSON::ParserError
+    false
+  end
+
   # A receipt is for HEAD, so a dirty tree or one behind origin/main proves nothing.
   def preflight(root)
     filters = SuitePassCache::FILTER_VARS.reject { |name| ENV.fetch(name, '').empty? }

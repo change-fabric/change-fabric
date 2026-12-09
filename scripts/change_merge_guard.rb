@@ -152,8 +152,7 @@ class ChangeMergeGuard
   # repository with a clean git environment (ChangePrFacts::Session#change_md): not
   # from `origin`, and never through the agent's checkout or git configuration.
   def base_policy(_root, base, url = nil, sha = nil)
-    text = facts(url, base, sha).change_md
-    text && ChangePolicy.parse_ref_policy(text, "#{base}:CHANGE.md")
+    ChangePolicy.for_pr_base(facts(url, base, sha), base)
   rescue ChangePrFacts::Unreadable, ChangePolicy::Unreadable
     :unreadable
   end

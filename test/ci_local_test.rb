@@ -31,6 +31,37 @@ class CiLocalTest < Minitest::Test
     end
   end
 
+  def test_pass_at_reads_only_a_passing_receipt_for_that_sha
+    Dir.mktmpdir do |dir|
+      sha = "a" * 40
+      File.write(File.join(dir, "#{sha}.json"), JSON.generate("sha" => sha, "pass" => true))
+      assert CiLocal.pass_at?(sha, state_dir: dir)
+    end
+  end
+
+  def test_pass_at_refuses_a_failing_receipt
+    Dir.mktmpdir do |dir|
+      sha = "a" * 40
+      File.write(File.join(dir, "#{sha}.json"), JSON.generate("sha" => sha, "pass" => false))
+      refute CiLocal.pass_at?(sha, state_dir: dir)
+    end
+  end
+
+  def test_pass_at_refuses_a_receipt_naming_another_sha
+    Dir.mktmpdir do |dir|
+      File.write(File.join(dir, "#{'a' * 40}.json"), JSON.generate("sha" => "b" * 40, "pass" => true))
+      refute CiLocal.pass_at?("a" * 40, state_dir: dir)
+    end
+  end
+
+  def test_pass_at_treats_a_missing_or_unreadable_receipt_as_no_pass
+    Dir.mktmpdir do |dir|
+      refute CiLocal.pass_at?("a" * 40, state_dir: dir)
+      File.write(File.join(dir, "#{'b' * 40}.json"), "{not json")
+      refute CiLocal.pass_at?("b" * 40, state_dir: dir)
+    end
+  end
+
   def test_path_filters
     refute CiLocal.applies?("platform", %w[scripts/a.rb README.md])
     assert CiLocal.applies?("platform", %w[platform/api/src/x.ts])

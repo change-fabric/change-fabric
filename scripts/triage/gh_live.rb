@@ -85,9 +85,11 @@ module Triage
       [ 'gh', 'pr', 'view', number.to_s, '--repo', repo, '--json', VIEW_FIELDS ]
     end
 
+    # `repo` is OWNER/NAME, or HOST/OWNER/NAME for a GitHub Enterprise host,
+    # which `gh pr view --repo` already accepts and `gh api` needs as --hostname.
     def graphql_argv(repo, number, cursor)
-      owner, name = repo.split('/', 2)
-      argv = [ 'gh', 'api', 'graphql', '-f', "query=#{THREADS_QUERY}", '-F', "owner=#{owner}", '-F', "name=#{name}",
+      *host, owner, name = repo.split('/', 3)
+      argv = [ 'gh', 'api', 'graphql', *host.flat_map { |h| [ '--hostname', h ] }, '-f', "query=#{THREADS_QUERY}", '-F', "owner=#{owner}", '-F', "name=#{name}",
                '-F', "number=#{number}" ]
       argv.push('-F', "cursor=#{cursor}") if cursor
       argv

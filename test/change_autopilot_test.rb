@@ -518,7 +518,7 @@ class ChangeAutopilotTest < Minitest::Test
     FileUtils.mkdir_p(File.dirname(guard))
     File.write(guard, "")
     err = StringIO.new
-    io = { client: client, clock: -> { @now }, autopilot_pins: authoritative_pins }.merge(io)
+    io = { client: client, clock: -> { @now }, autopilot_pins: authoritative_pins, ready_bar: ->(*, **) { [] } }.merge(io)
     status = ApprovalConsoleCli.run([ "request", "--type", type, "--no-wait", "--sha", sha, "--repo", @project ] + args,
                                     stdin: StringIO.new, stdout: StringIO.new, stderr: err, env: {}, store: @store,
                                     parents: -> { [] }, io: io)
