@@ -16,7 +16,7 @@ require_relative "../scripts/cf_project_identity"
 class ReadyBarTest < Minitest::Test
   HEAD = "a" * 40
   PR = "https://github.com/acme/widgets/pull/7"
-  READY_PR = { state: "OPEN", ci: "passed", clean: true, unresolved_threads: 0, head: HEAD, base: "main" }.freeze
+  READY_PR = { state: "OPEN", clean: true, unresolved_threads: 0, head: HEAD, base: "main" }.freeze
 
   def setup
     @root = Dir.mktmpdir
@@ -26,8 +26,8 @@ class ReadyBarTest < Minitest::Test
     FileUtils.remove_entry(@root)
   end
 
-  def via(pr: {}, commit_ci: "passed", ci_local: false, change_pass: true, ancestor: true, seen: [], base_policy: ->(_url, _base, _head) { nil })
-    ReadyBar::Sources.new(pr: ->(_url) { READY_PR.merge(pr) }, commit_ci: ->(_root, _sha) { commit_ci }, ci_local: ->(_sha) { ci_local },
+  def via(pr: {}, commit_ci: "passed", change_pass: true, ancestor: true, seen: [], base_policy: ->(_url, _base, _head) { nil })
+    ReadyBar::Sources.new(pr: ->(_url) { READY_PR.merge(pr) }, commit_ci: ->(_root, _sha, _policy, _base, _repo) { commit_ci },
                           change_pass: lambda { |_root, sha, profile, apps, _policy|
                             seen << [ sha, profile, apps ]
                             change_pass
@@ -40,6 +40,20 @@ class ReadyBarTest < Minitest::Test
 
   def write_policy(rule)
     File.write(File.join(@root, "CHANGE.md"), "---\nchange_policy:\n  promotion:\n    tag:skills/v*: #{rule}\n---\n\nbody\n")
+  end
+
+  # The release reads CI from its origin's host: a ghe origin names that host.
+  def test_a_release_names_its_origins_host_for_ci
+    system("git", "init", "-q", @root, exception: true)
+    system("git", "-C", @root, "remote", "add", "origin", "git@ghe.example.com:acme/widgets.git", exception: true)
+    repos = []
+    sources = via
+    sources.commit_ci = lambda { |_root, _sha, _policy, _base, repo|
+      repos << repo
+      "passed"
+    }
+    ReadyBar.check(@root, type: "release", tag: "skills/v1.0.0", sha: HEAD, via: sources)
+    assert_equal [ "ghe.example.com/acme/widgets" ], repos
   end
 
   def test_a_carve_out_at_the_bar_has_no_unmet_item
@@ -60,12 +74,8 @@ class ReadyBarTest < Minitest::Test
     assert_equal HEAD, seen.first.first
   end
 
-  def test_red_github_ci_without_a_ci_local_pass_is_unmet
-    assert_equal [ "CI is failed at aaaaaaa and no ci_local PASS is recorded for it" ], carve_out(pr: { ci: "failed" })
-  end
-
-  def test_red_github_ci_with_a_ci_local_pass_at_head_meets_the_bar
-    assert_empty carve_out(pr: { ci: "failed" }, ci_local: true)
+  def test_red_github_ci_is_unmet
+    assert_equal [ "GitHub CI is failed at aaaaaaa (a ci_local PASS does not count)" ], carve_out(commit_ci: "failed")
   end
 
   def test_a_merge_state_other_than_clean_is_unmet
@@ -102,12 +112,8 @@ class ReadyBarTest < Minitest::Test
     assert_equal [ "trunk main cannot be resolved to check that aaaaaaa is on it" ], release(ancestor: nil)
   end
 
-  def test_a_release_without_green_ci_or_a_ci_local_pass_is_unmet
-    assert_equal [ "CI is pending at aaaaaaa and no ci_local PASS is recorded for it" ], release(commit_ci: "pending")
-  end
-
-  def test_a_release_with_a_ci_local_pass_at_its_commit_meets_the_bar
-    assert_empty release(commit_ci: "unknown", ci_local: true)
+  def test_a_release_without_green_github_ci_is_unmet
+    assert_equal [ "GitHub CI is pending at aaaaaaa (a ci_local PASS does not count)" ], release(commit_ci: "pending")
   end
 
   def test_a_release_without_a_cf_change_pass_is_unmet
@@ -204,8 +210,8 @@ class ReadyBarTest < Minitest::Test
   # --- live_commit_ci over a stub gh: every check-run page plus commit statuses ---
 
   Status = Struct.new(:success?)
-  RUNS_ARGV = [ "gh", "api", "--paginate", "--slurp", "repos/{owner}/{repo}/commits/#{HEAD}/check-runs?per_page=100" ].freeze
-  STATUS_ARGV = [ "gh", "api", "repos/{owner}/{repo}/commits/#{HEAD}/status" ].freeze
+  RUNS_ARGV = [ "gh", "api", "--hostname", "github.com", "--paginate", "--slurp", "repos/acme/widgets/commits/#{HEAD}/check-runs?per_page=100" ].freeze
+  STATUS_ARGV = [ "gh", "api", "--hostname", "github.com", "repos/acme/widgets/commits/#{HEAD}/status" ].freeze
 
   # `pages` is a list of check-run lists, one per page; `status` the combined
   # status body (`combined`). A nil makes that gh call fail.
@@ -215,7 +221,7 @@ class ReadyBarTest < Minitest::Test
       body = argv == RUNS_ARGV ? pages&.map { |runs| { "check_runs" => runs } } : status
       [ JSON.generate(body), Status.new(!body.nil?) ]
     end
-    ReadyBar.live_commit_ci(@root, HEAD, runner: runner)
+    ReadyBar.live_commit_ci(@root, HEAD, nil, nil, "acme/widgets", runner: runner)
   end
 
   # GitHub's combined status: the top-level state over every context, the

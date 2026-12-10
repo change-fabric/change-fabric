@@ -3193,3 +3193,17 @@ test_baseline_test.rb:
   weight_s: 30
   covers: [scripts/test_baseline.rb]
   note: 'machine_global: suite lock; unmeasured'
+change_merge_guard_ci_test.rb:
+  system: guards
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 30
+  covers: [scripts/change_merge_guard.rb, scripts/required_ci.rb]
+  note: 'machine_global: home, gate store; unmeasured'
+ready_bar_ci_test.rb:
+  system: guards
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 30
+  covers: [scripts/ready_bar.rb, scripts/required_ci.rb]
+  note: 'machine_global: home; unmeasured'

@@ -1,6 +1,6 @@
 # CHANGE.md frontmatter specification
 
-Schema version: 0.39.0
+Schema version: 0.40.0
 
 Status: stable. This is the golden reference for authoring a repo's
 `CHANGE.md` frontmatter. A maintainer or an AI agent creating a new repo's
@@ -1223,6 +1223,9 @@ rules in a form the gate can enforce, and the body is expected to explain it.
 | `change_policy.admin_bypass.require_change_pass` | boolean | no (default true) | Whether an allowed admin bypass still requires the cf:change gate to have passed. |
 | `change_policy.admin_bypass.conditions` | string | no | The repo's stated condition for an acceptable admin bypass, surfaced in the gate's deny reason. |
 | `change_policy.admin_bypass.carve_out_paths` | list of globs | no (default empty) | (0.26.0) Files whose change makes a PR a carve-out, matched with `File.fnmatch` (`FNM_PATHNAME`: `*` stays in one directory; a trailing `/**` covers everything below). Read from the PR base branch's policy. (0.28.0) The merge guard enforces it: a PR matching a glob (a rename on either name) merges only at a phone-approved head with `--match-head-commit`. (0.36.0) The repo-root `CHANGE.md` and every app config that `change_config.apps` registers (for example `apps/<name>/CHANGE.app.yml`) are carve-outs in every gated repo even when unlisted; this list adds to them, and an autopilot never waives them. |
+| `change_policy.required_checks` | list of check run names (may be empty) | no (default unset) | (0.40.0) The check runs GitHub CI must pass at the exact head before the merge guard lets a merge into a protected branch land, for every form it governs (plain, `--admin`, `--auto`, and after an autopilot waiver). The guard joins this list with the base branch protection's required contexts, so an empty or unreadable protection never drops a pinned check. Each context needs its latest check run at exactly the head sha, from `required_check_app_id`, to have concluded `success`; skipped, neutral, cancelled, timed out, action required, in progress, missing, from another app, or only at another sha all deny with the context named, and unreadable check runs deny. The guard then reads the PR again and denies if its head moved. The ready bar applies the same rule. Read from the PR base branch. When neither the branch protection nor this list names a context (no protection, or protection with no required checks, and the key absent or empty) the guard skips the CI check, so a repo with no CI keeps merging. A protection that cannot be read (403, 5xx, a timeout) is not "names none": with the key absent the guard denies and names the fix (a non-admin token is the common cause: declare this list, or set it to `[]` to opt out); an explicit `[]` skips; a listed context is checked on this list alone. A `ci_local` PASS never counts. |
+| `change_policy.required_check_app_id` | positive integer | no (default 15368) | (0.40.0) The GitHub App whose check runs count for `required_checks`; 15368 is GitHub Actions. A check run of the same name from any other app does not count. |
+| `change_policy.required_check_workflows.<context>` | workflow file path | no (default unset) | (0.40.0) The workflow file (for example `.github/workflows/ci.yml`) whose run alone may satisfy a required context. Every workflow posts as the same app, so without a pin a workflow a PR adds could post a later green run under a required name. Among check runs at the head sha from the required app, only those whose check suite belongs to a run of this file count, and the newest decides (a legitimate re-run still works). A required context with no pin denies, naming this key; workflow info that cannot be read denies. A branch protection entry's own `app_id` is honored ahead of `required_check_app_id`. |
 
 ### change_policy.trackers (0.19.0): the tracker workflow
 
@@ -2216,3 +2219,13 @@ root `RELEASING.md`.
 - 0.39.0: additive. `change_config.test_quality.risky_paths`: an optional list
   of repo-relative globs a repo declares risky. Report-only; a `CHANGE.md` with
   no `test_quality` block is unaffected.
+- 0.40.0: additive. `change_policy.required_checks` and
+  `change_policy.required_check_app_id`: the merge guard and the ready bar
+  require GitHub CI green at the exact head (the latest check run of each
+  required context, at that sha, from the required app, concluded success).
+  Each context counts only from the workflow file
+  `required_check_workflows` pins for it, and a protection entry's own
+  `app_id` is honored. The contexts are branch protection's joined with
+  `required_checks`; when
+  neither names one the check is skipped. An unreadable protection with the
+  key absent denies; `required_checks: []` opts out.

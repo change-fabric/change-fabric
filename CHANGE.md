@@ -170,6 +170,22 @@ change_policy:
   approval_pins:
     receipt_key_fingerprint: "sha256:ead61b9e816a6d105731b3fb9d8a62d1334312e321137be3b76bb5cdc32a3feb"
     rp_id: vai7tydo256udjsmjflaa5vvnq0kzgmj.lambda-url.us-east-1.on.aws
+  # GitHub CI at the exact head (schema 0.40.0). The merge guard and the ready
+  # bar require the latest check run of each of these, at exactly the head sha,
+  # from GitHub Actions (app 15368), to have concluded success. The base
+  # branch protection's own list is joined to this one, never replaces it, and
+  # this list still applies when the protection cannot be read.
+  required_checks: [ci, platform, platform-web]
+  required_check_app_id: 15368
+  # Every workflow posts as app 15368, so each required context counts only
+  # from the workflow file that defines it; a workflow a PR adds cannot post a
+  # later green run under the same name. Under an active autopilot carve_out
+  # window a PR that edits ci.yml is trusted as authored (D1a): CI then proves
+  # only the PR's own ci.yml, and the adversarial review is the backstop.
+  required_check_workflows:
+    ci: .github/workflows/ci.yml
+    platform: .github/workflows/ci.yml
+    platform-web: .github/workflows/ci.yml
   admin_bypass:
     # The merge guard reads `allowed` only for `gh pr merge --admin`. A plain
     # `gh pr merge --squash` by an agent session in admin-bypass mode takes the
@@ -203,6 +219,7 @@ change_policy:
       - scripts/suite_pass_cache.rb
       - scripts/ci_local.rb
       - scripts/ready_bar.rb
+      - scripts/required_ci.rb
       - scripts/review_stage1.rb
       - scripts/changed_tests.rb
       - scripts/change_remote_receipt.rb
@@ -216,7 +233,10 @@ change_policy:
       - .github/workflows/cf-prod.yml
       - .github/workflows/release-*.yml
       - .github/workflows/bump-tap-formula.yml
-    conditions: "the coordinating agent may squash-merge a PR only when it is rebased on main, CI is green, mergeStateStatus is CLEAN, it has 0 unresolved review threads, and a passing comprehensive cf:change run is recorded for the exact head SHA; a PR touching the merge or tag guards, the review gate, the sensitive-term or secret hooks, this change_policy block, the merge rules in AGENTS.md or PRINCIPLES.md, or a release workflow escalates to the maintainer, as does a thread contesting a settled decision, red CI or cf:change after three fix attempts, or a conflict needing a design choice; for change_approve, change_override, carve-outs and releases only Patrick's phone approves: the agent starts the request with --remote or approval_console.rb request, posts the console link, and records the receipt; until the release type lands, release tags and the Homebrew release are handed over as a ready-to-run script under ~/.claude/cf/manual/, not a question, batched across merges where possible"
+      # Every workflow posts as GitHub Actions, so a new or changed workflow
+      # could post a required check name; all of them are carve-outs.
+      - .github/workflows/**
+    conditions: "the coordinating agent may squash-merge a PR only when it is rebased on main, GitHub CI green at the exact head SHA, verified by the merge guard, mergeStateStatus is CLEAN, it has 0 unresolved review threads, and a passing comprehensive cf:change run is recorded for the exact head SHA; a PR touching the merge or tag guards, the review gate, the sensitive-term or secret hooks, this change_policy block, the merge rules in AGENTS.md or PRINCIPLES.md, or a release workflow escalates to the maintainer, as does a thread contesting a settled decision, red CI or cf:change after three fix attempts, or a conflict needing a design choice; for change_approve, change_override, carve-outs and releases only Patrick's phone approves: the agent starts the request with --remote or approval_console.rb request, posts the console link, and records the receipt; until the release type lands, release tags and the Homebrew release are handed over as a ready-to-run script under ~/.claude/cf/manual/, not a question, batched across merges where possible"
 ---
 
 # Change management for change-fabric/change-fabric
@@ -280,12 +300,14 @@ escalation cases go to the maintainer, who merges them by hand.
 ## When admin-bypass merging is and is not acceptable
 
 - **Acceptable**: a plain `gh pr merge --squash` by the coordinating agent
-  in admin-bypass mode, once the PR is rebased on `main`, CI is green,
+  in admin-bypass mode, once the PR is rebased on `main`, GitHub CI is green at the exact head SHA,
   `mergeStateStatus` is `CLEAN`, it has 0 unresolved review threads, and a
   passing comprehensive `cf:change` run is recorded for the exact head SHA.
-  "CI is green" may be satisfied by a `scripts/ci_local.rb` PASS at the head
-  SHA (it mirrors every `ci.yml` job; receipt under the cf state dir). CI still
-  runs after merge, and a red `main` gets an immediate revert-or-fix PR.
+  "CI is green" means GitHub CI at the exact head: each context in
+  `change_policy.required_checks` has its latest GitHub Actions check run at
+  that SHA concluded success, verified by the merge guard. A
+  `scripts/ci_local.rb` PASS is a pre-push convenience and is not merge proof.
+  A red `main` still gets an immediate revert-or-fix PR.
   The agent reports one line per merge (PR URL, SHA, why it met the bar, top
   adversarial gap) and asks no question.
 - **Escalate to the maintainer, never agent-merged**: any PR touching

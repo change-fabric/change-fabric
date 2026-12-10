@@ -91,6 +91,13 @@ class ChangePolicyAuthorityTest < Minitest::Test
     assert_raises(ChangePolicy::Unreadable) { authority }
   end
 
+  # The CI verdict lives in required_ci.rb; weakening it must need a tap.
+  def test_this_repos_policy_carves_out_the_ci_verdict
+    policy = ChangePolicy.for_repo(File.expand_path("..", __dir__))
+    assert policy.carve_out?("scripts/required_ci.rb")
+    assert policy.carve_out?("scripts/ready_bar.rb")
+  end
+
   def test_origin_repo_and_carve_out_globs
     assert_equal "acme/widget", ChangePolicy.origin_repo(@clone)
     policy = authority.policy

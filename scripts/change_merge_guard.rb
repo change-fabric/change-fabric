@@ -10,6 +10,7 @@ require_relative 'change_override_store'
 require_relative 'guarded_command'
 require_relative 'merge_command'
 require_relative 'change_pr_facts'
+require_relative 'required_ci'
 require_relative 'change_carve_out_store'
 require_relative 'change_autopilot'
 require_relative 'cf_project_identity'
@@ -122,6 +123,7 @@ class ChangeMergeGuard
     root = repo_root or return no_repo_violation
     pr = pr_facts or return pr_unreadable_violation
     base, sha, url = pr
+    @url = url
     policy = base_policy(root, base, url, sha)
     return unreadable_violation(base) if policy == :unreadable
     return nil if policy.nil?
@@ -133,11 +135,14 @@ class ChangeMergeGuard
     return carve_out if carve_out
     return nil unless policy.protects?(base)
     # An override counts only when its proof stands (ChangeGateCheck#overridden?).
+    # A standing override waives the GitHub CI check as well (ci_violation is
+    # never reached): it is the phone-approved escape hatch for both.
     return nil if ChangeGateCheck.new(sha: sha, profile: policy.profile_for(base), root: root,
                                       proof_level: policy.require_approval_proof,
                                       proof_pins: policy.approval_pins, scope: 'merge').overridden?
 
-    admin? ? admin_violation(policy, base, sha) : normal_violation(policy, base, sha)
+    gate = admin? ? admin_violation(policy, base, sha) : normal_violation(policy, base, sha)
+    gate || ci_violation(base, sha, policy)
   end
 
   # The policy as CHANGE.md stands on the base branch, never the PR's own
@@ -377,6 +382,72 @@ class ChangeMergeGuard
       "no passing #{target} cf:change run recorded for head " \
       "#{sha[0, 12]}#{check.missing_apps_clause}#{check.trust_clause}. #{rerun_hint(check)} " \
       "#{note}#{ChangeGateCheck.escape_note}"
+  end
+
+  # GitHub CI at the exact head (0.40.0), for every merge into a protected
+  # branch the guard lets through to here: plain, --admin and --auto alike, and
+  # after an autopilot waiver (it waives the carve-out tap, never CI). The
+  # required contexts are branch protection's joined with the base CHANGE.md
+  # change_policy.required_checks (RequiredCi.contexts). When neither names
+  # one the check is skipped, so a repo with no CI keeps merging; an
+  # unreadable protection with no pinned list denies unless CHANGE.md declares
+  # `required_checks: []`. Each context needs its newest check run at exactly
+  # `sha`, from its protection app_id or else required_check_app_id, posted by
+  # the workflow file required_check_workflows pins for it, to have concluded
+  # success; a context with no pin denies. A standing override returns before
+  # this (see #violation), so it waives CI too. Unreadable check runs or
+  # workflow info fail closed; then the PR is read again and its head must
+  # still be `sha`, so a push after the read is not merged.
+  def ci_violation(base, sha, policy)
+    pinned = policy.required_checks
+    app_id = policy.required_check_app_id
+    workflows = policy.required_check_workflows
+    if pinned.nil? || app_id.nil? || workflows.nil?
+      return "#{ci_kind} into '#{base}' is gated: the base CHANGE.md change_policy.required_checks, required_check_app_id or " \
+             "required_check_workflows is malformed, so GitHub CI cannot be judged and the guard fails closed. Fix it on the base branch: " \
+             "required_checks must be a list of check run names (or [] to opt out), required_check_app_id a positive integer, and " \
+             "required_check_workflows a map of check run name to workflow file path. #{escape_note}"
+    end
+
+    verdict = ci_verdict(base, sha, policy.required_checks_declared?, pinned: pinned, app_id: app_id, workflows: workflows)
+    return nil if verdict.nil?
+    unless verdict.passed?
+      return "#{ci_kind} into '#{base}' is gated: GitHub CI is not green at the exact head #{sha[0, 12]} " \
+             "(#{verdict.reasons.join('; ')}). A ci_local PASS is not merge proof; wait for GitHub CI at this head. #{escape_note}"
+    end
+
+    again = pr_facts
+    return nil if again && again[1] == sha
+
+    "#{ci_kind} into '#{base}' is gated: the PR head moved from #{sha[0, 12]} after GitHub CI was read, so CI at the head being merged " \
+      "is unknown. Merge again with --match-head-commit set to the new head once its CI is green. #{escape_note}"
+  rescue RequiredCi::Unreadable, ChangePrFacts::Unreadable => e
+    "#{ci_kind} into '#{base}' is gated: GitHub CI at head #{sha[0, 12]} could not be read (#{e.message}), " \
+      "so the guard fails closed. #{escape_note}"
+  end
+
+  def ci_kind = admin? ? 'admin-bypass merge' : 'merge'
+
+  # [api, "owner/name"] for the PR's repository: `gh api` on its host with the
+  # guard's one time budget. Tests replace ci_api with a fake.
+  def ci_target
+    host, owner, name, = ChangePrFacts.parse_url(@url)
+    raise RequiredCi::Unreadable, "not a pull request URL: #{@url}" unless name
+
+    # The host is always named, so an exported GH_HOST cannot redirect a read.
+    [ ci_api([ '--hostname', host ]), "#{owner}/#{name}" ]
+  end
+
+  def ci_api(hostname) = ->(*args) { ChangePrFacts.gh('api', *hostname, *args, timeout: budget.left) }
+
+  # nil when no context is required (neither protection nor CHANGE.md names one).
+  def ci_verdict(base, sha, declared, pinned:, app_id:, workflows:)
+    api, repo = ci_target
+    contexts = RequiredCi.contexts(api, repo, base, pinned, declared: declared)
+    return nil if contexts.empty?
+
+    RequiredCi.verdict(RequiredCi.runs(api, repo, sha), contexts: contexts, sha: sha, app_id: app_id, workflows: workflows,
+                                                         workflow_of: RequiredCi.workflow_lookup(api, repo))
   end
 
   # The second, narrower question a branch may ask (0.10.0): the run passed

@@ -28,6 +28,28 @@ export interface ReleaseNote {
 }
 
 export const RELEASE_NOTES: Record<string, ReleaseNote> = {
+  "0.40.0": {
+    version: "0.40.0",
+    date: "2026-12-09",
+    headline: "The merge guard can require GitHub CI green at the exact head.",
+    highlights: [
+      {
+        title: "change_policy.required_checks",
+        body:
+          "Name the check runs GitHub CI must pass, joined with branch protection's required contexts. The merge guard denies a protected merge, admin bypass included, unless the latest run of each, at exactly the head commit and from GitHub Actions, concluded success. The ready bar uses the same rule.",
+      },
+      {
+        title: "change_policy.required_check_app_id",
+        body: "The GitHub App whose check runs count. Defaults to 15368, GitHub Actions; a branch protection entry's own app id wins.",
+      },
+      {
+        title: "change_policy.required_check_workflows",
+        body:
+          "Pins each required context to the workflow file that defines it, so a workflow a PR adds cannot post a later green run under the same name. A required context with no pin denies.",
+      },
+    ],
+    upgrade: "The merge guard now requires CI wherever branch protection or required_checks names a context. If your merging token cannot read branch protection, declare required_checks, or set it to [] to opt out.",
+  },
   "0.39.0": {
     version: "0.39.0",
     date: "2026-12-02",
