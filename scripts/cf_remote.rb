@@ -40,6 +40,19 @@ module CfRemote
   EXIT_LEASE = 7
   EXIT_AWS = 8
 
+  # Margin past a runner's hard timeout before its reservation stops counting.
+  RESERVATION_MARGIN_S = 15 * 60
+
+  # A failure before a runner's start call was accepted: nothing launched.
+  class NotLaunched < StandardError
+    attr_reader :original
+
+    def initialize(original)
+      @original = original
+      super(original.message)
+    end
+  end
+
   # A profile, account or config value other than the pinned ones.
   class Refused < StandardError; end
   class Usage < StandardError; end
@@ -141,19 +154,26 @@ module CfRemote
     def ledger = Ledger.new(@store)
     def lease = Lease.new(@store, now: @now)
 
-    # Starts one run per runner and returns their run refs. Refuses over the
-    # cap before any write.
+    # Starts one run per runner and returns their run refs. Reserves every
+    # runner's worst case in one write first, refusing over the cap.
+    #
+    # A reservation is cancelled only when its runner certainly never
+    # launched: the error came before the start call, or the start call itself
+    # was refused. A failure after a start call was accepted leaves the
+    # reservation open until it expires.
     def request(ref, runners:)
+      refs = []
       sha = resolve_sha(ref)
       guard!
       at = month
       ids = reserve(runners, sha, at)
-      refs = []
       runners.zip(ids).each { |runner, id| refs << start(runner, sha, id, at) }
       refs
-    rescue LeaseHeld, AwsError, Conflict
-      # The runner that failed and every runner after it never started.
-      Array(ids).drop(refs.size).each { |id| ledger.cancel(month: at, channel: CHANNEL, id: id) }
+    rescue NotLaunched => e
+      cancel(ids.drop(refs.size), at)
+      raise e.original
+    rescue StandardError
+      cancel(Array(ids).drop(refs.size + 1), at)
       raise
     end
 
@@ -190,10 +210,17 @@ module CfRemote
 
     def status
       guard!
-      held = ledger.reserved(month)
+      now = @now.call
+      held = ledger.reserved(month, now: now)
       say(format('month %<m>s: spent %<s>.2f USD, reserved %<r>.2f, target %<t>.2f, cap %<c>.2f',
-                 m: month, s: ledger.spent(month) - held, r: held, t: @config.fetch('target_usd'),
+                 m: month, s: ledger.spent(month, now: now) - held, r: held, t: @config.fetch('target_usd'),
                  c: CfRemote.cap_for(@config, month)))
+      ledger_months.each do |m|
+        ledger.expired(m, now: now).each do |channel, id, o|
+          say("expired reservation #{channel} #{id} (#{o['estimate_usd']} USD, expired #{o['expires_at']}); " \
+              'teardown closes it')
+        end
+      end
       leases = lease.all
       say('no live runs') if leases.empty?
       leases.each { |name, body| say("#{name}: #{body['run_ref']} until #{body['expires_at']}") }
@@ -214,6 +241,8 @@ module CfRemote
       end
       set_desired(0)
       say("#{@config.fetch('asg_name')} desired 0")
+      closed = ledger_months.sum { |m| ledger.close_expired(month: m, now: @now.call) }
+      say("closed #{closed} expired reservation(s)") if closed.positive?
       true
     end
 
@@ -238,29 +267,40 @@ module CfRemote
     # One reservation per runner, each admitted against the cap in the ledger's
     # conditional write. A refusal cancels the ones already taken.
     def reserve(runners, sha, at)
-      cap = CfRemote.cap_for(@config, at)
-      runners.each_with_object([]) do |runner, ids|
-        id = "#{runner}:pending:#{sha[0, 12]}:#{SecureRandom.uuid}"
-        ledger.reserve!(month: at, channel: CHANNEL, id: id, runner: runner,
-                        estimate_usd: CfRemote.estimate_usd(@config, runner), cap_usd: cap)
-        ids << id
-      rescue OverCap
-        ids.each { |taken| ledger.cancel(month: at, channel: CHANNEL, id: taken) }
-        raise
+      now = @now.call
+      entries = runners.map do |runner|
+        { 'id' => "#{runner}:pending:#{sha[0, 12]}:#{SecureRandom.uuid}", 'runner' => runner,
+          'estimate_usd' => CfRemote.estimate_usd(@config, runner),
+          'expires_at' => (now + CfRemote.timeout_s(@config, runner) + RESERVATION_MARGIN_S).iso8601 }
       end
+      ledger.reserve_all!(month: at, channel: CHANNEL, entries: entries, cap_usd: CfRemote.cap_for(@config, at), now: now)
+      entries.map { |e| e['id'] }
     end
 
-    # Reservations are cancelled by request when this raises.
+    def cancel(ids, at)
+      ids.each { |id| ledger.cancel(month: at, channel: CHANNEL, id: id) }
+    end
+
+    # This month and the one before: a reservation lives under a day.
+    def ledger_months
+      this = @now.call
+      [ month, (Date.new(this.year, this.month, 1) << 1).strftime('%Y-%m') ]
+    end
+
+    # Raises NotLaunched for any failure before the start call was accepted.
+    # A failure after it propagates as itself, and the reservation stays.
     def start(runner, sha, reservation, at)
       name = "#{CHANNEL}-#{runner}"
       run_id = runner == 'ec2' ? "ec2-#{sha[0, 12]}-#{@now.call.to_i}" : nil
-      lease.acquire(name, run_ref: reservation, ttl_s: CfRemote.timeout_s(@config, runner) + 600)
+      not_launched { lease.acquire(name, run_ref: reservation, ttl_s: CfRemote.timeout_s(@config, runner) + 600) }
       begin
-        run_ref = runner == 'codebuild' ? start_codebuild(sha) : start_ec2(sha, run_id)
-      rescue StandardError
+        not_launched { put_ec2_request(sha, run_id) } if run_id
+        out = not_launched { launch_call { runner == 'codebuild' ? codebuild_start_argv(sha) : desired_argv(1) } }
+      rescue NotLaunched
         lease.release(name, run_ref: reservation)
         raise
       end
+      run_ref = run_id ? "ec2:#{run_id}" : "codebuild:#{JSON.parse(out).fetch('build').fetch('id')}"
       record(name, run_ref)
       ledger.rekey(month: at, channel: CHANNEL, from: reservation, to: run_ref)
       say("#{run_ref} requested for #{sha}")
@@ -272,23 +312,37 @@ module CfRemote
       @store.put(lease.key(name), body.merge('run_ref' => run_ref), if_match: etag)
     end
 
-    def start_codebuild(sha)
-      build = aws_json('codebuild', 'start-build', '--project-name', @config.fetch('codebuild_project'),
-                       '--source-version', sha)['build']
-      "codebuild:#{build.fetch('id')}"
+    def not_launched
+      yield
+    rescue StandardError => e
+      raise NotLaunched.new(e)
     end
 
-    def start_ec2(sha, run_id)
+    # The start call. A refused call (non-zero exit) is raised as AwsError and
+    # means nothing launched; its stdout is returned otherwise.
+    def launch_call
+      argv = yield
+      out, err, ok = aws(*argv)
+      raise AwsError, "aws #{argv.take(2).join(' ')} failed: #{err.lines.first&.strip}" unless ok
+
+      out
+    end
+
+    def codebuild_start_argv(sha)
+      [ 'codebuild', 'start-build', '--project-name', @config.fetch('codebuild_project'), '--source-version', sha ]
+    end
+
+    def desired_argv(count)
+      [ 'autoscaling', 'set-desired-capacity', '--auto-scaling-group-name', @config.fetch('asg_name'),
+        '--desired-capacity', count.to_s ]
+    end
+
+    def put_ec2_request(sha, run_id)
       @store.put("reports/#{run_id}/request.json",
                  { 'sha' => sha, 'run_id' => run_id, 'requested_at' => @now.call.iso8601 }, if_none_match: true)
-      set_desired(1)
-      "ec2:#{run_id}"
     end
 
-    def set_desired(count)
-      aws_json('autoscaling', 'set-desired-capacity', '--auto-scaling-group-name', @config.fetch('asg_name'),
-               '--desired-capacity', count.to_s)
-    end
+    def set_desired(count) = aws_json(*desired_argv(count))
 
     def parse_ref(run_ref)
       runner, id = run_ref.to_s.split(':', 2)
@@ -335,9 +389,7 @@ module CfRemote
     # Runs are capped well under a day, so this month and the one before cover
     # every case; a run found in neither is charged to this month.
     def accounting_month(run_ref)
-      this = @now.call
-      before = (Date.new(this.year, this.month, 1) << 1).strftime('%Y-%m')
-      [ month, before ].find { |m| ledger.knows?(month: m, channel: CHANNEL, run_ref: run_ref) } || month
+      ledger_months.find { |m| ledger.knows?(month: m, channel: CHANNEL, run_ref: run_ref) } || month
     end
 
     # The receipt verifier lands separately; it is loaded only when a verdict

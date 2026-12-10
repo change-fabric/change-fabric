@@ -423,18 +423,79 @@ class CfRemoteTest < Minitest::Test
     @exec.responses["codebuild start-build"] = { "build" => { "id" => "p:b1" } }
     assert_equal CfRemote::EXIT_OK, run_cli("request", SHA, "--runner", "codebuild").first
     open = CfRemote::Ledger.new(@store).read("2026-12")["gate"]["open"]
-    assert_equal({ "codebuild:p:b1" => { "runner" => "codebuild", "estimate_usd" => 0.6, "month" => "2026-12" } }, open)
+    assert_equal({ "codebuild:p:b1" => { "runner" => "codebuild", "estimate_usd" => 0.6, "expires_at" => "2026-12-10T12:45:00Z",
+                                       "month" => "2026-12" } }, open)
     code, err = run_cli("request", SHA, "--runner", "ec2")
     assert_equal CfRemote::EXIT_OVER_CAP, code
     assert_match(/spent 100\.00 \+ estimate 0\.13/, err)
     refute_includes @exec.subcommands, "autoscaling set-desired-capacity"
   end
 
-  def test_refused_second_runner_cancels_the_first_reservation
+  def open_reservations(month = "2026-12") = CfRemote::Ledger.new(@store).read(month).dig("gate", "open").to_h
+
+  def test_request_over_the_cap_reserves_nothing
     @store.put("ledger/2026-12.json", { "gate" => { "usd" => 99.40 } })
     assert_equal CfRemote::EXIT_OVER_CAP, run_cli("request", SHA, "--runner", "both").first
-    assert_empty CfRemote::Ledger.new(@store).read("2026-12")["gate"]["open"]
+    assert_empty open_reservations
     assert_empty @exec.subcommands - [ "sts get-caller-identity" ]
+  end
+
+  # Both runners are reserved in one write, so a write that cannot land
+  # leaves no reservation behind.
+  def test_conflict_reserving_the_second_runner_leaves_none_open
+    store = @store
+    def store.put(key, hash, **kw)
+      if key.start_with?("ledger/") && hash.dig("gate", "open").to_h.keys.any? { |k| k.start_with?("ec2:") }
+        raise CfRemote::Conflict, "changed"
+      end
+
+      super
+    end
+    assert_equal CfRemote::EXIT_AWS, run_cli("request", SHA, "--runner", "both").first
+    assert_empty open_reservations
+    assert_empty @exec.subcommands - [ "sts get-caller-identity" ]
+  end
+
+  # The build started, then writing the run_ref into the lease failed: the
+  # compute is running, so its reservation must stay.
+  def test_failure_after_launch_keeps_the_reservation
+    @exec.responses["codebuild start-build"] = { "build" => { "id" => "p:b1" } }
+    store = @store
+    def store.put(key, hash, if_match: nil, **kw)
+      raise CfRemote::AwsError, "aws s3api put-object failed: InternalError" if key.start_with?("lease/") && if_match
+
+      super
+    end
+    assert_equal CfRemote::EXIT_AWS, run_cli("request", SHA, "--runner", "codebuild").first
+    assert_includes @exec.subcommands, "codebuild start-build"
+    assert_equal [ "codebuild" ], open_reservations.values.map { |o| o["runner"] }
+  end
+
+  def test_refused_start_call_cancels_the_reservation
+    exec = @exec
+    def exec.call(*argv)
+      return [ "", "AccessDeniedException", false ] if argv[1, 2] == %w[codebuild start-build]
+
+      super
+    end
+    assert_equal CfRemote::EXIT_AWS, run_cli("request", SHA, "--runner", "codebuild").first
+    assert_empty open_reservations
+  end
+
+  # 99.40 spent plus a 0.60 reservation that expired at 12:00 leaves room for
+  # a 0.60 codebuild run at 12:01; status names the expired reservation and
+  # teardown closes it.
+  def test_expired_reservation_stops_counting_and_is_reported_and_closed
+    @store.put("ledger/2026-12.json", { "gate" => { "usd" => 99.40, "open" => {
+      "codebuild:p:old" => { "runner" => "codebuild", "estimate_usd" => 0.60, "expires_at" => "2026-12-10T12:00:00Z" }
+    } } })
+    @now = Time.utc(2026, 12, 10, 12, 1)
+    @exec.responses["codebuild start-build"] = { "build" => { "id" => "p:b1" } }
+    assert_equal CfRemote::EXIT_OK, run_cli("request", SHA, "--runner", "codebuild").first
+    harness.status
+    assert_match(/expired reservation gate codebuild:p:old/, @out.string)
+    harness.teardown
+    assert_equal [ "codebuild:p:b1" ], open_reservations.keys
   end
 
   # A second request for the same sha and runner arrives in the same second,
@@ -487,7 +548,7 @@ class CfRemoteTest < Minitest::Test
     harness.wait(ref)
     row = CfRemote::Ledger.new(@store).read("2026-12")["gate"]
     assert_empty row["open"]
-    assert_in_delta 0.2, CfRemote::Ledger.new(@store).spent("2026-12")
+    assert_in_delta 0.2, CfRemote::Ledger.new(@store).spent("2026-12", now: @now)
   end
 
   def build(status, seconds)
@@ -548,7 +609,7 @@ class CfRemoteTest < Minitest::Test
       super(key, hash, **kw)
     end
     ledger.complete(month: "2026-12", channel: "gate", entry: { "run_ref" => "x", "usd" => 0.5 })
-    assert_in_delta 1.5, ledger.spent("2026-12")
+    assert_in_delta 1.5, ledger.spent("2026-12", now: @now)
     assert_equal %w[gate urgent], ledger.read("2026-12").keys.sort
   end
 end

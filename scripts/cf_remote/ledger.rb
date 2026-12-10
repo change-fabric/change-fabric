@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require 'time'
 require_relative 'store'
 
 module CfRemote
@@ -8,14 +9,18 @@ module CfRemote
 
   # Month-to-date spend per channel at `ledger/<yyyy-mm>.json`:
   # { channel => { 'usd' => completed total, 'attempts' => [...],
-  #                'open' => { id => { 'runner', 'estimate_usd' } } } }.
-  # A request reserves its worst case under 'open' before it launches, and the
-  # cap counts completed spend plus every open reservation, so two requests
-  # cannot both be admitted against the same headroom. Completion replaces the
-  # reservation with the actual cost, once per run_ref. Every change is one
-  # read-modify-write under If-Match, retried on conflict. The cap is one
-  # account-wide figure across channels. Shared implementation until the
-  # compute channels' ledger lands.
+  #                'open' => { id => { 'runner', 'estimate_usd', 'expires_at',
+  #                                    'month' } } } }.
+  # A request reserves the worst case of all its runners in one write before
+  # it launches, and the cap counts completed spend plus every reservation not
+  # yet expired, so two requests cannot both be admitted against the same
+  # headroom. Completion replaces a reservation with the actual cost, once per
+  # run_ref. A reservation is cancelled only when its runner certainly never
+  # launched; any other failure leaves it to expire, so the one failure mode
+  # is over-reserving, and it heals. Every change is one read-modify-write
+  # under If-Match, retried on conflict. The cap is one account-wide figure
+  # across channels. Shared implementation until the compute channels' ledger
+  # lands.
   class Ledger
     TRIES = 5
 
@@ -27,21 +32,47 @@ module CfRemote
 
     def read(month) = @store.get(key(month))&.first || {}
 
-    # Completed spend plus open reservations.
-    def spent(month) = committed(read(month))
+    # Completed spend plus reservations still live at now.
+    def spent(month, now:) = committed(read(month), now)
 
-    def reserved(month) = read(month).values.sum { |c| open_total(c) }
+    def reserved(month, now:) = read(month).values.sum { |c| open_total(c, now) }
 
-    # Reserves estimate_usd under id, or raises OverCap without writing.
-    def reserve!(month:, channel:, id:, runner:, estimate_usd:, cap_usd:)
-      update(month) do |data|
-        total = committed(data)
-        if total + estimate_usd > cap_usd
-          raise OverCap, format('month %<m>s: spent %<s>.2f + estimate %<e>.2f exceeds cap %<c>.2f USD',
-                                m: month, s: total, e: estimate_usd, c: cap_usd)
-        end
-        row(data, channel)['open'][id] = { 'runner' => runner, 'estimate_usd' => estimate_usd, 'month' => month }
+    # [channel, id, reservation] for every reservation past its expires_at.
+    def expired(month, now:)
+      read(month).flat_map do |channel, c|
+        (c['open'] || {}).reject { |_, o| live?(o, now) }.map { |id, o| [ channel, id, o ] }
       end
+    end
+
+    # Reserves every entry ({ 'id', 'runner', 'estimate_usd', 'expires_at' })
+    # in one conditional write, or raises OverCap and writes nothing, so a
+    # request never holds part of its reservations.
+    def reserve_all!(month:, channel:, entries:, cap_usd:, now:)
+      estimate = entries.sum { |e| e.fetch('estimate_usd') }
+      update(month) do |data|
+        total = committed(data, now)
+        if total + estimate > cap_usd
+          raise OverCap, format('month %<m>s: spent %<s>.2f + estimate %<e>.2f exceeds cap %<c>.2f USD',
+                                m: month, s: total, e: estimate, c: cap_usd)
+        end
+        open = row(data, channel)['open']
+        entries.each { |e| open[e.fetch('id')] = e.except('id').merge('month' => month) }
+      end
+    end
+
+    # Drops every expired reservation; returns how many.
+    def close_expired(month:, now:)
+      closed = 0
+      update(month) do |data|
+        closed = 0
+        data.each_value do |c|
+          open = c['open'] || {}
+          before = open.size
+          open.select! { |_, o| live?(o, now) }
+          closed += before - open.size
+        end
+      end
+      closed
     end
 
     # Moves a reservation to its run_ref once the run has one.
@@ -80,11 +111,21 @@ module CfRemote
 
     private
 
-    def committed(data)
-      data.values.sum { |c| c['usd'].to_f + open_total(c) }
+    def committed(data, now)
+      data.values.sum { |c| c['usd'].to_f + open_total(c, now) }
     end
 
-    def open_total(row) = (row['open'] || {}).values.sum { |o| o['estimate_usd'].to_f }
+    # An open reservation counts against the cap until it expires: a run that
+    # launched but whose bookkeeping failed is over-reserved for at most its
+    # longest run plus a margin, then heals.
+    def live?(reservation, now)
+      expires = reservation['expires_at']
+      expires.nil? || Time.iso8601(expires) > now
+    rescue ArgumentError
+      true
+    end
+
+    def open_total(row, now) = (row['open'] || {}).values.select { |o| live?(o, now) }.sum { |o| o['estimate_usd'].to_f }
 
     def row(data, channel)
       r = data[channel] ||= {}
