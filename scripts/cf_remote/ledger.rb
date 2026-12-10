@@ -30,7 +30,7 @@ module CfRemote
     # Completed spend plus open reservations.
     def spent(month) = committed(read(month))
 
-    def reserved(month) = read(month).values.sum { |c| (c['open'] || {}).values.sum { |o| o['estimate_usd'].to_f } }
+    def reserved(month) = read(month).values.sum { |c| open_total(c) }
 
     # Reserves estimate_usd under id, or raises OverCap without writing.
     def reserve!(month:, channel:, id:, runner:, estimate_usd:, cap_usd:)
@@ -75,8 +75,10 @@ module CfRemote
     private
 
     def committed(data)
-      data.values.sum { |c| c['usd'].to_f + (c['open'] || {}).values.sum { |o| o['estimate_usd'].to_f } }
+      data.values.sum { |c| c['usd'].to_f + open_total(c) }
     end
+
+    def open_total(row) = (row['open'] || {}).values.sum { |o| o['estimate_usd'].to_f }
 
     def row(data, channel)
       r = data[channel] ||= {}
