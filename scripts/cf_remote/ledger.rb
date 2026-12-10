@@ -40,7 +40,7 @@ module CfRemote
           raise OverCap, format('month %<m>s: spent %<s>.2f + estimate %<e>.2f exceeds cap %<c>.2f USD',
                                 m: month, s: total, e: estimate_usd, c: cap_usd)
         end
-        row(data, channel)['open'][id] = { 'runner' => runner, 'estimate_usd' => estimate_usd }
+        row(data, channel)['open'][id] = { 'runner' => runner, 'estimate_usd' => estimate_usd, 'month' => month }
       end
     end
 
@@ -54,6 +54,12 @@ module CfRemote
 
     def cancel(month:, channel:, id:)
       update(month) { |data| row(data, channel)['open'].delete(id) }
+    end
+
+    # True when run_ref holds a reservation or a recorded cost in month.
+    def knows?(month:, channel:, run_ref:)
+      r = read(month)[channel] || {}
+      (r['open'] || {}).key?(run_ref) || Array(r['attempts']).any? { |a| a['run_ref'] == run_ref }
     end
 
     # Records a finished run's cost and drops its reservation. A run_ref

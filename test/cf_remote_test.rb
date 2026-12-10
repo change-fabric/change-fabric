@@ -423,7 +423,7 @@ class CfRemoteTest < Minitest::Test
     @exec.responses["codebuild start-build"] = { "build" => { "id" => "p:b1" } }
     assert_equal CfRemote::EXIT_OK, run_cli("request", SHA, "--runner", "codebuild").first
     open = CfRemote::Ledger.new(@store).read("2026-12")["gate"]["open"]
-    assert_equal({ "codebuild:p:b1" => { "runner" => "codebuild", "estimate_usd" => 0.6 } }, open)
+    assert_equal({ "codebuild:p:b1" => { "runner" => "codebuild", "estimate_usd" => 0.6, "month" => "2026-12" } }, open)
     code, err = run_cli("request", SHA, "--runner", "ec2")
     assert_equal CfRemote::EXIT_OVER_CAP, code
     assert_match(/spent 100\.00 \+ estimate 0\.13/, err)
@@ -435,6 +435,49 @@ class CfRemoteTest < Minitest::Test
     assert_equal CfRemote::EXIT_OVER_CAP, run_cli("request", SHA, "--runner", "both").first
     assert_empty CfRemote::Ledger.new(@store).read("2026-12")["gate"]["open"]
     assert_empty @exec.subcommands - [ "sts get-caller-identity" ]
+  end
+
+  # A second request for the same sha and runner arrives in the same second,
+  # while the first is launching; it is refused by the lease and cancels its
+  # own reservation, which must not be the first's.
+  def test_interleaved_same_second_request_leaves_the_first_reservation
+    @exec.responses["codebuild start-build"] = { "build" => { "id" => "p:b1" } }
+    test = self
+    exec = @exec
+    exec.define_singleton_method(:call) do |*argv|
+      if argv[1, 2] == %w[codebuild start-build] && !@interleaved
+        @interleaved = true
+        test.assert_equal CfRemote::EXIT_LEASE, test.run_cli("request", SHA, "--runner", "codebuild").first
+      end
+      super(*argv)
+    end
+    assert_equal [ "codebuild:p:b1" ], harness.request(SHA, runners: [ "codebuild" ])
+    open = CfRemote::Ledger.new(@store).read("2026-12")["gate"]["open"]
+    assert_equal [ "codebuild:p:b1" ], open.keys
+  end
+
+  def test_refused_lease_cancels_every_unstarted_reservation
+    CfRemote::Lease.new(@store, now: -> { @now }).acquire("gate-codebuild", run_ref: "codebuild:other", ttl_s: 600)
+    code, = run_cli("request", SHA, "--runner", "both")
+    assert_equal CfRemote::EXIT_LEASE, code
+    assert_empty CfRemote::Ledger.new(@store).read("2026-12")["gate"]["open"]
+    refute_includes @exec.subcommands, "autoscaling set-desired-capacity"
+  end
+
+  def test_run_crossing_month_end_is_charged_where_it_was_reserved
+    @now = Time.utc(2026, 12, 31, 23, 59)
+    @exec.responses["codebuild start-build"] = { "build" => { "id" => "p:b1" } }
+    ref = harness.request(SHA, runners: [ "codebuild" ]).first
+    @now = Time.utc(2027, 1, 1, 0, 5)
+    @exec.responses["codebuild batch-get-builds"] = { "builds" => [ {
+      "buildStatus" => "SUCCEEDED", "startTime" => "2026-12-31T23:59:00Z", "endTime" => "2027-01-01T00:05:00Z"
+    } ] }
+    harness.wait(ref)
+    december = CfRemote::Ledger.new(@store).read("2026-12")["gate"]
+    assert_empty december["open"]
+    assert_equal [ 360 ], december["attempts"].map { |a| a["seconds"] }
+    assert_in_delta 0.12, december["usd"]
+    assert_nil @store.get("ledger/2027-01.json")
   end
 
   def test_wait_replaces_the_reservation_with_the_actual_cost
