@@ -9,6 +9,7 @@ require_relative 'changed_tests'
 require_relative 'test_shards'
 require 'json'
 require 'tmpdir'
+require 'securerandom'
 
 # The one local test runner. It reads test/manifest.yml and runs the chosen
 # files lane by lane (parallel, serial, container), one ruby process per lane,
@@ -115,11 +116,25 @@ module TestRun
 
   def lane_command(files, test_opts = []) = [ RbConfig.ruby, *RUBY_OPTS, '-e', LOADER, *files, '--', *test_opts ]
 
+  # This run's id, <pid>-<8 hex>: the one the caller passed down in
+  # CF_TEST_RUN_ID (a run nested in a test keeps its parent's), else a new
+  # one, made once per process. test/home_fixture.rb names each file's private root after it, the
+  # run report records it, and containers carry it as cf.owner.
+  def run_id(env = ENV) = env.fetch('CF_TEST_RUN_ID') { @run_id ||= "#{Process.pid}-#{SecureRandom.hex(4)}" }
+
+  # The environment each lane process gets: the run id, and RUBYOPT loading
+  # test/git_fixture.rb into every child Ruby process a test starts, so a
+  # subprocess inherits the isolation (see test/home_fixture.rb).
+  def lane_env(root, id, env = ENV)
+    preload = "-I#{File.join(File.expand_path(root), 'test')} -rgit_fixture"
+    { 'CF_TEST_RUN_ID' => id, 'RUBYOPT' => [ env['RUBYOPT'], preload ].compact.reject(&:empty?).join(' ') }
+  end
+
   # Runs one lane's files in one process, streaming its output. Returns
   # [success, summary counts or nil].
   def run_lane(files, root, out, test_opts: [])
     summary = nil
-    status = Open3.popen2e(*lane_command(files, test_opts), chdir: root) do |stdin, io, wait|
+    status = Open3.popen2e(lane_env(root, run_id), *lane_command(files, test_opts), chdir: root) do |stdin, io, wait|
       stdin.close
       io.each_line do |line|
         out.print line
@@ -158,6 +173,7 @@ module TestRun
     end
     return 0 if opts[:dry_run]
 
+    out.puts "test run: run id #{run_id}"
     with_run_report(opts[:mode] == :full) do |rows|
       results = lanes.reject { |_, files| files.empty? }.map do |lane, files|
         out.puts "test run: lane #{lane} starting (#{files.size} files)"
