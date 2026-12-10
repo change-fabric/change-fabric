@@ -443,6 +443,18 @@ class ChangeAutopilotTest < Minitest::Test
     assert_equal preloads, ChangeAutopilot.never_waived(preloads)
   end
 
+  # NEVER_WAIVED only narrows the waiver for carve-outs, so this repo's own
+  # carve_out_paths must cover every entry (and each Rakefile preload), or a
+  # never-waived file here would need no tap at all.
+  def test_this_repos_carve_out_paths_cover_every_never_waived_entry
+    policy = ChangePolicy.for_repo(File.expand_path("..", __dir__))
+    samples = ChangeAutopilot::NEVER_WAIVED.map { |glob| glob.sub(%r{/\*\*\z}, "/sample.yml").tr("*", "x") }
+    rakefile = File.read(File.expand_path("../Rakefile", __dir__))
+    opts = rakefile.scan(/ruby_opts\s*=\s*%w\[([^\]]*)\]/).flatten.join(" ")
+    samples += opts.scan(/(?:\A|\s)-r(\w+)/).flatten.map { |name| "test/#{name}.rb" }
+    assert_empty samples.reject { |path| policy.carve_out?(path) }
+  end
+
   def test_a_never_waived_file_among_ordinary_carve_outs_is_not_waived
     files = [ "CHANGE.md", "scripts/change_merge_guard.rb", "scripts/ci_local.rb" ]
     refute waivable?(files)
