@@ -834,6 +834,12 @@ change_release_store_test.rb:
   weight_s: 0.1
   covers: [scripts/change_release_store.rb]
   note: 'machine_global: home'
+change_remote_receipt_test.rb:
+  system: compute
+  resources: [pure]
+  lane: parallel
+  weight_s: 0.2
+  covers: [scripts/change_remote_receipt.rb]
 change_report_test.rb:
   system: shared
   resources: [browser]
