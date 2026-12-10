@@ -502,6 +502,10 @@ class ChangePolicy
     gate.is_a?(Hash) ? gate : {}
   end
 
+  # Whether the policy has an admin_bypass block at all. In such a repo
+  # ChangeAutopilot::NEVER_WAIVED files are pinned carve-outs.
+  def admin_bypass_block? = @policy.key?('admin_bypass')
+
   def admin_bypass_allowed?
     !!@policy.dig('admin_bypass', 'allowed')
   end

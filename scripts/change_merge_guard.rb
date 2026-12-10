@@ -169,7 +169,8 @@ class ChangeMergeGuard
 
   # A PR whose changed files (both names of a rename) touch a policy file (the
   # repo-root CHANGE.md or a registered app config, always carve-outs since
-  # 0.36.0) or match the base policy's `carve_out_paths` merges only at a
+  # 0.36.0), match the base policy's `carve_out_paths`, or change a pinned
+  # never-waived file (ChangeAutopilot.pinned) merges only at a
   # phone-approved head: a ChangeCarveOutStore
   # record for this repo, PR and exact head, its receipt passing the carve-out
   # row of the claim table (passkey level, signed files and base equal to the
@@ -215,15 +216,15 @@ class ChangeMergeGuard
 
   CI_WORKFLOW = '.github/workflows/ci.yml'
 
-  # The changed carve-outs no autopilot window waives (ChangeAutopilot::NEVER_WAIVED;
-  # the list narrows the waiver, it never makes a file a carve-out),
+  # The changed files no autopilot window waives (ChangeAutopilot.pinned: in a
+  # repo with an admin_bypass block they are carve-outs, listed or not),
   # plus CI_WORKFLOW whenever its tree entry at the head differs from the base
   # tip's, read from the same scratch fetch as the file list. That second read
   # does not trust the file list: it runs when the base policy makes
   # CI_WORKFLOW a carve-out, and an unreadable tree raises, so the merge fails
   # closed.
   def never_waived(policy, files, url, base, sha)
-    pinned = ChangeAutopilot.never_waived(files).select { |file| policy.carve_out?(file) }
+    pinned = ChangeAutopilot.pinned(policy, files)
     return pinned unless policy.carve_out?(CI_WORKFLOW)
 
     base_entry, head_entry = ci_workflow_entries(url, base, sha)

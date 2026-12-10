@@ -559,11 +559,19 @@ class ChangeMergeGuardCarveOutTest < Minitest::Test
                  JSON.parse(io.string).dig("hookSpecificOutput", "permissionDecisionReason"))
   end
 
+  # An empty carve-out list still leaves an ordinary file alone; only a pinned
+  # never-waived file is a carve-out there (see the pinned tests below).
   def test_a_repo_without_a_carve_out_list_is_unaffected
     event = { "tool_name" => "Bash", "tool_input" => { "command" => "gh pr merge 612 --squash --match-head-commit #{HEAD}" } }
     io = StringIO.new
     Guard.new(event, root: @root, pr: [ "main", HEAD, PR_URL ], base_policy: policy(paths: []), files: CARVE, proof_store: @store).emit(io)
     assert_empty io.string
+  end
+
+  # A repo with no admin_bypass block pins nothing, so a Rakefile PR merges.
+  def test_a_repo_without_an_admin_bypass_block_pins_nothing
+    bare = ChangePolicy.new({ "approval_pins" => authoritative_pins, "promotion" => { "main" => { "require_change_pass" => false } } }, nil)
+    assert_nil unlisted_verdict([ "Rakefile", "Gemfile" ], base_policy: bare)
   end
 
   # 0.36.0: the policy files are carve-outs in every gated repo, listed or not.
@@ -581,7 +589,7 @@ class ChangeMergeGuardCarveOutTest < Minitest::Test
   end
 
   def test_an_unlisted_change_md_edit_needs_a_receipt
-    assert_match(/carve-out \(CHANGE.md\): no phone-approved carve-out is recorded/, unlisted_verdict([ "CHANGE.md" ]))
+    assert_match(/carve-out \(CHANGE.md\): .*no phone-approved carve-out is recorded/, unlisted_verdict([ "CHANGE.md" ]))
     approve(files: [ "CHANGE.md" ])
     assert_nil unlisted_verdict([ "CHANGE.md" ])
   end
@@ -680,15 +688,15 @@ class ChangeMergeGuardCarveOutTest < Minitest::Test
     io.string.empty? ? nil : JSON.parse(io.string).dig("hookSpecificOutput", "permissionDecisionReason")
   end
 
-  # D1a: the owner's autopilot covers locked paths too (the guards, the
-  # autopilot code, CHANGE.md). This reproduces the denial an active carve_out
+  # D1a: the owner's autopilot covers locked paths too (the guards, the trust
+  # files), but not the pinned never-waived ones. This reproduces the denial an active carve_out
   # grant used to return for a guard-script PR, and checks the waiver is logged.
   def test_an_autopilot_covers_a_locked_path_and_logs_it
     with_repo_identity do
       with_autopilot do |calls|
         assert_nil locked_verdict([ "scripts/x_guard.rb" ])
-        assert_nil locked_verdict([ "scripts/change_policy.rb" ])
-        assert_nil locked_verdict([ "CHANGE.md", "scripts/x.rb" ])
+        assert_nil locked_verdict([ "scripts/change_trust.rb" ])
+        assert_nil locked_verdict([ "scripts/change_trust.rb", "scripts/x.rb" ])
         assert_equal 3, calls.size
         assert(calls.all? { |gate, kw| gate == "carve_out" && kw[:guard] == "change_merge_guard" })
         assert_match(/PR #{Regexp.escape(PR_URL)} at #{HEAD}/, calls.first.last[:detail])
@@ -696,13 +704,49 @@ class ChangeMergeGuardCarveOutTest < Minitest::Test
     end
   end
 
-  def test_an_autopilot_waives_change_md_but_not_a_registered_app_config
+  def test_an_autopilot_waives_neither_change_md_nor_a_registered_app_config
     assert ChangeAutopilot.locked_path?("CHANGE.md")
     with_repo_identity do
       with_autopilot do |calls|
-        assert_nil unlisted_verdict([ "CHANGE.md" ])
+        assert_match(/never waives a PR that changes CI proof \(CHANGE\.md\)/, unlisted_verdict([ "CHANGE.md" ]))
         assert_match(/no phone-approved carve-out/, unlisted_verdict([ "apps/web/CHANGE.app.yml" ], base_policy: app_policy))
-        assert_equal 1, calls.size
+        assert_empty calls
+      end
+    end
+  end
+
+  # The two-step bypass: under a window, PR 1 strips an entry from CHANGE.md's
+  # carve_out_paths, then PR 2 changes the file it no longer lists. Neither
+  # step is waived: CHANGE.md, the Rakefile and the gems are pinned.
+  def test_an_autopilot_never_waives_stripping_the_carve_out_list
+    with_repo_identity do
+      with_autopilot do |calls|
+        reason = unlisted_verdict([ "CHANGE.md" ], base_policy: policy(paths: [ "CHANGE.md", "Rakefile" ]))
+        assert_match(/never waives a PR that changes CI proof \(CHANGE\.md\); a phone-tapped carve-out is required/, reason)
+        assert_match(/no phone-approved carve-out is recorded/, reason)
+        reason = unlisted_verdict([ "Rakefile" ], base_policy: policy(paths: [ "CHANGE.md" ]))
+        assert_match(/carve-out \(Rakefile\): an autopilot window never waives a PR that changes CI proof \(Rakefile\)/, reason)
+        assert_empty calls
+      end
+    end
+  end
+
+  def test_an_autopilot_never_waives_a_gemfile_change
+    with_repo_identity do
+      with_autopilot do |calls|
+        reason = unlisted_verdict([ "Gemfile", "Gemfile.lock" ], base_policy: policy(paths: [ "**/*" ]))
+        assert_match(/never waives a PR that changes CI proof \(Gemfile, Gemfile\.lock\)/, reason)
+        assert_empty calls
+      end
+    end
+  end
+
+  def test_a_phone_receipt_merges_a_pinned_file_the_list_does_not_name
+    approve(files: [ "Rakefile" ])
+    with_repo_identity do
+      with_autopilot do |calls|
+        assert_nil unlisted_verdict([ "Rakefile" ], base_policy: policy(paths: []))
+        assert_empty calls
       end
     end
   end
@@ -728,7 +772,7 @@ class ChangeMergeGuardCarveOutTest < Minitest::Test
   def test_an_autopilot_never_waives_a_never_waived_file
     with_repo_identity do
       with_autopilot do |calls|
-        reason = ci_verdict([ "CHANGE.md", "Rakefile" ])
+        reason = ci_verdict([ "scripts/x.rb", "Rakefile" ])
         assert_match(/never waives a PR that changes CI proof \(Rakefile\); a phone-tapped carve-out is required/, reason)
         assert_match(/no phone-approved carve-out is recorded/, reason)
         assert_empty calls

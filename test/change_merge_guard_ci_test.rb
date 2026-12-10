@@ -60,7 +60,7 @@ class ChangeMergeGuardCiTest < Minitest::Test
     private
 
     def repo_root = @root
-    def changed_files(_url, _base = nil, _head = nil) = @waived ? [ "CHANGE.md" ] : []
+    def changed_files(_url, _base = nil, _head = nil) = @waived ? [ "scripts/x_guard.rb" ] : []
     def autopilot_waives?(*) = @waived
     def base_policy(*) = @policy
 
@@ -116,7 +116,7 @@ class ChangeMergeGuardCiTest < Minitest::Test
 
   def policy(**extra)
     body = { "promotion" => { "main" => { "require_change_pass" => true } },
-             "admin_bypass" => { "allowed" => true, "require_change_pass" => true } }
+             "admin_bypass" => { "allowed" => true, "require_change_pass" => true, "carve_out_paths" => [ "scripts/*guard*.rb" ] } }
     body["required_check_workflows"] = PINS
     extra.each { |key, value| body[key.to_s] = value }
     ChangePolicy.new(body, "base")

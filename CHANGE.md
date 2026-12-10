@@ -200,8 +200,9 @@ change_policy:
     # a PR by this list and merges a carve-out only at a phone-approved head.
     # An active autopilot carve_out window stands in for that tap, locked
     # paths included (D1a), except on the CI-proof files (the workflows,
-    # Rakefile, .githooks, the test and CI runners and readers): those always
-    # need the phone.
+    # Rakefile, .githooks, the test and CI runners and readers, the gems,
+    # this file and the policy reader): those always need the phone. They are
+    # pinned carve-outs, so dropping one from this list never frees it.
     carve_out_paths:
       - CHANGE.md
       - PRINCIPLES.md
@@ -237,6 +238,15 @@ change_policy:
       - test/test_caps.rb
       - test/git_fixture.rb
       - test/hang_watchdog.rb
+      - test/manifest.yml
+      - test/change_autopilot_test.rb
+      - Gemfile
+      - Gemfile.lock
+      - scripts/triage/command.rb
+      - scripts/triage/gh_live.rb
+      - scripts/merge_command.rb
+      - scripts/hook_event.rb
+      - scripts/cf_project_identity.rb
       - gate/infra/**
       - compute/infra/**
       - approval_console/**

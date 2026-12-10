@@ -46,14 +46,22 @@ class ChangeAutopilot
   # and the readers of CI and remote receipts. A window never waives a PR that
   # changes one (owner decision 19 narrows D1a): it always needs a
   # phone-tapped carve-out receipt. A `dir/**` entry matches at any depth.
-  # The test-proof files (the runners, the cache, the Rakefile's -r preloads)
-  # and the files that define this list and its checks, so a window can never
-  # widen its own reach. A test ties the preloads to the Rakefile.
+  # The test-proof files (the runners, the cache, the Rakefile's -r preloads,
+  # the gems, the test manifest) and the files that define this list, its
+  # checks and the policy they read, so a window can never widen its own
+  # reach. In a repo whose base policy has an admin_bypass block these are
+  # pinned carve-outs whatever carve_out_paths says (see pinned), so a window
+  # can't first strip one from the list and then change it. A test ties the
+  # preloads to the Rakefile.
   NEVER_WAIVED = %w[.github/workflows/** Rakefile scripts/test_shards.rb scripts/ci_local.rb scripts/ready_bar.rb
                     scripts/changed_tests.rb .githooks/** scripts/change_remote_receipt.rb scripts/required_ci.rb
                     scripts/suite_pass_cache.rb scripts/test_manifest.rb scripts/test_run.rb
                     test/run_report.rb test/test_caps.rb test/git_fixture.rb test/hang_watchdog.rb
-                    scripts/change_autopilot*.rb scripts/change_merge_guard.rb scripts/change_pr_facts.rb].freeze
+                    scripts/change_autopilot*.rb scripts/change_merge_guard.rb scripts/change_pr_facts.rb
+                    CHANGE.md scripts/change_policy.rb Gemfile Gemfile.lock test/manifest.yml
+                    scripts/triage/command.rb scripts/triage/gh_live.rb scripts/change_gate_check.rb
+                    scripts/merge_command.rb scripts/hook_event.rb scripts/cf_project_identity.rb
+                    test/change_autopilot_test.rb].freeze
 
   Active = Struct.new(:id, :repo, :scope_list, :expires_at, :narrowing, keyword_init: true) do
     # Tag families a release scope is narrowed to, or nil for every family.
@@ -110,12 +118,21 @@ class ChangeAutopilot
   # neither keeps a copy.
   def self.carve_out_waivable?(policy, files, pr_repo:, root:)
     return false if files.any? { |file| policy.policy_file?(file) && !locked_path?(file) }
-    return false if never_waived(files).any? { |file| policy.carve_out?(file) }
+    return false if pinned(policy, files).any?
 
     pr_repo == CfProjectIdentity.for(root).id
   end
 
-  # The files in `files` a window never waives, in order.
+  # The files in `files` a window never waives under `policy`, in order: the
+  # NEVER_WAIVED ones when the policy has an admin_bypass block (pinned
+  # carve-outs, listed or not), else only those it carves out. A repo with no
+  # admin_bypass block is unaffected. The guard and carve_out_waivable? share it.
+  def self.pinned(policy, files)
+    matches = never_waived(files)
+    policy.admin_bypass_block? ? matches : matches.select { |file| policy.carve_out?(file) }
+  end
+
+  # The files in `files` matching NEVER_WAIVED, in order.
   def self.never_waived(files)
     files.select do |file|
       NEVER_WAIVED.any? do |glob|

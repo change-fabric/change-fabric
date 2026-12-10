@@ -456,21 +456,40 @@ class ChangeAutopilotTest < Minitest::Test
   end
 
   def test_a_never_waived_file_among_ordinary_carve_outs_is_not_waived
-    files = [ "CHANGE.md", "scripts/change_merge_guard.rb", "scripts/ci_local.rb" ]
+    files = [ "scripts/x_guard.rb", "scripts/change_merge_guard.rb", "scripts/ci_local.rb" ]
     refute waivable?(files)
     assert_equal [ "scripts/change_merge_guard.rb", "scripts/ci_local.rb" ], ChangeAutopilot.never_waived(files)
   end
 
   def test_an_ordinary_locked_path_alone_is_still_waivable
-    assert waivable?([ "CHANGE.md" ])
     assert waivable?([ "scripts/x_guard.rb", "scripts/pulse_watch.rb" ])
-    assert_empty ChangeAutopilot.never_waived([ "CHANGE.md", "scripts/ready_bar_helper.rb", "Rakefile.bak" ])
+    assert_empty ChangeAutopilot.never_waived([ "scripts/ready_bar_helper.rb", "Rakefile.bak" ])
   end
 
-  # The list narrows the waiver for carve-outs; it never makes a file one.
-  def test_a_never_waived_file_the_policy_does_not_carve_out_is_waivable
-    policy = ChangePolicy.new({ "admin_bypass" => { "carve_out_paths" => [ "CHANGE.md" ] } }, nil)
-    assert ChangeAutopilot.carve_out_waivable?(policy, [ "CHANGE.md", "Rakefile" ], pr_repo: @repo, root: @project)
+  # The two-step bypass: a window may not first strip CHANGE.md's carve-out
+  # list and then change a file the list no longer names, nor change the gems.
+  def test_change_md_the_policy_reader_and_the_gems_are_never_waived
+    refute waivable?([ "CHANGE.md" ])
+    refute waivable?([ "scripts/change_policy.rb" ])
+    refute waivable?([ "Gemfile" ])
+    refute waivable?([ "Gemfile.lock" ])
+  end
+
+  # In a repo with an admin_bypass block the list pins its files as carve-outs,
+  # whatever carve_out_paths says.
+  def test_a_never_waived_file_the_policy_does_not_list_is_pinned
+    [ [], [ "scripts/x.rb" ] ].each do |paths|
+      policy = ChangePolicy.new({ "admin_bypass" => { "carve_out_paths" => paths } }, nil)
+      refute ChangeAutopilot.carve_out_waivable?(policy, [ "Rakefile" ], pr_repo: @repo, root: @project), paths.inspect
+      assert_equal [ "Rakefile" ], ChangeAutopilot.pinned(policy, [ "Rakefile", "scripts/x.rb" ])
+    end
+  end
+
+  # A repo with no admin_bypass block is unaffected: nothing is pinned there.
+  def test_a_repo_without_an_admin_bypass_block_pins_nothing
+    policy = ChangePolicy.new({}, nil)
+    assert_empty ChangeAutopilot.pinned(policy, [ "Rakefile", "Gemfile" ])
+    assert ChangeAutopilot.carve_out_waivable?(policy, [ "Rakefile" ], pr_repo: @repo, root: @project)
   end
 
   def test_an_already_ended_autopilot_is_never_recorded
@@ -900,12 +919,14 @@ class ChangeAutopilotTest < Minitest::Test
     assert_tap "requested", nil
   end
 
-  def test_a_locked_policy_file_under_a_carve_out_window_is_covered
+  # CHANGE.md is pinned: a window never stands in for its tap, so a PR that
+  # could strip the carve-out list is posted, not refused as covered.
+  def test_change_md_under_a_carve_out_window_is_posted
     widgets_project!
-    id = record(attrs(scope: %w[carve_out]))
+    record(attrs(scope: %w[carve_out]))
     status, err = ask_carve_out(widgets_pr("CHANGE.md" => "#{GOVERNED_CHANGE_MD}\nmore\n"))
-    assert_equal 2, status, err
-    assert_tap "covered", id
+    assert_equal 0, status, err
+    assert_tap "requested", nil
   end
 
   # Decision 19: a never-waived file needs a phone tap even inside a carve_out
