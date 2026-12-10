@@ -1,7 +1,6 @@
 # frozen_string_literal: true
 
 require "minitest/autorun"
-require "benchmark"
 require_relative "../scripts/change_selector_suggestions"
 
 # The scoring and redaction of selector suggestions. The browser side that
@@ -171,7 +170,10 @@ class ChangeSelectorSuggestionsTest < Minitest::Test
     assert_equal "password: [redacted]\\\n[redacted]", S.mask("password: \"abc\\\ndef\"")
     assert_equal "password: [redacted]", S.mask("password: 'a\\'b secret'")
     assert_equal "password:[redacted]\n[redacted]\n[redacted]\nnext: 1", S.mask("password:\n- a\n- b\nnext: 1")
-    assert_operator Benchmark.realtime { S.mask("#{'password' * 20_000}:") }, :<, 2
+    # CPU time, not wall time: a loaded machine slows the clock, not the regex.
+    cpu = Process.clock_gettime(Process::CLOCK_PROCESS_CPUTIME_ID)
+    S.mask("#{'password' * 20_000}:")
+    assert_operator Process.clock_gettime(Process::CLOCK_PROCESS_CPUTIME_ID) - cpu, :<, 2
   end
 
   def test_mask_leaves_ordinary_words_alone
