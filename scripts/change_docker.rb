@@ -148,15 +148,45 @@ module ChangeDocker
   #                 or (CI only) the probe image could not be pulled
   #   :unverified   local only: no probe image is present and a local run
   #                 never pulls, so only `docker info` was checked; printed once
+  #
+  # The result is memoized for the whole process, so one slow `docker info`
+  # would fail every Docker test in a CI shard. In CI a daemon that does not
+  # answer is asked again until daemon_window seconds pass; locally one probe
+  # decides, so a machine without Docker skips at once.
   def container_start_status(ci: ENV.key?('CI'), start_timeout: START_PROBE_TIMEOUT,
-                             pull_timeout: size_seconds(:moderate))
-    @container_start_status ||= compute_start_status(ci, start_timeout, pull_timeout)
+                             pull_timeout: size_seconds(:moderate), daemon_window: ci ? DAEMON_WINDOW : 0)
+    @container_start_status ||= compute_start_status(ci, start_timeout, pull_timeout, daemon_window)
+  end
+
+  # CI only: how long a silent daemon is asked again before the suite treats
+  # Docker as missing.
+  DAEMON_WINDOW = 60
+  DAEMON_RETRY_PAUSE = 2
+
+  # Asks `docker info` until it answers or the window has passed. Returns
+  # whether it answered; says on stderr when it took more than one attempt.
+  def daemon_answers?(window)
+    deadline = ChangeProcess.now + window
+    attempts = 0
+    loop do
+      attempts += 1
+      if available?
+        warn "[cf] docker info answered on attempt #{attempts}" if attempts > 1
+        return true
+      end
+      break if ChangeProcess.now + DAEMON_RETRY_PAUSE >= deadline
+
+      sleep DAEMON_RETRY_PAUSE
+    end
+    warn "[cf] docker info did not answer in #{attempts} attempt(s) over #{format('%g', window)}s; " \
+         'treating Docker as not available for this process' if window.positive?
+    false
   end
 
   def reset_container_start_status! = @container_start_status = nil
 
-  def compute_start_status(ci, start_timeout, pull_timeout)
-    return :no_daemon unless available?
+  def compute_start_status(ci, start_timeout, pull_timeout, daemon_window)
+    return :no_daemon unless daemon_answers?(daemon_window)
 
     image = PROBE_IMAGES.call.find { |img| probe('docker', 'image', 'inspect', img, stderr: false).last }
     if image.nil? && !ci
