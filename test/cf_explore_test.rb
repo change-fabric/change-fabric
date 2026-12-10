@@ -180,8 +180,11 @@ class CfExploreTest < Minitest::Test
     removed = []
     reads = states.each
     last = nil
+    polls = @polls = []
     read = lambda do |_dir|
+      poll_started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
       sleep poll_s
+      polls << Process.clock_gettime(Process::CLOCK_MONOTONIC) - poll_started
       last = begin
         reads.next
       rescue StopIteration
@@ -218,7 +221,12 @@ class CfExploreTest < Minitest::Test
   def test_the_ready_wait_is_a_wall_clock_deadline_that_a_slow_poll_cannot_stretch
     dir = make_session(state: "starting")
     _, elapsed, removed = await_with(dir, states: [ { "state" => "starting" } ], alive: true, wait: 0.5, pause: 0.01, poll_s: 0.2)
-    assert_operator elapsed, :<, 1.0, "120 tries of a 0.2 s poll would run for 24 s"
+    # The wait may overrun its deadline by the one poll already in flight when
+    # the deadline passes, never more. The poll is timed as it ran, not as
+    # asked: a loaded host oversleeps 0.2 s by half again. 120 tries of a 0.2 s
+    # poll would run for 24 s.
+    assert_operator elapsed, :<, 0.5 + @polls.max + 0.05, "past the deadline by more than one poll (polls #{@polls.map { |p| p.round(3) }})"
+    assert_operator @polls.size, :<=, 3, "a poll ran after the deadline had passed"
     assert_equal [ "cf-explore-x" ], removed
   end
 

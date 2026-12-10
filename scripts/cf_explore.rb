@@ -323,7 +323,9 @@ module CfExplore
       elapsed = monotonic - started
       if session['state'] == 'failed' || !alive || elapsed >= wait
         ChangeDocker.remove(container)
-        patch_session(dir, 'state' => 'failed') unless read_session(dir)['state'] == 'failed'
+        # The session just read decides: reading it again here cost one more
+        # poll past the deadline.
+        patch_session(dir, 'state' => 'failed') unless session['state'] == 'failed'
         raise Error.new('daemon_failed', ready_failure(dir, pid, session, alive, elapsed, wait), dir: dir)
       end
       sleep [ pause, wait - elapsed ].min

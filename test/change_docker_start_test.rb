@@ -15,7 +15,10 @@ class ChangeDockerStartTest < Minitest::Test
     #!/bin/sh
     echo "$*" >> "$FAKE_LOG"
     case "$1" in
-      info) [ "$FAKE_INFO" = hang ] && exec sleep 30; echo ok ;;
+      info)
+        [ "$FAKE_INFO" = hang ] && exec sleep 30
+        if [ "$FAKE_INFO" = hang_once ] && [ ! -e "$FAKE_LOG.info" ]; then touch "$FAKE_LOG.info"; exec sleep 30; fi
+        echo ok ;;
       image) case " $FAKE_IMAGES " in *" $3 "*) echo '[]' ;; *) exit 1 ;; esac ;;
       run)
         case "$FAKE_RUN" in
@@ -92,6 +95,25 @@ class ChangeDockerStartTest < Minitest::Test
     with_probe_timeout(0.3) do
       _, err = capture_subprocess_io { assert_equal :no_daemon, status }
       assert_includes err, "docker info did not answer"
+    end
+  end
+
+  def test_ci_asks_a_silent_daemon_again_before_calling_it_missing
+    ENV["FAKE_INFO"] = "hang_once"
+    with_probe_timeout(0.3) do
+      _, err = capture_subprocess_io { assert_equal :ok, status(ci: true, daemon_window: 5) }
+      assert_includes err, "docker info answered on attempt 2"
+    end
+    assert_equal 2, calls.count("info")
+  end
+
+  def test_ci_gives_up_on_a_silent_daemon_when_the_window_passes
+    ENV["FAKE_INFO"] = "hang"
+    with_probe_timeout(0.3) do
+      started = ChangeProcess.now
+      _, err = capture_subprocess_io { assert_equal :no_daemon, status(ci: true, daemon_window: 3) }
+      assert_operator ChangeProcess.now - started, :<, 8
+      assert_match(/did not answer in \d+ attempt\(s\) over 3s/, err)
     end
   end
 
