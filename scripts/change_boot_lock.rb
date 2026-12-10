@@ -1,6 +1,5 @@
 # frozen_string_literal: true
 
-require 'tmpdir'
 require 'uri'
 
 # One machine-wide lock per host port a boot serves on. boot.up binds a fixed
@@ -13,6 +12,9 @@ require 'uri'
 module ChangeBootLock
   DEFAULT_WAIT_SECONDS = 1800
   POLL_SECONDS = 1
+  # Machine-wide on purpose: Dir.tmpdir differs per agent session, so a lock
+  # there would not stop two sessions from booting on the same port.
+  LOCK_DIR = "/tmp"
 
   class Timeout < StandardError; end
 
@@ -32,7 +34,7 @@ module ChangeBootLock
     nil
   end
 
-  def path(port, dir: Dir.tmpdir) = File.join(dir, "cf-change-boot-port-#{port}.lock")
+  def path(port, dir: LOCK_DIR) = File.join(dir, "cf-change-boot-port-#{port}.lock")
 
   def wait_seconds
     Integer(ENV.fetch('CF_CHANGE_BOOT_LOCK_WAIT', DEFAULT_WAIT_SECONDS))
@@ -42,7 +44,7 @@ module ChangeBootLock
 
   # Yields while holding the exclusive lock for `port`; nil port yields at once.
   # Raises Timeout after `wait` seconds without the lock.
-  def hold(port, wait: wait_seconds, dir: Dir.tmpdir, log: nil)
+  def hold(port, wait: wait_seconds, dir: LOCK_DIR, log: nil)
     return yield if port.nil?
 
     File.open(path(port, dir: dir), File::RDWR | File::CREAT, 0o644) do |file|
