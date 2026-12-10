@@ -77,7 +77,7 @@ module ReadyBar
     policy = ChangePolicy.for_repo(root)
     rules = policy ? policy.tag_rules_for(tag).map { |_pattern, rule| rule } : []
     items = rules.filter_map { |rule| ancestor_item(root, sha, policy.require_trunk_ancestor_for_rule(rule), via) }
-    items << ci_item(via.commit_ci.call(root, sha, policy, nil, ChangePolicy.origin_repo(root)), sha)
+    items << ci_item(via.commit_ci.call(root, sha, policy, nil, origin_ci_repo(root)), sha)
     gates = rules.empty? ? [ [ nil, nil ] ] : rules.map { |rule| [ policy.profile_for_rule(rule), policy.apps_for_rule(rule) ] }
     gates.uniq.each { |profile, apps| items << change_item(root, sha, policy, profile, apps, via) }
     items.compact
@@ -118,6 +118,16 @@ module ReadyBar
   # owner/name from a pull request URL (host/owner/name off github.com), or nil.
   def pr_repo(url)
     host, owner, name, = ChangePrFacts.parse_url(url)
+    return unless name
+
+    host == 'github.com' ? "#{owner}/#{name}" : "#{host}/#{owner}/#{name}"
+  end
+
+  # The checkout's origin as live_commit_ci names a repo: owner/name, or
+  # host/owner/name off github.com, so a release on another host reads CI there.
+  def origin_ci_repo(root)
+    url = ChangePolicy::Source.git(root, 'config', '--get', 'remote.origin.url')
+    host, owner, name = url && ChangePolicy::Source.parse_url(url)
     return unless name
 
     host == 'github.com' ? "#{owner}/#{name}" : "#{host}/#{owner}/#{name}"

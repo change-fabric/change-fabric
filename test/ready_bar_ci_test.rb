@@ -239,4 +239,15 @@ class ReadyBarCiTest < Minitest::Test
     assert_includes item, "ci concluded failure"
     assert_includes item, SHA[0, 7]
   end
+
+  # A release reads CI from its origin's host, not github.com.
+  def test_a_release_origin_on_another_host_keeps_its_host
+    Dir.mktmpdir do |dir|
+      system("git", "init", "-q", dir, exception: true)
+      system("git", "-C", dir, "remote", "add", "origin", "git@ghe.example.com:acme/widgets.git", exception: true)
+      assert_equal "ghe.example.com/acme/widgets", ReadyBar.origin_ci_repo(dir)
+      system("git", "-C", dir, "remote", "set-url", "origin", "https://github.com/acme/widgets.git", exception: true)
+      assert_equal "acme/widgets", ReadyBar.origin_ci_repo(dir)
+    end
+  end
 end

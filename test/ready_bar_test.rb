@@ -42,6 +42,20 @@ class ReadyBarTest < Minitest::Test
     File.write(File.join(@root, "CHANGE.md"), "---\nchange_policy:\n  promotion:\n    tag:skills/v*: #{rule}\n---\n\nbody\n")
   end
 
+  # The release reads CI from its origin's host: a ghe origin names that host.
+  def test_a_release_names_its_origins_host_for_ci
+    system("git", "init", "-q", @root, exception: true)
+    system("git", "-C", @root, "remote", "add", "origin", "git@ghe.example.com:acme/widgets.git", exception: true)
+    repos = []
+    sources = via
+    sources.commit_ci = lambda { |_root, _sha, _policy, _base, repo|
+      repos << repo
+      "passed"
+    }
+    ReadyBar.check(@root, type: "release", tag: "skills/v1.0.0", sha: HEAD, via: sources)
+    assert_equal [ "ghe.example.com/acme/widgets" ], repos
+  end
+
   def test_a_carve_out_at_the_bar_has_no_unmet_item
     assert_empty carve_out
   end
