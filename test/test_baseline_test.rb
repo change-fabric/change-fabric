@@ -50,4 +50,12 @@ class TestBaselineTest < Minitest::Test
     assert_match(/-1\.json\z/, first)
     assert_match(/-2\.json\z/, second)
   end
+
+  # A hung provenance command (a stalled Docker daemon) must not stall the run.
+  def test_a_provenance_read_that_hangs_is_killed_and_recorded_as_nil
+    started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    assert_nil TestBaseline.capture("sleep", "30", chdir: ROOT, timeout: 0.5)
+    assert_operator Process.clock_gettime(Process::CLOCK_MONOTONIC) - started, :<, 5
+    assert_equal "ok", TestBaseline.capture("echo", "ok", chdir: ROOT)
+  end
 end

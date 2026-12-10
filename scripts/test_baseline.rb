@@ -28,9 +28,18 @@ module TestBaseline
 
   def dir = ENV.fetch('CF_BASELINE_DIR', File.join(Dir.home, '.claude', 'cf', 'state', 'baseline'))
 
-  def capture(*cmd, chdir:)
-    out, status = Open3.capture2(*cmd, chdir: chdir, err: File::NULL)
-    status.success? ? out.strip : nil
+  # A provenance read that doesn't answer in `timeout` seconds (a hung Docker
+  # daemon, say) is killed and recorded as nil rather than stalling the run.
+  def capture(*cmd, chdir:, timeout: 10)
+    Open3.popen2(*cmd, chdir: chdir, err: File::NULL, pgroup: true) do |stdin, stdout, waiter|
+      stdin.close
+      reader = Thread.new { stdout.read }
+      unless waiter.join(timeout)
+        Process.kill('KILL', -waiter.pid)
+        return nil
+      end
+      waiter.value.success? ? reader.value.strip : nil
+    end
   rescue SystemCallError
     nil
   end
