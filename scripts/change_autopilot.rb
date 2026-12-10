@@ -53,7 +53,31 @@ class ChangeAutopilot
   # pinned carve-outs whatever carve_out_paths says (see pinned), so a window
   # can't first strip one from the list and then change it. A test ties the
   # preloads to the Rakefile.
-  NEVER_WAIVED = %w[.github/workflows/** Rakefile scripts/test_shards.rb scripts/ci_local.rb scripts/ready_bar.rb
+  # Decision 23: everything the guard and the CI verdict load (the require
+  # closure of required_ci, change_merge_guard, change_autopilot, change_pr_facts
+  # and change_policy). A test recomputes it, so a new require fails CI.
+  GUARD_CLOSURE = %w[scripts/approval_console/** scripts/cf_provider_registry.rb scripts/cf_secret_store.rb
+                     scripts/cf_state.rb scripts/change_approval_store.rb scripts/change_apps.rb
+                     scripts/change_backup_probe_gen.rb scripts/change_carve_out_store.rb
+                     scripts/change_case_result.rb scripts/change_command_config.rb scripts/change_config.rb
+                     scripts/change_delivery_schema.rb scripts/change_docker.rb scripts/change_env.rb
+                     scripts/change_findings.rb scripts/change_flake_triage.rb scripts/change_flow_compiler.rb
+                     scripts/change_flow_selector.rb scripts/change_frontmatter.rb scripts/change_gate_store.rb
+                     scripts/change_grant_store.rb scripts/change_lane.rb scripts/change_lane_testcases_playwright.rb
+                     scripts/change_local_tls.rb scripts/change_override_store.rb scripts/change_process.rb
+                     scripts/change_prod_autopilot_ref.rb scripts/change_prod_claim.rb scripts/change_prod_classes.rb
+                     scripts/change_prod_envelope.rb scripts/change_prod_gate.rb scripts/change_prod_runner_gen.rb
+                     scripts/change_prod_schema.rb scripts/change_prod_store.rb scripts/change_receipt_store.rb
+                     scripts/change_reconcile_gen.rb scripts/change_release_store.rb
+                     scripts/change_run_script_store.rb scripts/change_schedule_config.rb scripts/change_schema.rb
+                     scripts/change_sha_record.rb scripts/change_suite.rb scripts/change_suite_schema.rb
+                     scripts/change_testcases_evidence.rb scripts/change_trust.rb scripts/change_trust_files.rb
+                     scripts/contributors_team.rb scripts/docker_doctrine_guard.rb scripts/emit_digest.rb
+                     scripts/execution_config_schema.rb scripts/figma_url.rb scripts/guarded_command.rb
+                     scripts/merge_mode_slug.rb scripts/model_roles.rb scripts/path_canon.rb scripts/review_key.rb
+                     scripts/shell_git.rb scripts/tap_ledger.rb scripts/tracker_policy.rb].freeze
+
+  NEVER_WAIVED = (%w[.github/workflows/** Rakefile scripts/test_shards.rb scripts/ci_local.rb scripts/ready_bar.rb
                     scripts/changed_tests.rb .githooks/** scripts/change_remote_receipt.rb scripts/required_ci.rb
                     scripts/suite_pass_cache.rb scripts/test_manifest.rb scripts/test_run.rb
                     test/run_report.rb test/test_caps.rb test/git_fixture.rb test/hang_watchdog.rb
@@ -61,7 +85,7 @@ class ChangeAutopilot
                     CHANGE.md scripts/change_policy.rb Gemfile Gemfile.lock test/manifest.yml
                     scripts/triage/command.rb scripts/triage/gh_live.rb scripts/change_gate_check.rb
                     scripts/merge_command.rb scripts/hook_event.rb scripts/cf_project_identity.rb
-                    test/change_autopilot_test.rb].freeze
+                    test/change_autopilot_test.rb] + GUARD_CLOSURE).freeze
 
   Active = Struct.new(:id, :repo, :scope_list, :expires_at, :narrowing, keyword_init: true) do
     # Tag families a release scope is narrowed to, or nil for every family.

@@ -695,8 +695,8 @@ class ChangeMergeGuardCarveOutTest < Minitest::Test
     with_repo_identity do
       with_autopilot do |calls|
         assert_nil locked_verdict([ "scripts/x_guard.rb" ])
-        assert_nil locked_verdict([ "scripts/change_trust.rb" ])
-        assert_nil locked_verdict([ "scripts/change_trust.rb", "scripts/x.rb" ])
+        assert_nil locked_verdict([ "scripts/cf_host_hook.rb" ])
+        assert_nil locked_verdict([ "scripts/cf_host_hook.rb", "scripts/x.rb" ])
         assert_equal 3, calls.size
         assert(calls.all? { |gate, kw| gate == "carve_out" && kw[:guard] == "change_merge_guard" })
         assert_match(/PR #{Regexp.escape(PR_URL)} at #{HEAD}/, calls.first.last[:detail])

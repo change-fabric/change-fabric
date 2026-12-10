@@ -443,16 +443,30 @@ class ChangeAutopilotTest < Minitest::Test
     assert_equal preloads, ChangeAutopilot.never_waived(preloads)
   end
 
-  # NEVER_WAIVED only narrows the waiver for carve-outs, so this repo's own
-  # carve_out_paths must cover every entry (and each Rakefile preload), or a
-  # never-waived file here would need no tap at all.
-  def test_this_repos_carve_out_paths_cover_every_never_waived_entry
-    policy = ChangePolicy.for_repo(File.expand_path("..", __dir__))
-    samples = ChangeAutopilot::NEVER_WAIVED.map { |glob| glob.sub(%r{/\*\*\z}, "/sample.yml").tr("*", "x") }
-    rakefile = File.read(File.expand_path("../Rakefile", __dir__))
-    opts = rakefile.scan(/ruby_opts\s*=\s*%w\[([^\]]*)\]/).flatten.join(" ")
-    samples += opts.scan(/(?:\A|\s)-r(\w+)/).flatten.map { |name| "test/#{name}.rb" }
-    assert_empty samples.reject { |path| policy.carve_out?(path) }
+  # Decision 23: every repo file the guard and the CI verdict load is never
+  # waived, recomputed from their require graph so a new require fails CI.
+  def test_the_guard_and_verdict_require_closure_is_never_waived
+    root = File.expand_path("..", __dir__)
+    entries = %w[scripts/required_ci.rb scripts/change_merge_guard.rb scripts/change_autopilot.rb
+                 scripts/change_pr_facts.rb scripts/change_policy.rb]
+    closure = require_closure(root, entries)
+    assert_operator closure.size, :>=, entries.size
+    assert_empty closure - ChangeAutopilot.never_waived(closure)
+  end
+
+  def require_closure(root, queue)
+    seen = []
+    until queue.empty?
+      file = queue.shift
+      next if seen.include?(file) || !File.file?(File.join(root, file))
+
+      seen << file
+      File.read(File.join(root, file)).scan(/^\s*require_relative\s*\(?\s*["']([^"']+)["']/).flatten.each do |name|
+        path = File.expand_path(name, File.join(root, File.dirname(file))).delete_prefix("#{root}/")
+        queue << (path.end_with?(".rb") ? path : "#{path}.rb")
+      end
+    end
+    seen
   end
 
   def test_a_never_waived_file_among_ordinary_carve_outs_is_not_waived
