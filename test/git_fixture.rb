@@ -46,7 +46,26 @@ module GitFixture
                                   "GIT_CONFIG_SYSTEM" => File::NULL)
                            .freeze
 
+  # Since git 2.47 a commit, merge or fetch starts `git maintenance run
+  # --auto --detach`, which outlives the git call that spawned it and takes
+  # .git/objects/maintenance.lock. A test that removes its temp repo right
+  # after a commit can then list the lock and find it gone when it unlinks it
+  # (Errno::ENOENT from FileUtils). Turned off for every git this process or
+  # its children run, fixture or code under test.
+  QUIET_MAINTENANCE = { "maintenance.auto" => "false", "gc.auto" => "0" }.freeze
+
   module_function
+
+  # Appends QUIET_MAINTENANCE to GIT_CONFIG_COUNT, keeping any entries the
+  # caller already set.
+  def quiet_maintenance!(env = ENV)
+    count = env.fetch("GIT_CONFIG_COUNT", "0").to_i
+    QUIET_MAINTENANCE.each_with_index do |(key, value), offset|
+      env["GIT_CONFIG_KEY_#{count + offset}"] = key
+      env["GIT_CONFIG_VALUE_#{count + offset}"] = value
+    end
+    env["GIT_CONFIG_COUNT"] = (count + QUIET_MAINTENANCE.size).to_s
+  end
 
   # Removes inherited location vars from this test process, once, at load.
   def scrub_env!
@@ -75,6 +94,7 @@ module GitFixture
 end
 
 GitFixture.scrub_env!
+GitFixture.quiet_maintenance!
 
 # Hooks run by tests inherit the real HOME; point the guard event log at a
 # throwaway file so a test run never appends to ~/.claude/cf/state.

@@ -3152,6 +3152,12 @@ changed_tests_empty_selection_test.rb:
   weight_s: 30
   covers: [scripts/changed_tests.rb, .githooks/pre-commit]
   note: 'machine_global: git hooks; unmeasured'
+git_fixture_test.rb:
+  system: shared
+  resources: [subprocess]
+  lane: parallel
+  weight_s: 1
+  covers: [test/git_fixture.rb]
 install_githooks_test.rb:
   system: installer
   resources: [subprocess, machine_global]
