@@ -49,17 +49,33 @@ class ChangeRemoteReceiptTest < Minitest::Test
                  R.canonical({ "z" => [ { "y" => 2, "x" => 1 } ], "sig" => "s", "a" => { "c" => 1, "b" => 2 } })
   end
 
-  def test_every_tampered_field_fails_the_signature
-    good = sign(body)
-    good.each_key do |k|
-      next if %w[sig v key_id].include?(k)
+  # Each top-level field, changed in its own type after signing, breaks the
+  # signature. v and key_id are exempt: a changed v is refused before the
+  # signature check (test_unknown_version_fails), and a changed key_id selects
+  # no pin (test_unknown_key_id_fails).
+  TAMPERS = {
+    "obligation" => "full-suite ", "repo" => "change-fabric/other", "sha" => "f" * 40, "tree" => "0" * 40,
+    "base_sha" => "1" * 40, "policy_digest" => "sha256:#{'2' * 64}", "runner" => "ec2", "run_ref" => "i-0",
+    "image_digest" => "sha256:#{'3' * 64}", "result" => "PASS ", "started_at" => "2026-12-10T10:00:01Z",
+    "ended_at" => "2026-12-10T11:00:01Z",
+    "env" => { "os" => "linux", "arch" => "arm64", "ruby" => "3.4", "node" => "22", "gemfile_lock" => "f", "package_lock" => "g" },
+    "shards" => [ { "spec" => "1/1", "files_loaded" => 117, "runs" => 3000, "skips" => [], "outcome" => "PASS" } ]
+  }.freeze
 
-      tampered = good.merge(k => "#{good[k]}x")
-      assert_includes check(tampered), "signature does not verify", "tampering #{k}"
+  def test_tampers_cover_every_signed_field_but_v_and_key_id
+    assert_equal body.keys.sort - %w[v key_id], TAMPERS.keys.sort
+  end
+
+  TAMPERS.each do |field, value|
+    define_method("test_tampered_#{field}_fails_the_signature") do
+      assert_includes check(sign(body).merge(field => value)), "signature does not verify"
     end
-    nested = Marshal.load(Marshal.dump(good))
-    nested["shards"][0]["runs"] = 9999
-    assert_includes check(nested), "signature does not verify"
+  end
+
+  def test_tampered_nested_shard_value_fails_the_signature
+    receipt = sign(body)
+    receipt["shards"][0]["runs"] = 9999
+    assert_includes check(receipt), "signature does not verify"
   end
 
   def test_wrong_key_fails
@@ -128,8 +144,14 @@ class ChangeRemoteReceiptTest < Minitest::Test
     assert_fails sign(b), /floor 1000/
   end
 
-  def test_expired_receipt_fails
-    assert_fails sign(body), /expired/, now: NOW + R::MAX_AGE_S
+  ENDED = Time.utc(2026, 12, 10, 11)
+
+  def test_receipt_exactly_one_day_old_passes
+    assert_empty check(sign(body), now: ENDED + 86_400)
+  end
+
+  def test_receipt_one_second_over_a_day_old_fails
+    assert_fails sign(body), /expired/, now: ENDED + 86_401
   end
 
   def test_receipt_from_the_future_fails
@@ -140,9 +162,71 @@ class ChangeRemoteReceiptTest < Minitest::Test
     assert_fails sign(body.merge("ended_at" => "yesterday")), /ISO 8601/
   end
 
-  def test_malformed_hex_and_runner_fail
+  def test_malformed_tree_fails
     assert_fails sign(body.merge("tree" => "xyz")), /tree is not 40 hex/
-    assert_fails sign(body.merge("runner" => "laptop")), /runner/
+  end
+
+  def test_malformed_sha_fails
+    assert_fails sign(body.merge("sha" => "A" * 40)), /^sha is not 40 hex/, sha: "A" * 40
+  end
+
+  def test_malformed_base_sha_fails
+    assert_fails sign(body.merge("base_sha" => "d" * 39)), /base_sha is not 40 hex/
+  end
+
+  def test_unknown_runner_fails
+    assert_fails sign(body.merge("runner" => "laptop")), /runner "laptop" unknown/
+  end
+
+  def test_malformed_image_digest_fails
+    assert_fails sign(body.merge("image_digest" => "sha256:abc")), /image_digest is malformed/
+  end
+
+  def test_ended_before_started_fails
+    assert_fails sign(body.merge("started_at" => "2026-12-10T11:30:00Z")), /before started_at/
+  end
+
+  def test_non_hash_shard_fails
+    assert_fails sign(body.merge("shards" => [ "1/1" ])), /a shard is not an object/
+  end
+
+  def test_runs_missing_fails
+    b = body
+    b["shards"][0].delete("runs")
+    assert_fails sign(b), /ran nil/
+  end
+
+  def test_runs_not_an_integer_fails
+    b = body
+    b["shards"][0]["runs"] = "1500"
+    assert_fails sign(b), /ran "1500"/
+  end
+
+  def test_files_loaded_missing_fails
+    b = body
+    b["shards"][0].delete("files_loaded")
+    assert_fails sign(b), /files_loaded nil is not an integer/
+  end
+
+  def test_files_loaded_not_numeric_fails
+    b = body
+    b["shards"][0]["files_loaded"] = "60"
+    assert_fails sign(b), /files_loaded "60" is not an integer/
+  end
+
+  # Hand-written bytes: keys sorted at every depth, no whitespace, '/' left
+  # unescaped, non-ASCII kept as raw UTF-8.
+  def test_canonical_bytes_of_a_full_receipt
+    receipt = body.merge("repo" => "équipe/dépôt", "sig" => "ignored")
+    receipt["shards"] = [ shard("1/1", 117) ]
+    expected = '{"base_sha":"' + ("d" * 40) + '","ended_at":"2026-12-10T11:00:00Z",' \
+               '"env":{"arch":"x86_64","gemfile_lock":"f","node":"22","os":"linux","package_lock":"g","ruby":"3.4"},' \
+               '"image_digest":"sha256:' + ("e" * 64) + '","key_id":"arn:aws:kms:us-east-1:000000000000:key/test",' \
+               '"obligation":"full-suite","policy_digest":"sha256:' + ("b" * 64) + '","repo":"équipe/dépôt",' \
+               '"result":"PASS","run_ref":"arn:aws:codebuild:build/1","runner":"codebuild",' \
+               '"sha":"' + ("a" * 40) + '","shards":[{"files_loaded":117,"outcome":"PASS","runs":1500,"skips":[],"spec":"1/1"}],' \
+               '"started_at":"2026-12-10T10:00:00Z","tree":"' + ("c" * 40) + '","v":1}'
+    assert_equal expected.b, R.canonical(receipt).b
   end
 
   def test_empty_shards_fail

@@ -46,7 +46,7 @@ module ChangeRemoteReceipt
 
   # The signed bytes: the receipt without 'sig', keys sorted, no whitespace.
   def canonical(receipt)
-    JSON.generate(sorted(receipt.except('sig'))).encode('UTF-8')
+    JSON.generate(sorted(receipt.except('sig')))
   end
 
   def sorted(value)
@@ -59,15 +59,14 @@ module ChangeRemoteReceipt
 
   # pins: [{'key_id' => ..., 'public_key_pem' => ...}]; allowlist: [file, test]
   # pairs; file_count: test files in the manifest at the head.
-  def verify(receipt, pins:, sha:, policy_digest:, file_count:, allowlist: TestShards.allowlist,
-             now: Time.now, max_age: MAX_AGE_S, min_shard_runs: TestShards::MIN_SHARD_RUNS)
+  def verify(receipt, pins:, sha:, policy_digest:, file_count:, allowlist: TestShards.allowlist, now: Time.now)
     return [ 'receipt is not an object' ] unless receipt.is_a?(Hash)
     return [ "unsupported receipt version #{receipt['v'].inspect}" ] unless receipt['v'] == VERSION
 
     problems = signature_problems(receipt, pins)
     problems.concat(field_problems(receipt, sha, policy_digest))
-    problems.concat(time_problems(receipt, now, max_age))
-    problems.concat(shard_problems(receipt['shards'], file_count, allowlist, min_shard_runs))
+    problems.concat(time_problems(receipt, now))
+    problems.concat(shard_problems(receipt['shards'], file_count, allowlist))
     problems
   end
 
@@ -94,34 +93,35 @@ module ChangeRemoteReceipt
     problems
   end
 
-  def time_problems(receipt, now, max_age)
+  def time_problems(receipt, now)
     started = Time.iso8601(receipt['started_at'].to_s)
     ended = Time.iso8601(receipt['ended_at'].to_s)
     return [ 'ended_at is before started_at' ] if ended < started
     return [ 'ended_at is in the future' ] if ended > now
-    return [ "receipt expired: ended #{receipt['ended_at']}" ] if now - ended > max_age
+    return [ "receipt expired: ended #{receipt['ended_at']}" ] if now - ended > MAX_AGE_S
 
     []
   rescue ArgumentError
     [ 'started_at or ended_at is not ISO 8601' ]
   end
 
-  def shard_problems(shards, file_count, allowlist, min_shard_runs)
+  def shard_problems(shards, file_count, allowlist)
     return [ 'shards is empty or not a list' ] unless shards.is_a?(Array) && !shards.empty?
     return [ 'a shard is not an object' ] unless shards.all?(Hash)
 
-    problems = shards.flat_map { |s| one_shard(s, allowlist, min_shard_runs) }
+    problems = shards.flat_map { |s| one_shard(s, allowlist) }
     loaded = shards.sum { |s| s['files_loaded'].is_a?(Integer) ? s['files_loaded'] : 0 }
     problems << "shards loaded #{loaded} files, manifest has #{file_count}" unless loaded == file_count
     problems
   end
 
-  def one_shard(shard, allowlist, min_shard_runs)
+  def one_shard(shard, allowlist)
     name = shard['spec'].inspect
     problems = []
     problems << "shard #{name} outcome #{shard['outcome'].inspect}" unless shard['outcome'] == 'PASS'
+    problems << "shard #{name} files_loaded #{shard['files_loaded'].inspect} is not an integer" unless shard['files_loaded'].is_a?(Integer)
     runs = shard['runs']
-    problems << "shard #{name} ran #{runs.inspect}, floor #{min_shard_runs}" unless runs.is_a?(Integer) && runs >= min_shard_runs
+    problems << "shard #{name} ran #{runs.inspect}, floor #{TestShards::MIN_SHARD_RUNS}" unless runs.is_a?(Integer) && runs >= TestShards::MIN_SHARD_RUNS
     Array(shard['skips']).each do |skip|
       problems << "shard #{name} skip not on the allowlist: #{skip}" unless allowlist.include?(skip.to_s.split('#', 2))
     end
