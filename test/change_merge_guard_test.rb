@@ -741,6 +741,19 @@ class ChangeMergeGuardCarveOutTest < Minitest::Test
     end
   end
 
+  # Decision 23's last round: the test helpers and the npm manifests feed the CI verdict.
+  def test_an_autopilot_never_waives_the_shared_test_helpers_or_package_json
+    with_repo_identity do
+      with_autopilot do |calls|
+        reason = unlisted_verdict([ "test/test_helpers.rb" ], base_policy: policy(paths: [ "**/*" ]))
+        assert_match(/never waives a PR that changes CI proof \(test\/test_helpers\.rb\)/, reason)
+        reason = unlisted_verdict([ "package.json" ], base_policy: policy(paths: [ "**/*" ]))
+        assert_match(/never waives a PR that changes CI proof \(package\.json\)/, reason)
+        assert_empty calls
+      end
+    end
+  end
+
   def test_a_phone_receipt_merges_a_pinned_file_the_list_does_not_name
     approve(files: [ "Rakefile" ])
     with_repo_identity do

@@ -85,7 +85,12 @@ class ChangeAutopilot
                     CHANGE.md scripts/change_policy.rb Gemfile Gemfile.lock test/manifest.yml
                     scripts/triage/command.rb scripts/triage/gh_live.rb scripts/change_gate_check.rb
                     scripts/merge_command.rb scripts/hook_event.rb scripts/cf_project_identity.rb
-                    test/change_autopilot_test.rb] + GUARD_CLOSURE).freeze
+                    test/change_autopilot_test.rb test/test_helpers.rb test/require_docker.rb test/enroll_helpers.rb
+                    test/secret_intake_helpers.rb test/support/phone_console.rb test/support/bounded_command.rb
+                    test/imagegen_helpers.rb package.json package-lock.json
+                    site/package.json site/package-lock.json .rubocop.yml config/**
+                    test/change_merge_guard*_test.rb test/change_policy*_test.rb test/ready_bar*_test.rb
+                    test/required_ci*_test.rb] + GUARD_CLOSURE).freeze
 
   Active = Struct.new(:id, :repo, :scope_list, :expires_at, :narrowing, keyword_init: true) do
     # Tag families a release scope is narrowed to, or nil for every family.

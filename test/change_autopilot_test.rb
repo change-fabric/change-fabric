@@ -454,6 +454,28 @@ class ChangeAutopilotTest < Minitest::Test
     assert_empty closure - ChangeAutopilot.never_waived(closure)
   end
 
+  # Every file a ci.yml run step reads is never waived: the files its
+  # commands imply (bundle, npm, rubocop, rake), each repo path it names, the
+  # Rakefile's -r preloads, and any test helper more than 10 tests load.
+  def test_every_ci_input_is_never_waived
+    root = File.expand_path("..", __dir__)
+    runs = File.read(File.join(root, ".github/workflows/ci.yml"))
+    inputs = runs.scan(%r{(?:scripts|test)/[\w/]+\.rb}).uniq
+    inputs += %w[Gemfile Gemfile.lock] if runs.include?("bundle ")
+    inputs += %w[.rubocop.yml] if runs.include?("rubocop")
+    inputs += %w[Rakefile] if runs.include?("rake ")
+    runs.scan(/working-directory: (\S+)\n(?:.*\n){0,3}?\s*npm /).flatten.each { |dir| inputs += %W[#{dir}/package.json #{dir}/package-lock.json] }
+    inputs += %w[package.json package-lock.json] if runs.include?("npm ")
+    opts = File.read(File.join(root, "Rakefile")).scan(/ruby_opts\s*=\s*%w\[([^\]]*)\]/).flatten.join(" ")
+    inputs += opts.scan(/(?:\A|\s)-r(\w+)/).flatten.map { |name| "test/#{name}.rb" }
+    loads = Dir[File.join(root, "test/*_test.rb")].flat_map { |file| File.read(file).scan(/require_relative ["']([\w\/]+)["']/).flatten.uniq }
+    inputs += loads.tally.select { |name, count| count > 10 && !name.start_with?("..") }.keys.map { |name| "test/#{name}.rb" }
+    inputs = inputs.uniq.select { |path| File.file?(File.join(root, path)) }
+    assert_includes inputs, "test/test_helpers.rb"
+    assert_includes inputs, "site/package.json"
+    assert_empty inputs - ChangeAutopilot.never_waived(inputs)
+  end
+
   def require_closure(root, queue)
     seen = []
     until queue.empty?
