@@ -380,6 +380,12 @@ change_backup_test.rb:
   lane: parallel
   weight_s: 0.6
   covers: [scripts/change_backup.rb]
+change_boot_lock_test.rb:
+  system: guards
+  resources: [pure]
+  lane: parallel
+  weight_s: 2
+  covers: [scripts/change_boot_lock.rb]
 change_boot_trust_test.rb:
   system: guards
   resources: [subprocess]
