@@ -5,7 +5,8 @@ require "minitest"
 
 # A per-file run report. With CF_RUN_REPORT=<path> set, every test run appends
 # one JSON line per test file to that path: the runs, assertions, skips by name,
-# failures, errors and wall time of that file's tests, and the process id. Off
+# failures, errors and wall time of that file's tests, the process id and
+# the run id (CF_TEST_RUN_ID, see test/home_fixture.rb). Off
 # when the variable is unset. Read once and removed from ENV, so nested runs
 # do not report. The Rakefile loads it before any test file
 # (`-rrun_report`), so a full `rake test` reports every file it loaded.
@@ -41,7 +42,7 @@ module RunReport
 
     def report
       lines = @files.sort.map do |file, row|
-        JSON.generate({ "file" => file, **row, "wall_s" => row["wall_s"].round(3), "pid" => Process.pid }) << "\n"
+        JSON.generate({ "file" => file, **row, "wall_s" => row["wall_s"].round(3), "pid" => Process.pid, "run_id" => ENV.fetch("CF_TEST_RUN_ID", nil) }) << "\n"
       end
       File.open(@path, "a") { |io| io.write(lines.join) } unless lines.empty?
     end

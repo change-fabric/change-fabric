@@ -433,14 +433,18 @@ class ChangeAutopilotTest < Minitest::Test
     assert_equal files, ChangeAutopilot.never_waived(files)
   end
 
-  # Every -r preload the Rakefile gives the suite is never waived, so a new
-  # preload can't slip past the list.
+  # Every -r preload the Rakefile gives the suite, and every repo file a
+  # preload loads in turn, is never waived, so a new preload can't slip past
+  # the list.
   def test_every_rakefile_preload_is_never_waived
-    rakefile = File.read(File.expand_path("../Rakefile", __dir__))
+    root = File.expand_path("..", __dir__)
+    rakefile = File.read(File.join(root, "Rakefile"))
     opts = rakefile.scan(/ruby_opts\s*=\s*%w\[([^\]]*)\]/).flatten.join(" ")
     preloads = opts.scan(/(?:\A|\s)-r(\w+)/).flatten.uniq.map { |name| "test/#{name}.rb" }
     refute_empty preloads
-    assert_equal preloads, ChangeAutopilot.never_waived(preloads)
+    closure = require_closure(root, preloads.dup)
+    assert_includes closure, "test/home_fixture.rb"
+    assert_equal closure, ChangeAutopilot.never_waived(closure)
   end
 
   # Decision 23: every repo file the guard and the CI verdict load is never
