@@ -383,7 +383,7 @@ class CfRemoteTest < Minitest::Test
     @store.put("ledger/2026-12.json", { "gate" => { "usd" => 1.5 } })
     harness.request(SHA, runners: [ "ec2" ])
     harness.status
-    assert_match(/spent 1\.50 USD, target 10\.00, cap 100\.00/, @out.string)
+    assert_match(/spent 1\.50 USD, reserved 0\.13, target 10\.00, cap 100\.00/, @out.string)
     assert_match(/gate-ec2: ec2:ec2-aaaaaaaaaaaa/, @out.string)
   end
 
@@ -416,7 +416,84 @@ class CfRemoteTest < Minitest::Test
     assert_equal %w[--if-none-match *], argv.last(2)
   end
 
-  def test_ledger_append_retries_on_conflict
+  # Codebuild reserves 0.60 at 99.40 spent, reaching the 100 cap exactly; the
+  # ec2 request after it (0.133875) is then over.
+  def test_reservation_counts_against_the_next_request
+    @store.put("ledger/2026-12.json", { "gate" => { "usd" => 99.40 } })
+    @exec.responses["codebuild start-build"] = { "build" => { "id" => "p:b1" } }
+    assert_equal CfRemote::EXIT_OK, run_cli("request", SHA, "--runner", "codebuild").first
+    open = CfRemote::Ledger.new(@store).read("2026-12")["gate"]["open"]
+    assert_equal({ "codebuild:p:b1" => { "runner" => "codebuild", "estimate_usd" => 0.6 } }, open)
+    code, err = run_cli("request", SHA, "--runner", "ec2")
+    assert_equal CfRemote::EXIT_OVER_CAP, code
+    assert_match(/spent 100\.00 \+ estimate 0\.13/, err)
+    refute_includes @exec.subcommands, "autoscaling set-desired-capacity"
+  end
+
+  def test_refused_second_runner_cancels_the_first_reservation
+    @store.put("ledger/2026-12.json", { "gate" => { "usd" => 99.40 } })
+    assert_equal CfRemote::EXIT_OVER_CAP, run_cli("request", SHA, "--runner", "both").first
+    assert_empty CfRemote::Ledger.new(@store).read("2026-12")["gate"]["open"]
+    assert_empty @exec.subcommands - [ "sts get-caller-identity" ]
+  end
+
+  def test_wait_replaces_the_reservation_with_the_actual_cost
+    @exec.responses["codebuild start-build"] = { "build" => { "id" => "p:b1" } }
+    ref = harness.request(SHA, runners: [ "codebuild" ]).first
+    @exec.responses["codebuild batch-get-builds"] = { "builds" => [ build("SUCCEEDED", 600) ] }
+    harness.wait(ref)
+    row = CfRemote::Ledger.new(@store).read("2026-12")["gate"]
+    assert_empty row["open"]
+    assert_in_delta 0.2, CfRemote::Ledger.new(@store).spent("2026-12")
+  end
+
+  def build(status, seconds)
+    { "buildStatus" => status, "startTime" => "2026-12-10T12:00:00Z",
+      "endTime" => (Time.utc(2026, 12, 10, 12) + seconds).iso8601 }
+  end
+
+  def test_late_wait_leaves_the_next_runs_lease
+    @exec.responses["codebuild start-build"] = [ { "build" => { "id" => "p:b1" } }, { "build" => { "id" => "p:b2" } } ]
+    @exec.responses["codebuild batch-get-builds"] = { "builds" => [ build("SUCCEEDED", 60) ] }
+    first = harness.request(SHA, runners: [ "codebuild" ]).first
+    harness.wait(first)
+    assert_equal [ "codebuild:p:b2" ], harness.request(SHA, runners: [ "codebuild" ])
+    harness.wait(first)
+    assert_equal "codebuild:p:b2", CfRemote::Lease.new(@store, now: -> { @now }).held("gate-codebuild")["run_ref"]
+    assert_match(/not held by codebuild:p:b1; left in place/, @out.string)
+  end
+
+  def test_wait_twice_charges_once
+    @exec.responses["codebuild batch-get-builds"] = { "builds" => [ build("SUCCEEDED", 600) ] }
+    harness.wait("codebuild:p:b1")
+    harness.wait("codebuild:p:b1")
+    row = CfRemote::Ledger.new(@store).read("2026-12")["gate"]
+    assert_equal 1, row["attempts"].size
+    assert_in_delta 0.2, row["usd"]
+    assert_match(/already charged/, @out.string)
+  end
+
+  # A second waiter commits the same run between this waiter's read and its
+  # conditional write; the retry sees the run recorded and adds nothing.
+  def test_concurrent_waiters_charge_once
+    ledger = CfRemote::Ledger.new(@store)
+    entry = { "run_ref" => "codebuild:p:b1", "runner" => "codebuild", "seconds" => 600, "usd" => 0.2 }
+    store = @store
+    raced = false
+    store.define_singleton_method(:put) do |key, hash, **kw|
+      unless raced
+        raced = true
+        CfRemote::Ledger.new(self).complete(month: "2026-12", channel: "gate", entry: entry)
+      end
+      super(key, hash, **kw)
+    end
+    refute ledger.complete(month: "2026-12", channel: "gate", entry: entry)
+    row = ledger.read("2026-12")["gate"]
+    assert_equal 1, row["attempts"].size
+    assert_in_delta 0.2, row["usd"]
+  end
+
+  def test_ledger_update_retries_on_conflict
     ledger = CfRemote::Ledger.new(@store)
     store = @store
     raced = false
@@ -427,9 +504,8 @@ class CfRemoteTest < Minitest::Test
       end
       super(key, hash, **kw)
     end
-    ledger.append(month: "2026-12", channel: "gate", entry: { "usd" => 0.5 })
-    data = ledger.read("2026-12")
+    ledger.complete(month: "2026-12", channel: "gate", entry: { "run_ref" => "x", "usd" => 0.5 })
     assert_in_delta 1.5, ledger.spent("2026-12")
-    assert_equal %w[gate urgent], data.keys.sort
+    assert_equal %w[gate urgent], ledger.read("2026-12").keys.sort
   end
 end

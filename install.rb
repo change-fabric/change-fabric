@@ -77,6 +77,9 @@ module Install
     end
     def resource_floors      = File.join(@repo, 'config', 'resource_floors.yml')
     def rule_ids_file        = File.join(@repo, 'config', 'rule_ids.yml')
+    def remote_config        = File.join(@repo, 'config', 'remote.yml')
+    # scripts/cf_remote.rb reads its caps, rates and names from ../config.
+    def remote_config_dests  = provider_registry_dests.map { |dest| File.join(File.dirname(dest), 'remote.yml') }
 
     # The installed copy is named *.defaults.yml: ~/.claude/cf/config/resource_floors.yml
     # is the user's own override file, which an install must never overwrite.
@@ -774,6 +777,7 @@ module Install
         FileUtils.mkdir_p(File.dirname(dest))
         FileUtils.cp(@paths.resource_floors, dest)
       end
+      @paths.remote_config_dests.each { |dest| FileUtils.cp(@paths.remote_config, dest) }
     end
 
     def remove_stale_managed_scripts(current_names)
@@ -961,6 +965,7 @@ module Install
       files << File.join(@paths.runtime_root, 'config', 'host_capabilities.json')
       files.concat(@paths.provider_registry_dests)
       files.concat(@paths.resource_floors_dests)
+      files.concat(@paths.remote_config_dests)
       files << File.expand_path('../../bin/cf', @paths.runtime_root)
       files << @paths.manifest
       files << File.join(@paths.bin, '.expected-home')

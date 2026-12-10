@@ -31,9 +31,17 @@ module CfRemote
       take_expired(name, body)
     end
 
-    def release(name)
-      held = @store.get(key(name))
-      @store.delete(key(name), if_match: held[1]) if held
+    # Frees the lease only while it is still run_ref's, with a conditional
+    # delete on the version read. Returns false and leaves the lease alone
+    # when another run holds it or it is gone.
+    def release(name, run_ref:)
+      body, etag = @store.get(key(name))
+      return false unless body && body['run_ref'] == run_ref
+
+      @store.delete(key(name), if_match: etag)
+      true
+    rescue Conflict
+      false
     end
 
     def held(name) = @store.get(key(name))&.first

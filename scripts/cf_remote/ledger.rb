@@ -7,11 +7,18 @@ module CfRemote
   class OverCap < StandardError; end
 
   # Month-to-date spend per channel at `ledger/<yyyy-mm>.json`:
-  # { channel => { 'usd' => total, 'attempts' => [...] } }. The cap is one
-  # account-wide figure across channels. Appends use If-Match so concurrent
-  # writers never drop an entry. Shared implementation until the compute
-  # channels' ledger lands.
+  # { channel => { 'usd' => completed total, 'attempts' => [...],
+  #                'open' => { id => { 'runner', 'estimate_usd' } } } }.
+  # A request reserves its worst case under 'open' before it launches, and the
+  # cap counts completed spend plus every open reservation, so two requests
+  # cannot both be admitted against the same headroom. Completion replaces the
+  # reservation with the actual cost, once per run_ref. Every change is one
+  # read-modify-write under If-Match, retried on conflict. The cap is one
+  # account-wide figure across channels. Shared implementation until the
+  # compute channels' ledger lands.
   class Ledger
+    TRIES = 5
+
     def initialize(store)
       @store = store
     end
@@ -20,29 +27,75 @@ module CfRemote
 
     def read(month) = @store.get(key(month))&.first || {}
 
-    def spent(month) = read(month).values.sum { |c| c['usd'].to_f }
+    # Completed spend plus open reservations.
+    def spent(month) = committed(read(month))
 
-    # Raises OverCap when spent plus estimate exceeds cap. Read-only.
-    def check!(month:, estimate_usd:, cap_usd:)
-      total = spent(month)
-      return total if total + estimate_usd <= cap_usd
+    def reserved(month) = read(month).values.sum { |c| (c['open'] || {}).values.sum { |o| o['estimate_usd'].to_f } }
 
-      raise OverCap, format('month %<m>s: spent %<s>.2f + estimate %<e>.2f exceeds cap %<c>.2f USD',
-                            m: month, s: total, e: estimate_usd, c: cap_usd)
+    # Reserves estimate_usd under id, or raises OverCap without writing.
+    def reserve!(month:, channel:, id:, runner:, estimate_usd:, cap_usd:)
+      update(month) do |data|
+        total = committed(data)
+        if total + estimate_usd > cap_usd
+          raise OverCap, format('month %<m>s: spent %<s>.2f + estimate %<e>.2f exceeds cap %<c>.2f USD',
+                                m: month, s: total, e: estimate_usd, c: cap_usd)
+        end
+        row(data, channel)['open'][id] = { 'runner' => runner, 'estimate_usd' => estimate_usd }
+      end
     end
 
-    def append(month:, channel:, entry:, tries: 5)
-      tries.times do
+    # Moves a reservation to its run_ref once the run has one.
+    def rekey(month:, channel:, from:, to:)
+      update(month) do |data|
+        open = row(data, channel)['open']
+        open[to] = open.delete(from) if open.key?(from)
+      end
+    end
+
+    def cancel(month:, channel:, id:)
+      update(month) { |data| row(data, channel)['open'].delete(id) }
+    end
+
+    # Records a finished run's cost and drops its reservation. A run_ref
+    # already recorded is left alone, so a second waiter charges nothing.
+    def complete(month:, channel:, entry:)
+      recorded = true
+      update(month) do |data|
+        r = row(data, channel)
+        recorded = r['attempts'].none? { |a| a['run_ref'] == entry.fetch('run_ref') }
+        next unless recorded
+
+        r['open'].delete(entry['run_ref'])
+        r['attempts'] << entry
+        r['usd'] = (r['usd'].to_f + entry.fetch('usd')).round(4)
+      end
+      recorded
+    end
+
+    private
+
+    def committed(data)
+      data.values.sum { |c| c['usd'].to_f + (c['open'] || {}).values.sum { |o| o['estimate_usd'].to_f } }
+    end
+
+    def row(data, channel)
+      r = data[channel] ||= {}
+      r['usd'] ||= 0.0
+      r['attempts'] ||= []
+      r['open'] ||= {}
+      r
+    end
+
+    def update(month)
+      TRIES.times do
         data, etag = @store.get(key(month))
         data ||= {}
-        row = data[channel] ||= { 'usd' => 0.0, 'attempts' => [] }
-        row['attempts'] << entry
-        row['usd'] = (row['usd'].to_f + entry.fetch('usd')).round(4)
+        yield data
         return etag ? @store.put(key(month), data, if_match: etag) : @store.put(key(month), data, if_none_match: true)
       rescue Conflict
         next
       end
-      raise Conflict, "ledger #{month} kept changing; entry not written"
+      raise Conflict, "ledger #{month} kept changing; not written"
     end
   end
 end

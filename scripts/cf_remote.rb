@@ -144,9 +144,8 @@ module CfRemote
     def request(ref, runners:)
       sha = resolve_sha(ref)
       guard!
-      estimate = runners.sum { |r| CfRemote.estimate_usd(@config, r) }
-      ledger.check!(month: month, estimate_usd: estimate, cap_usd: CfRemote.cap_for(@config, month))
-      runners.map { |runner| start(runner, sha) }
+      ids = reserve(runners, sha)
+      runners.zip(ids).map { |runner, id| start(runner, sha, id) }
     end
 
     # Polls a run to its end, charges the ledger and frees the lease.
@@ -156,7 +155,7 @@ module CfRemote
       runner, id = parse_ref(run_ref)
       deadline = @now.call + CfRemote.timeout_s(@config, runner) + 900
       loop do
-        result = runner == 'codebuild' ? codebuild_state(id) : ec2_state
+        result = runner == 'codebuild' ? codebuild_state(id) : ec2_state(run_ref)
         return finish(run_ref, runner, *result) if result
 
         raise Usage, "#{run_ref} still running past its timeout" if @now.call > deadline
@@ -182,9 +181,10 @@ module CfRemote
 
     def status
       guard!
-      spent = ledger.spent(month)
-      say(format('month %<m>s: spent %<s>.2f USD, target %<t>.2f, cap %<c>.2f',
-                 m: month, s: spent, t: @config.fetch('target_usd'), c: CfRemote.cap_for(@config, month)))
+      held = ledger.reserved(month)
+      say(format('month %<m>s: spent %<s>.2f USD, reserved %<r>.2f, target %<t>.2f, cap %<c>.2f',
+                 m: month, s: ledger.spent(month) - held, r: held, t: @config.fetch('target_usd'),
+                 c: CfRemote.cap_for(@config, month)))
       leases = lease.all
       say('no live runs') if leases.empty?
       leases.each { |name, body| say("#{name}: #{body['run_ref']} until #{body['expires_at']}") }
@@ -226,18 +226,39 @@ module CfRemote
       true
     end
 
-    def start(runner, sha)
+    # One reservation per runner, each admitted against the cap in the ledger's
+    # conditional write. A refusal cancels the ones already taken.
+    def reserve(runners, sha)
+      cap = CfRemote.cap_for(@config, month)
+      runners.each_with_object([]) do |runner, ids|
+        id = "#{runner}:pending:#{sha}:#{@now.call.to_i}"
+        ledger.reserve!(month: month, channel: CHANNEL, id: id, runner: runner,
+                        estimate_usd: CfRemote.estimate_usd(@config, runner), cap_usd: cap)
+        ids << id
+      rescue OverCap
+        ids.each { |taken| ledger.cancel(month: month, channel: CHANNEL, id: taken) }
+        raise
+      end
+    end
+
+    def start(runner, sha, reservation)
       name = "#{CHANNEL}-#{runner}"
       run_id = runner == 'ec2' ? "ec2-#{sha[0, 12]}-#{@now.call.to_i}" : nil
-      lease.acquire(name, run_ref: run_id ? "ec2:#{run_id}" : "codebuild:pending:#{sha}",
-                          ttl_s: CfRemote.timeout_s(@config, runner) + 600)
+      begin
+        lease.acquire(name, run_ref: reservation, ttl_s: CfRemote.timeout_s(@config, runner) + 600)
+      rescue LeaseHeld
+        ledger.cancel(month: month, channel: CHANNEL, id: reservation)
+        raise
+      end
       begin
         run_ref = runner == 'codebuild' ? start_codebuild(sha) : start_ec2(sha, run_id)
       rescue StandardError
-        lease.release(name)
+        lease.release(name, run_ref: reservation)
+        ledger.cancel(month: month, channel: CHANNEL, id: reservation)
         raise
       end
       record(name, run_ref)
+      ledger.rekey(month: month, channel: CHANNEL, from: reservation, to: run_ref)
       say("#{run_ref} requested for #{sha}")
       run_ref
     end
@@ -283,20 +304,24 @@ module CfRemote
 
     # The instance terminates itself and decrements the group, so the run is
     # over once the group is empty at desired 0. Seconds count from the lease.
-    def ec2_state
+    def ec2_state(run_ref)
       group = aws_json('autoscaling', 'describe-auto-scaling-groups', '--auto-scaling-group-names',
                        @config.fetch('asg_name'))['AutoScalingGroups']&.first
       return nil if group && (group['DesiredCapacity'].to_i.positive? || !Array(group['Instances']).empty?)
 
-      started = lease.held("#{CHANNEL}-ec2")&.fetch('acquired_at', nil)
+      held = lease.held("#{CHANNEL}-ec2")
+      started = held['acquired_at'] if held && held['run_ref'] == run_ref
       [ true, started ? @now.call - Time.iso8601(started) : CfRemote.timeout_s(@config, 'ec2') ]
     end
 
     def finish(run_ref, runner, ok, seconds)
       usd = (CfRemote.rate_per_s(@config, runner) * seconds).round(4)
-      ledger.append(month: month, channel: CHANNEL,
-                    entry: { 'run_ref' => run_ref, 'runner' => runner, 'seconds' => seconds.round, 'usd' => usd })
-      lease.release("#{CHANNEL}-#{runner}")
+      fresh = ledger.complete(month: month, channel: CHANNEL,
+                              entry: { 'run_ref' => run_ref, 'runner' => runner, 'seconds' => seconds.round, 'usd' => usd })
+      say("#{run_ref} was already charged; not charged again") unless fresh
+      unless lease.release("#{CHANNEL}-#{runner}", run_ref: run_ref)
+        say("lease #{CHANNEL}-#{runner} is not held by #{run_ref}; left in place")
+      end
       say(format('%<r>s %<s>s after %<t>ds, %<u>.4f USD', r: run_ref, s: ok ? 'ended' : 'failed', t: seconds, u: usd))
       ok
     end
