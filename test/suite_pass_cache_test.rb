@@ -71,9 +71,10 @@ end
     File.write(File.join(@repo, "test", "ok_test.rb"), "require 'minitest/autorun'\nclass OkTest < Minitest::Test; def test_ok = assert(true); end\n")
     %w[git_fixture.rb home_fixture.rb hang_watchdog.rb run_report.rb test_caps.rb].each { |f| FileUtils.cp(File.expand_path(f, __dir__), File.join(@repo, "test", f)) }
     File.write(File.join(@repo, "test", "manifest.yml"), { "ok_test.rb" => { "system" => "shared", "resources" => [ "pure" ], "lane" => "parallel", "weight_s" => 1, "covers" => [] } }.to_yaml)
-    %w[suite_pass_cache.rb test_run.rb test_manifest.rb changed_tests.rb].each do |f|
+    %w[suite_pass_cache.rb test_run.rb test_manifest.rb changed_tests.rb test_shards.rb].each do |f|
       FileUtils.cp(File.expand_path("../scripts/#{f}", __dir__), File.join(@repo, "scripts", f))
     end
+    FileUtils.cp(File.expand_path("skip_allowlist.yml", __dir__), File.join(@repo, "test", "skip_allowlist.yml"))
     FileUtils.cp(File.expand_path("../Rakefile", __dir__), File.join(@repo, "Rakefile"))
     git("add", "-A")
     env = { "CF_SUITE_PASS_DIR" => @store }
