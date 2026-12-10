@@ -247,6 +247,46 @@ class CfExploreTest < Minitest::Test
     refute CfExplore::DAEMON_WAITERS.key?(pid)
   end
 
+  # A CDP endpoint that completes the websocket handshake and then never
+  # answers, the shape of a browser stalled under load.
+  def silent_cdp_endpoint
+    @server = TCPServer.new("127.0.0.1", 0)
+    @thread = Thread.new do
+      conn = @server.accept
+      key = conn.gets("\r\n\r\n")[/Sec-WebSocket-Key: (\S+)/i, 1]
+      accept = [ Digest::SHA1.digest("#{key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11") ].pack("m0")
+      conn.write("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: #{accept}\r\n\r\n")
+      loop { conn.readpartial(4096) }
+    rescue IOError, SystemCallError
+      nil
+    end
+    "ws://127.0.0.1:#{@server.addr[1]}/"
+  end
+
+  def test_a_cdp_call_that_never_answers_fails_the_boot_naming_the_method
+    skip "node not available" unless system("node", "--version", out: File::NULL, err: File::NULL)
+    require "digest"
+    dir = make_session(state: "starting")
+    env = { "CF_EXPLORE_WS" => silent_cdp_endpoint, "CF_EXPLORE_CDP_CALL_MS" => "500" }
+    started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    log = File.join(dir, "daemon.log")
+    pid = Process.spawn(env, "node", CfExplore::DAEMON, "--session-dir", dir, "--ruby", RbConfig.ruby,
+                        in: File::NULL, out: log, err: log)
+    waiter = Process.detach(pid)
+    unless waiter.join(10)
+      Process.kill("KILL", pid)
+      flunk "a silent browser hung the daemon boot past 10 s"
+    end
+    elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - started
+    out = File.read(log)
+    refute waiter.value.success?
+    assert_operator elapsed, :<, 10
+    assert_match(/cdp Target\.createTarget timed out after \d+ ms/, out, "the timeout reaches daemon.log")
+    session = CfExplore.read_session(dir)
+    assert_equal "failed", session["state"]
+    assert_match(/Target\.createTarget timed out/, session["error"])
+  end
+
   def test_start_refuses_a_bad_charter_before_touching_docker
     error = assert_raises(CfExplore::Error) { CfExplore.start(charter("mission" => "")) }
     assert_equal "bad_charter", error.code
