@@ -42,6 +42,12 @@ class ChangeAutopilot
                     scripts/review_gate.rb scripts/change_gate_check.rb scripts/change_policy.rb scripts/cf_host_hook.rb
                     scripts/approval_console*.rb scripts/approval_console/** approval_console/**
                     .github/workflows/release-*.yml .github/workflows/bump-tap-formula.yml .github/workflows/cf-prod.yml].freeze
+  # The files that make CI proof: the workflows, the test runners and hooks,
+  # and the readers of CI and remote receipts. A window never waives a PR that
+  # changes one (owner decision 19 narrows D1a): it always needs a
+  # phone-tapped carve-out receipt. A `dir/**` entry matches at any depth.
+  NEVER_WAIVED = %w[.github/workflows/** Rakefile scripts/test_shards.rb scripts/ci_local.rb scripts/ready_bar.rb
+                    scripts/changed_tests.rb .githooks/** scripts/change_remote_receipt.rb scripts/required_ci.rb].freeze
 
   Active = Struct.new(:id, :repo, :scope_list, :expires_at, :narrowing, keyword_init: true) do
     # Tag families a release scope is narrowed to, or nil for every family.
@@ -93,12 +99,25 @@ class ChangeAutopilot
 
   # The merge guard's pure decision whether a carve_out window may stand in
   # for a PR's tap: the PR belongs to `root`'s own repo, and it changes no
-  # policy file outside LOCKED_PATHS (a registered app config still taps).
-  # The guard and the request path both ask this; neither keeps a copy.
+  # policy file outside LOCKED_PATHS (a registered app config still taps)
+  # and no NEVER_WAIVED file. The guard and the request path both ask this;
+  # neither keeps a copy.
   def self.carve_out_waivable?(policy, files, pr_repo:, root:)
     return false if files.any? { |file| policy.policy_file?(file) && !locked_path?(file) }
+    return false unless never_waived(files).empty?
 
     pr_repo == CfProjectIdentity.for(root).id
+  end
+
+  # The files in `files` a window never waives, in order.
+  def self.never_waived(files)
+    files.select do |file|
+      NEVER_WAIVED.any? do |glob|
+        next file.to_s.start_with?(glob.delete_suffix('**')) if glob.end_with?('/**')
+
+        File.fnmatch?(glob, file.to_s, File::FNM_PATHNAME | File::FNM_DOTMATCH)
+      end
+    end
   end
 
   def self.locked_path?(path)

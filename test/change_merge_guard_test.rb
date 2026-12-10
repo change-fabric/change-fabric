@@ -406,13 +406,23 @@ class ChangeMergeGuardCarveOutTest < Minitest::Test
 
   # The guard with gh's file list and the proof store supplied.
   class Guard < StubMergeGuard
-    def initialize(event, files:, proof_store:, **opts)
+    # `ci_entries` is the [base, head] tree entries of ci.yml, or an error to raise.
+    def initialize(event, files:, proof_store:, ci_entries: %w[same same], **opts)
       super(event, **opts)
       @files = files
       @proof_store = proof_store
+      @ci_entries = ci_entries
     end
 
     private
+
+    # The scratch fetch, reduced to the ci.yml tree read the guard makes.
+    def facts(*)
+      entries = @ci_entries
+      Object.new.tap do |fake|
+        fake.define_singleton_method(:tree_entries) { |_path| entries.is_a?(Exception) ? raise(entries) : entries }
+      end
+    end
 
     def changed_files(url, _base = nil, _head = nil) = @files.respond_to?(:call) ? @files.call(url) : @files
     # The fingerprint path asks for the whole change; these stubs have no fingerprint.
@@ -545,7 +555,7 @@ class ChangeMergeGuardCarveOutTest < Minitest::Test
     Guard.new(event, root: @root, pr: [ "main", HEAD, PR_URL ], base_policy: policy(paths: paths), files: [ "Rakefile" ],
                      proof_store: @store).emit(io)
     refute_empty io.string
-    assert_match(/carve-out \(Rakefile\): no phone-approved carve-out is recorded/,
+    assert_match(/carve-out \(Rakefile\): .*no phone-approved carve-out is recorded/,
                  JSON.parse(io.string).dig("hookSpecificOutput", "permissionDecisionReason"))
   end
 
@@ -700,6 +710,69 @@ class ChangeMergeGuardCarveOutTest < Minitest::Test
   def test_without_an_autopilot_a_locked_path_still_needs_the_tap
     with_repo_identity do
       assert_match(/no phone-approved carve-out/, locked_verdict([ "scripts/change_merge_guard.rb" ]))
+    end
+  end
+
+  # Decision 19: CI proof is never waived by a window. The guard names the
+  # files and asks for the phone, and the waiver is never even logged.
+  CI_POLICY_PATHS = [ "scripts/**", "CHANGE.md", "Rakefile", ".github/workflows/ci.yml" ].freeze
+
+  def ci_verdict(files, ci_entries: %w[same same])
+    event = { "tool_name" => "Bash", "tool_input" => { "command" => "gh pr merge 612 --squash --match-head-commit #{HEAD}" } }
+    io = StringIO.new
+    Guard.new(event, root: @root, pr: [ "main", HEAD, PR_URL ], base_policy: policy(paths: CI_POLICY_PATHS), files: files,
+                     proof_store: @store, ci_entries: ci_entries).emit(io)
+    io.string.empty? ? nil : JSON.parse(io.string).dig("hookSpecificOutput", "permissionDecisionReason")
+  end
+
+  def test_an_autopilot_never_waives_a_never_waived_file
+    with_repo_identity do
+      with_autopilot do |calls|
+        reason = ci_verdict([ "CHANGE.md", "Rakefile" ])
+        assert_match(/never waives a PR that changes CI proof \(Rakefile\); a phone-tapped carve-out is required/, reason)
+        assert_match(/no phone-approved carve-out is recorded/, reason)
+        assert_empty calls
+      end
+    end
+  end
+
+  def test_a_changed_ci_yml_is_denied_under_an_autopilot_even_if_the_file_list_misses_it
+    with_repo_identity do
+      with_autopilot do |calls|
+        reason = ci_verdict([ "scripts/pulse.rb" ], ci_entries: [ "100644 blob #{'1' * 40}", "100644 blob #{'2' * 40}" ])
+        assert_match(%r{never waives a PR that changes CI proof \(\.github/workflows/ci\.yml\); a phone-tapped carve-out is required}, reason)
+        assert_empty calls
+        assert_match(/ci\.yml/, ci_verdict([], ci_entries: [ "100644 blob #{'1' * 40}", nil ]), "a deleted ci.yml differs")
+      end
+    end
+  end
+
+  def test_an_unchanged_ci_yml_keeps_the_autopilot_waiver
+    with_repo_identity do
+      with_autopilot do |calls|
+        assert_nil ci_verdict([ "scripts/pulse.rb" ], ci_entries: [ "100644 blob #{'1' * 40}" ] * 2)
+        assert_equal 1, calls.size
+      end
+    end
+  end
+
+  def test_an_unreadable_ci_yml_fails_closed
+    with_repo_identity do
+      with_autopilot do |calls|
+        assert_match(/could not be classified \(no tree\).*fails closed/, ci_verdict([ "scripts/pulse.rb" ], ci_entries: ChangePrFacts::Unreadable.new("no tree")))
+        assert_match(/could not be classified .*fails closed/, ci_verdict([ "scripts/pulse.rb" ], ci_entries: nil))
+        assert_empty calls
+      end
+    end
+  end
+
+  def test_a_phone_receipt_still_merges_a_changed_ci_yml
+    approve(files: [ ".github/workflows/ci.yml" ])
+    with_repo_identity do
+      with_autopilot do |calls|
+        assert_nil ci_verdict([ ".github/workflows/ci.yml" ], ci_entries: [ "100644 blob #{'1' * 40}", "100644 blob #{'2' * 40}" ])
+        assert_empty calls
+      end
     end
   end
 

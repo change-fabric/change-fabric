@@ -179,10 +179,11 @@ class ChangeMergeGuard
   # override does not waive it.
   def carve_out_violation(policy, base, sha, url)
     files = changed_files(url, base, sha)
-    hits = files.select { |file| policy.carve_out?(file) }
+    pinned = never_waived(policy, files, url, base, sha)
+    hits = files.select { |file| policy.carve_out?(file) } | pinned
     return nil if hits.empty?
 
-    problem = carve_out_problem(policy, base, sha, url, files)
+    problem = carve_out_problem(policy, base, sha, url, files, pinned)
     return nil unless problem
 
     "this PR is a carve-out (#{hits.first(3).join(', ')}#{hits.size > 3 ? ", and #{hits.size - 3} more" : ''}): #{problem} " \
@@ -193,16 +194,46 @@ class ChangeMergeGuard
     "the PR could not be classified (#{e.message}) against the carve-out paths; the guard fails closed. #{escape_note}"
   end
 
-  def carve_out_problem(policy, base, sha, url, files)
+  def carve_out_problem(policy, base, sha, url, files, pinned)
     return "a carve-out must merge now, not with --auto: auto-merge lands a later head than the one approved." if parsed.args.include?('--auto')
-    return nil if autopilot_waives?(policy, files, sha, url)
+    return nil if pinned.empty? && autopilot_waives?(policy, files, sha, url)
 
+    problem = receipt_lookup_problem(policy, base, sha, url, files)
+    return problem if problem.nil? || pinned.empty?
+
+    "an autopilot window never waives a PR that changes CI proof (#{pinned.join(', ')}); a phone-tapped carve-out is required, and #{problem}"
+  end
+
+  def receipt_lookup_problem(policy, base, sha, url, files)
     repo = ChangePrFacts.repo_id(url)
     number = ChangePrFacts.parse_url(url).last
     record = carve_out_store.lookup(repo: repo, pr: number, sha: sha)
     return fingerprint_problem(policy, base, sha, url, files) unless record
 
     receipt_problem(record['proof'], policy, repo: repo, sha: sha, url: url, base: base, files: files)
+  end
+
+  CI_WORKFLOW = '.github/workflows/ci.yml'
+
+  # The changed files no autopilot window waives (ChangeAutopilot::NEVER_WAIVED),
+  # plus CI_WORKFLOW whenever its tree entry at the head differs from the base
+  # tip's, read from the same scratch fetch as the file list. That second read
+  # does not trust the file list: it runs when the base policy makes
+  # CI_WORKFLOW a carve-out, and an unreadable tree raises, so the merge fails
+  # closed.
+  def never_waived(policy, files, url, base, sha)
+    pinned = ChangeAutopilot.never_waived(files)
+    return pinned unless policy.carve_out?(CI_WORKFLOW)
+
+    base_entry, head_entry = ci_workflow_entries(url, base, sha)
+    base_entry == head_entry ? pinned : pinned | [ CI_WORKFLOW ]
+  end
+
+  def ci_workflow_entries(url, base, sha)
+    entries = facts(url, base, sha).tree_entries(CI_WORKFLOW)
+    raise ChangePrFacts::Unreadable, "#{CI_WORKFLOW} could not be read at the base and head" unless entries.is_a?(Array) && entries.size == 2
+
+    entries
   end
 
   # `sha` is the head the receipt approved: the merged head on the exact path,
@@ -248,7 +279,8 @@ class ChangeMergeGuard
   # this repo's own PR, locked paths included (the owner's D1a: the phone
   # granted the autopilot, so it covers the guards and CHANGE.md too; every
   # waiver is logged). A registered app config that is not a locked path
-  # still needs its tap. --auto and --match-head-commit were already enforced
+  # still needs its tap, and so does a PR that changes CI proof (decision 19,
+  # see never_waived). --auto and --match-head-commit were already enforced
   # above; cf:change still gates.
   def autopilot_waives?(policy, files, sha, url)
     root = repo_root or return false

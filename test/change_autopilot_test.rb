@@ -402,6 +402,43 @@ class ChangeAutopilotTest < Minitest::Test
     %w[PRINCIPLES.md AGENTS.md skills/ctx/SKILL.md scripts/pulse_watch.rb].each { |path| refute ChangeAutopilot.locked_path?(path), path }
   end
 
+  # Decision 19: a window never stands in for the tap on a PR that changes a
+  # file CI proof rests on. The policy lists them all as carve-outs, so
+  # `policy_file?` is not what refuses them.
+  def waivable?(files)
+    policy = ChangePolicy.new({ "admin_bypass" => { "carve_out_paths" => [ "**" ] } }, nil)
+    ChangeAutopilot.carve_out_waivable?(policy, files, pr_repo: @repo, root: @project)
+  end
+
+  def test_a_workflow_file_is_never_waived
+    refute waivable?([ ".github/workflows/ci.yml" ])
+    refute waivable?([ ".github/workflows/nested/new.yaml" ])
+  end
+
+  def test_the_rakefile_is_never_waived
+    refute waivable?([ "Rakefile" ])
+  end
+
+  def test_a_githooks_file_is_never_waived
+    refute waivable?([ ".githooks/pre-push" ])
+  end
+
+  def test_required_ci_is_never_waived
+    refute waivable?([ "scripts/required_ci.rb" ])
+  end
+
+  def test_a_never_waived_file_among_ordinary_carve_outs_is_not_waived
+    files = [ "CHANGE.md", "scripts/change_merge_guard.rb", "scripts/ci_local.rb" ]
+    refute waivable?(files)
+    assert_equal [ "scripts/ci_local.rb" ], ChangeAutopilot.never_waived(files)
+  end
+
+  def test_an_ordinary_locked_path_alone_is_still_waivable
+    assert waivable?([ "CHANGE.md" ])
+    assert waivable?([ "scripts/change_merge_guard.rb", "scripts/pulse_watch.rb" ])
+    assert_empty ChangeAutopilot.never_waived([ "CHANGE.md", "scripts/ready_bar_helper.rb", "Rakefile.bak" ])
+  end
+
   def test_an_already_ended_autopilot_is_never_recorded
     late = attrs(ends: T0 + 1000)
     proof = phone_proof(late, ttl: 900)
@@ -835,6 +872,21 @@ class ChangeAutopilotTest < Minitest::Test
     status, err = ask_carve_out(widgets_pr("CHANGE.md" => "#{GOVERNED_CHANGE_MD}\nmore\n"))
     assert_equal 2, status, err
     assert_tap "covered", id
+  end
+
+  # Decision 19: a never-waived file needs a phone tap even inside a carve_out
+  # window, so the request is posted, not refused as covered.
+  def test_a_never_waived_carve_out_under_a_carve_out_window_is_posted
+    widgets_project!
+    record(attrs(scope: %w[carve_out]))
+    dir = File.join(@home, "fx")
+    FileUtils.mkdir_p(dir)
+    policy = GOVERNED_CHANGE_MD.sub("scripts/*guard*.rb]", "scripts/*guard*.rb, scripts/change_remote_receipt.rb]")
+    fx = build_pr_fixture(dir, base: { "CHANGE.md" => policy, "apps/portal/CHANGE.app.yml" => "a: 1\n" },
+                               pr_files: { "scripts/change_remote_receipt.rb" => "x\n" })
+    status, err = ask_carve_out(fx)
+    assert_equal 0, status, err
+    assert_tap "requested", nil
   end
 
   def test_a_base_with_no_change_md_is_posted
