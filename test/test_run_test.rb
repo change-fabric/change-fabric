@@ -5,6 +5,7 @@ require "tmpdir"
 require "fileutils"
 require "stringio"
 require "yaml"
+require "json"
 require_relative "../scripts/test_run"
 require_relative "../scripts/test_shards"
 
@@ -180,6 +181,75 @@ class TestRunTest < Minitest::Test
       runner = ->(_files, _root, _out, test_opts: []) { seen << test_opts; [ true, [ 1, 1, 0, 0, 0 ] ] }
       run_cli([ "--files", "a_test.rb", "--test-opts", "-v" ], root, runner)
       assert_equal [ [ "-v" ] ], seen
+    end
+  end
+
+  # A runner that writes one run-report row with `skips` for each file it
+  # runs, the way -rrun_report does in a real lane.
+  def skipping_runner(skips)
+    lambda do |files, _root, _out|
+      File.open(ENV.fetch("CF_RUN_REPORT"), "a") do |io|
+        files.each { |f| io.puts JSON.generate({ "file" => f, "runs" => 1, "skips" => skips.fetch(f, []) }) }
+      end
+      [ true, [ files.size, 1, 0, 0, skips.values.flatten.size ] ]
+    end
+  end
+
+  def skip_row(name, message) = { "name" => "SomeTest##{name}", "message" => message }
+
+  def test_full_fails_on_a_skip_that_is_not_allowlisted
+    with_repo("a_test.rb" => entry("parallel")) do |root|
+      code, _, err = run_cli([ "--full" ], root, skipping_runner("test/a_test.rb" => [ skip_row("test_x", "docker not available") ]))
+      assert_equal 1, code
+      assert_includes err, "skip not on test/skip_allowlist.yml: test/a_test.rb test_x (docker not available)"
+    end
+  end
+
+  def test_full_accepts_a_node_skip_in_a_file_that_declares_env_skip_node
+    with_repo("a_test.rb" => entry("parallel").merge("env_skip" => [ "node" ])) do |root|
+      code, out, = run_cli([ "--full" ], root, skipping_runner("test/a_test.rb" => [ skip_row("test_x", "node not installed") ]))
+      assert_equal 0, code, out
+      assert_includes out, "1 environment skip(s) not covered here"
+    end
+  end
+
+  def test_a_non_node_skip_in_an_env_skip_file_still_fails
+    with_repo("a_test.rb" => entry("parallel").merge("env_skip" => [ "node" ])) do |root|
+      assert_equal 1, run_cli([ "--full" ], root, skipping_runner("test/a_test.rb" => [ skip_row("test_x", "docker not available") ])).first
+    end
+  end
+
+  def test_a_node_skip_without_env_skip_fails
+    with_repo("a_test.rb" => entry("parallel")) do |root|
+      assert_equal 1, run_cli([ "--full" ], root, skipping_runner("test/a_test.rb" => [ skip_row("test_x", "node not installed") ])).first
+    end
+  end
+
+  def test_an_allowlisted_skip_passes
+    out = StringIO.new
+    err = StringIO.new
+    rows = [ { "file" => "test/a_test.rb", "skips" => [ skip_row("test_x", "soak") ] } ]
+    assert_empty TestRun.skip_problems(rows, {}, out, err, allowed: [ [ "test/a_test.rb", "test_x" ] ])
+  end
+
+  def test_a_lane_selection_does_not_judge_skips
+    with_repo("a_test.rb" => entry("parallel")) do |root|
+      code, = run_cli([ "--lane", "parallel" ], root, ->(_f, _r, _o) { [ true, [ 1, 1, 0, 0, 1 ] ] })
+      assert_equal 0, code
+    end
+  end
+
+  def test_the_callers_run_report_keeps_its_rows_and_only_new_rows_are_judged
+    with_repo("a_test.rb" => entry("parallel")) do |root|
+      path = File.join(root, "caller.jsonl")
+      File.write(path, JSON.generate({ "file" => "test/old_test.rb", "skips" => [ skip_row("test_old", "stale") ] }) + "\n")
+      ENV["CF_RUN_REPORT"] = path
+      code, = run_cli([ "--full" ], root, skipping_runner({}))
+      assert_equal 0, code
+      assert_equal 2, File.readlines(path).size
+      assert_equal path, ENV.fetch("CF_RUN_REPORT")
+    ensure
+      ENV.delete("CF_RUN_REPORT")
     end
   end
 end

@@ -6,6 +6,9 @@ require 'rbconfig'
 require 'shellwords'
 require_relative 'test_manifest'
 require_relative 'changed_tests'
+require_relative 'test_shards'
+require 'json'
+require 'tmpdir'
 
 # The one local test runner. It reads test/manifest.yml and runs the chosen
 # files lane by lane (parallel, serial, container), one ruby process per lane,
@@ -27,6 +30,13 @@ require_relative 'changed_tests'
 # fails. After the lanes it prints one total in minitest's summary format, so
 # a caller reading the last summary line (TestShards.runs_in) counts every
 # lane.
+#
+# --full also judges every skip, from the run report each lane writes: a skip
+# passes only when test/skip_allowlist.yml lists it, or when the file's
+# manifest entry declares env_skip node and the skip names node or
+# typescript. Those environment skips are printed as not covered here. Any
+# other skip fails the run, so the local pass that feeds the suite-pass cache
+# cannot accept a skip CI would refuse.
 module TestRun
   module_function
 
@@ -148,13 +158,55 @@ module TestRun
     end
     return 0 if opts[:dry_run]
 
-    results = lanes.reject { |_, files| files.empty? }.map do |lane, files|
-      out.puts "test run: lane #{lane} starting (#{files.size} files)"
-      ok, summary = opts[:test_opts].empty? ? runner.call(files, root, out) : runner.call(files, root, out, test_opts: opts[:test_opts])
-      err.puts "test run: lane #{lane} printed no minitest summary" unless summary
-      [ lane, ok && summary, summary ]
+    with_run_report(opts[:mode] == :full) do |rows|
+      results = lanes.reject { |_, files| files.empty? }.map do |lane, files|
+        out.puts "test run: lane #{lane} starting (#{files.size} files)"
+        ok, summary = opts[:test_opts].empty? ? runner.call(files, root, out) : runner.call(files, root, out, test_opts: opts[:test_opts])
+        err.puts "test run: lane #{lane} printed no minitest summary" unless summary
+        [ lane, ok && summary, summary ]
+      end
+      status = report(results, out)
+      next status unless rows
+
+      skip_problems(rows.call, TestManifest.load(root), out, err).empty? ? status : 1
     end
-    report(results, out)
+  end
+
+  # Runs the block with CF_RUN_REPORT pointing at a report the lanes append
+  # to: the caller's own path when it set one (only rows added during this run
+  # are read), else a temp file. Yields a reader for those rows, or nil when
+  # `enabled` is false.
+  def with_run_report(enabled)
+    return yield(nil) unless enabled
+
+    Dir.mktmpdir('cf-test-run') do |dir|
+      saved = ENV.fetch('CF_RUN_REPORT', nil)
+      path = saved.to_s.empty? ? File.join(dir, 'report.jsonl') : saved
+      offset = File.exist?(path) ? File.size(path) : 0
+      ENV['CF_RUN_REPORT'] = path
+      reader = lambda do
+        next [] unless File.exist?(path)
+
+        File.open(path) { |io| io.seek(offset) && io.read }.lines.map { |line| JSON.parse(line) }
+      end
+      yield reader
+    ensure
+      saved ? ENV['CF_RUN_REPORT'] = saved : ENV.delete('CF_RUN_REPORT')
+    end
+  end
+
+  ENV_SKIP_MESSAGE = /\b(node|typescript)\b/i
+
+  # Prints and returns the skips no rule accepts. Environment skips are
+  # printed as uncovered but do not fail.
+  def skip_problems(rows, manifest, out, err, allowed: TestShards.allowlist)
+    skips = rows.flat_map { |row| Array(row['skips']).map { |s| [ row['file'], s['name'].to_s.split('#').last, s['message'].to_s ] } }
+    env, rest = skips.reject { |file, test, _| allowed.include?([ file, test ]) }.partition do |file, _, message|
+      Array(manifest.dig(File.basename(file), 'env_skip')).include?('node') && message.match?(ENV_SKIP_MESSAGE)
+    end
+    out.puts "test run: #{env.size} environment skip(s) not covered here (node toolchain)" unless env.empty?
+    rest.each { |file, test, message| err.puts "test run: skip not on test/skip_allowlist.yml: #{file} #{test} (#{message})" }
+    rest
   end
 
   def report(results, out)
