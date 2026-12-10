@@ -65,8 +65,10 @@ module RequiredCi
     data = JSON.parse(api.call("repos/#{repo}/branches/#{base}/protection/required_status_checks"))
     found = Array(data['contexts']).to_h { |name| [ name.to_s, nil ] }
     Array(data['checks']).each do |check|
+      name = check['context'].to_s
       id = check['app_id']
-      found[check['context'].to_s] = id.is_a?(Integer) && id.positive? ? id : found[check['context'].to_s]
+      found[name] = id if id.is_a?(Integer) && id.positive?
+      found[name] = nil unless found.key?(name)
     end
     found
   rescue StandardError => e

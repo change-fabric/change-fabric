@@ -190,14 +190,12 @@ class ChangeMergeGuardCiTest < Minitest::Test
     assert_match(/head moved from #{SHA[0, 12]} after GitHub CI was read/, reason)
   end
 
-  def test_every_read_names_the_prs_repository_even_with_gh_repo_set
-    previous = ENV.fetch("GH_REPO", nil)
-    ENV["GH_REPO"] = "someone/else"
+  # A {owner}/{repo} placeholder would let gh fill the repo from the cwd or
+  # GH_REPO; every read must name the PR URL's repo outright.
+  def test_every_read_names_the_prs_repository_not_a_placeholder
     assert_nil verdict
     refute_empty @guard.calls
     @guard.calls.each { |path| assert_match(%r{\Arepos/acme/widgets/}, path) }
-  ensure
-    previous ? ENV["GH_REPO"] = previous : ENV.delete("GH_REPO")
   end
 
   def test_check_runs_are_read_at_the_exact_head
@@ -275,9 +273,10 @@ class ChangeMergeGuardCiTest < Minitest::Test
     assert_nil verdict(runs: with_ci(run_of("ci", "failure", id: 10)) + [ run_of("ci", id: 11) ])
   end
 
-  def test_unreadable_workflow_info_fails_closed
+  def test_unreadable_workflow_info_denies_with_the_escape_hatch
     reason = verdict(runs: with_ci(run_of("ci", suite: 9)))
-    assert_match(/could not be read \(gh api failed: HTTP 502\)/, reason.to_s)
+    refute_nil reason, "an unreadable workflow run must deny, not pass"
+    assert_match(/could not be read \(gh api failed: HTTP 502\)/, reason)
     assert_match(/CF_ALLOW_UNGATED_MERGE=1/, reason)
   end
 
