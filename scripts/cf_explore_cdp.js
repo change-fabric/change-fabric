@@ -180,7 +180,7 @@ class Cdp {
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id)
-        const err = new Error(`cdp ${method} timed out after ${Date.now() - started} ms`)
+        const err = new CdpTimeout(method, Date.now() - started)
         console.error(err.message)
         reject(err)
       }, CDP_CALL_MS)
@@ -380,6 +380,12 @@ class OpError extends Error {
   constructor(code, message, extra = {}) { super(message); this.code = code; this.extra = extra }
 }
 
+// A timed-out command is not cancelled in the browser and may still land, so
+// it is never retried or replaced by a fallback that would act a second time.
+class CdpTimeout extends OpError {
+  constructor(method, ms) { super('cdp_timeout', `cdp ${method} timed out after ${ms} ms`, { method }) }
+}
+
 // ---- observe --------------------------------------------------------------
 
 function prop(node, name) {
@@ -526,7 +532,10 @@ async function nodeObject(entry) {
   try {
     const { object } = await page('DOM.resolveNode', { backendNodeId: entry.backend })
     return object.objectId
-  } catch { throw new OpError('stale_ref', `ref for "${entry.name}" no longer exists; observe again`, { current_generation: generation }) }
+  } catch (err) {
+    if (err instanceof CdpTimeout) throw err
+    throw new OpError('stale_ref', `ref for "${entry.name}" no longer exists; observe again`, { current_generation: generation })
+  }
 }
 
 async function call(objectId, fn, args = []) {
@@ -630,7 +639,10 @@ async function act(args, reqGeneration) {
       await page('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y })
       await page('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 1 })
       await page('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', clickCount: 1 })
-    } catch { await call(entry.objectId, 'function(){ this.click() }') }
+    } catch (err) {
+      if (err instanceof CdpTimeout) throw err
+      await call(entry.objectId, 'function(){ this.click() }')
+    }
     await sleep(400)
   } else if (op === 'fill') {
     if (value === undefined) throw new OpError('bad_args', 'fill needs --value')

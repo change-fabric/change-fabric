@@ -287,6 +287,108 @@ class CfExploreTest < Minitest::Test
     assert_match(/Target\.createTarget timed out/, session["error"])
   end
 
+  # A scripted CDP endpoint: one page with one button, normal answers, and a
+  # mousePressed that is acknowledged only after `press_delay` seconds. It
+  # records every method it receives.
+  class FakeCdp
+    ANSWERS = {
+      "Target.createTarget" => { "targetId" => "T1" },
+      "Target.attachToTarget" => { "sessionId" => "S1" },
+      "Runtime.evaluate" => { "result" => { "type" => "string", "value" => "http://localhost:3000/" } },
+      "Accessibility.getFullAXTree" => { "nodes" => [ { "nodeId" => "1", "ignored" => false, "backendDOMNodeId" => 7,
+                                                        "role" => { "value" => "button" }, "name" => { "value" => "Save" } } ] },
+      "Page.captureScreenshot" => { "data" => "" },
+      "DOM.resolveNode" => { "object" => { "objectId" => "O7" } },
+      "DOM.getBoxModel" => { "model" => { "content" => [ 0, 0, 10, 0, 10, 10, 0, 10 ] } },
+      "Runtime.callFunctionOn" => { "result" => { "type" => "boolean", "value" => false } }
+    }.freeze
+
+    attr_reader :seen, :url
+
+    def initialize(press_delay:)
+      @press_delay = press_delay
+      @seen = Queue.new
+      @server = TCPServer.new("127.0.0.1", 0)
+      @url = "ws://127.0.0.1:#{@server.addr[1]}/"
+      @thread = Thread.new { serve(@server.accept) }
+    end
+
+    def close
+      @server.close
+      @thread.kill
+    end
+
+    def methods_seen = Array.new(@seen.size) { @seen.pop }
+
+    private
+
+    def serve(conn)
+      key = conn.gets("\r\n\r\n")[/Sec-WebSocket-Key: (\S+)/i, 1]
+      accept = [ Digest::SHA1.digest("#{key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11") ].pack("m0")
+      conn.write("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: #{accept}\r\n\r\n")
+      lock = Mutex.new
+      loop do
+        msg = JSON.parse(read_frame(conn))
+        @seen << [ msg["method"], msg.dig("params", "type"), msg.dig("params", "functionDeclaration") ]
+        reply = JSON.generate("id" => msg["id"], "result" => ANSWERS.fetch(msg["method"], {}), "sessionId" => msg["sessionId"])
+        delay = msg.dig("params", "type") == "mousePressed" ? @press_delay : 0
+        Thread.new do
+          sleep delay
+          lock.synchronize { write_frame(conn, reply) }
+        rescue IOError, SystemCallError
+          nil
+        end
+      end
+    rescue IOError, SystemCallError, NoMethodError
+      nil
+    end
+
+    def read_frame(conn)
+      _, len = conn.read(2).bytes
+      len &= 0x7f
+      len = conn.read(2).unpack1("n") if len == 126
+      len = conn.read(8).unpack1("Q>") if len == 127
+      mask = conn.read(4).bytes
+      conn.read(len).bytes.each_with_index.map { |byte, i| byte ^ mask[i % 4] }.pack("C*")
+    end
+
+    def write_frame(conn, text)
+      len = text.bytesize
+      head = if len < 126 then [ 0x81, len ].pack("CC")
+      elsif len < 65_536 then [ 0x81, 126, len ].pack("CCn")
+      else [ 0x81, 127, len ].pack("CCQ>")
+      end
+      conn.write(head + text)
+    end
+  end
+
+  def test_a_timed_out_click_fails_loudly_and_is_never_clicked_again
+    skip "node not available" unless system("node", "--version", out: File::NULL, err: File::NULL)
+    require "digest"
+    cdp = FakeCdp.new(press_delay: 1.5)
+    dir = make_session(state: "starting")
+    log = File.join(dir, "daemon.log")
+    env = { "CF_EXPLORE_WS" => cdp.url, "CF_EXPLORE_CDP_CALL_MS" => "500" }
+    pid = Process.spawn(env, "node", CfExplore::DAEMON, "--session-dir", dir, "--ruby", RbConfig.ruby,
+                        in: File::NULL, out: log, err: log, pgroup: true)
+    waiter = Process.detach(pid)
+    deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 10
+    sleep 0.05 until CfExplore.read_session(dir)["state"] == "ready" || Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
+    assert_equal "ready", CfExplore.read_session(dir)["state"], File.read(log)
+    ref = CfExplore.request(dir, "observe", timeout: 10)["nodes"].first["ref"]
+    error = assert_raises(CfExplore::Error) { CfExplore.request(dir, "act", { "do" => "click", "ref" => ref }, timeout: 10) }
+    sleep 1.5 # let the slow press land, and any replay after it
+    assert_equal "cdp_timeout", error.code
+    assert_match(/Input\.dispatchMouseEvent timed out/, error.message)
+    seen = cdp.methods_seen
+    presses = seen.count { |method, type, _| method == "Input.dispatchMouseEvent" && type == "mousePressed" }
+    js_clicks = seen.count { |method, _, fn| method == "Runtime.callFunctionOn" && fn.to_s.include?("this.click()") }
+    assert_equal 1, presses + js_clicks, "a timed-out click must not be replayed"
+  ensure
+    Process.kill("-KILL", pid) if pid && waiter&.alive?
+    cdp&.close
+  end
+
   def test_start_refuses_a_bad_charter_before_touching_docker
     error = assert_raises(CfExplore::Error) { CfExplore.start(charter("mission" => "")) }
     assert_equal "bad_charter", error.code
