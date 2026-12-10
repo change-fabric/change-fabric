@@ -109,10 +109,27 @@ module ChangeRemoteReceipt
     return [ 'shards is empty or not a list' ] unless shards.is_a?(Array) && !shards.empty?
     return [ 'a shard is not an object' ] unless shards.all?(Hash)
 
-    problems = shards.flat_map { |s| one_shard(s, allowlist) }
+    problems = spec_problems(shards.map { |s| s['spec'] })
+    problems.concat(shards.flat_map { |s| one_shard(s, allowlist) })
+    runs = shards.sum { |s| s['runs'].is_a?(Integer) ? s['runs'] : 0 }
+    problems << "shards ran #{runs}, floor #{TestShards::MIN_RUNS}" if runs < TestShards::MIN_RUNS
     loaded = shards.sum { |s| s['files_loaded'].is_a?(Integer) ? s['files_loaded'] : 0 }
     problems << "shards loaded #{loaded} files, manifest has #{file_count}" unless loaded == file_count
     problems
+  end
+
+  # The specs must be N/M with one shared M, distinct, and cover 1..M exactly.
+  def spec_problems(specs)
+    parsed = specs.map { |spec| %r{\A(\d+)/(\d+)\z}.match(spec.to_s)&.captures&.map(&:to_i) }
+    return [ "shard specs malformed: #{specs.inspect}" ] if parsed.any?(nil)
+
+    totals = parsed.map(&:last).uniq
+    return [ "shard specs disagree on the total: #{specs.inspect}" ] unless totals.size == 1
+
+    indexes = parsed.map(&:first)
+    return [] if indexes.sort == (1..totals.first).to_a
+
+    [ "shard specs #{specs.inspect} do not cover 1..#{totals.first} once each" ]
   end
 
   def one_shard(shard, allowlist)

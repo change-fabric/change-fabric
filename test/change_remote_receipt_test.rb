@@ -243,4 +243,35 @@ class ChangeRemoteReceiptTest < Minitest::Test
   def test_verify_rejects_a_non_object
     assert_equal [ "receipt is not an object" ], check([])
   end
+
+  def with_shards(*shards) = sign(body.merge("shards" => shards))
+
+  def test_total_runs_under_the_suite_floor_fail
+    receipt = with_shards({ "spec" => "1/1", "files_loaded" => 117, "runs" => 1_000, "skips" => [], "outcome" => "PASS" })
+    assert_fails receipt, /shards ran 1000, floor 2450/
+  end
+
+  def test_duplicate_shard_with_one_missing_fails
+    assert_fails with_shards(shard("1/2", 60), shard("1/2", 57)), %r{do not cover 1\.\.2 once each}
+  end
+
+  def test_missing_shard_fails
+    assert_fails with_shards(shard("1/3", 60), shard("2/3", 57)), %r{do not cover 1\.\.3 once each}
+  end
+
+  def test_mixed_totals_fail
+    assert_fails with_shards(shard("1/2", 60), shard("2/3", 57)), /disagree on the total/
+  end
+
+  def test_malformed_spec_fails
+    assert_fails with_shards(shard("1/2", 60), shard("two", 57)), /specs malformed/
+  end
+
+  def test_shard_zero_fails
+    assert_fails with_shards(shard("0/2", 60), shard("2/2", 57)), /do not cover/
+  end
+
+  def test_shard_past_the_total_fails
+    assert_fails with_shards(shard("1/2", 60), shard("3/2", 57)), /do not cover/
+  end
 end
