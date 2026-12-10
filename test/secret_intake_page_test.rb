@@ -40,7 +40,9 @@ class SecretIntakePageTest < Minitest::Test
 
   # A one-connection-at-a-time HTTP stub on the stdlib (webrick is not in the
   # bundle). It serves the page from the same origin as the PUT, as S3 does,
-  # and records every non-GET request (a favicon GET is answered, not kept). Bound on all interfaces so the container
+  # and records every non-GET request (a favicon GET is answered, not kept). A
+  # connection closed before any request line (a Chromium preconnect, more
+  # common under load) is dropped, not recorded as a request. Bound on all interfaces so the container
   # reaches it through the host gateway on Linux as well as Docker Desktop.
   class Stub
     attr_reader :origin, :received
@@ -68,6 +70,8 @@ class SecretIntakePageTest < Minitest::Test
 
     def serve(client)
       method, path = client.gets.to_s.split
+      return if method.nil?
+
       headers = {}
       while (line = client.gets) && line != "\r\n"
         key, value = line.split(":", 2)
