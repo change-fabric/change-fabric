@@ -24,6 +24,8 @@ module ChangeRemoteReceipt
   DIGEST = /\Asha256:[0-9a-f]{64}\z/
   # A receipt older than this, measured from ended_at, no longer counts.
   MAX_AGE_S = 24 * 3600
+  # Most shards a receipt may claim. Bounds the work an unverified spec can ask for.
+  MAX_SHARDS = 64
 
   REQUIRED = %w[v obligation repo sha tree base_sha policy_digest runner run_ref image_digest env shards
                 result started_at ended_at key_id sig].freeze
@@ -63,7 +65,11 @@ module ChangeRemoteReceipt
     return [ 'receipt is not an object' ] unless receipt.is_a?(Hash)
     return [ "unsupported receipt version #{receipt['v'].inspect}" ] unless receipt['v'] == VERSION
 
+    # An unsigned or badly signed receipt stops here, so its other fields never
+    # reach the field and shard checks.
     problems = signature_problems(receipt, pins)
+    return problems unless problems.empty?
+
     problems.concat(field_problems(receipt, sha, policy_digest))
     problems.concat(time_problems(receipt, now))
     problems.concat(shard_problems(receipt['shards'], file_count, allowlist))
@@ -118,7 +124,8 @@ module ChangeRemoteReceipt
     problems
   end
 
-  # The specs must be N/M with one shared M, distinct, and cover 1..M exactly.
+  # The specs must be N/M with one shared M of at most MAX_SHARDS, distinct,
+  # and cover 1..M exactly. M is bounded before anything is sized by it.
   def spec_problems(specs)
     parsed = specs.map { |spec| %r{\A(\d+)/(\d+)\z}.match(spec.to_s)&.captures&.map(&:to_i) }
     return [ "shard specs malformed: #{specs.inspect}" ] if parsed.any?(nil)
@@ -126,10 +133,13 @@ module ChangeRemoteReceipt
     totals = parsed.map(&:last).uniq
     return [ "shard specs disagree on the total: #{specs.inspect}" ] unless totals.size == 1
 
-    indexes = parsed.map(&:first)
-    return [] if indexes.sort == (1..totals.first).to_a
+    total = totals.first
+    return [ "shard total #{total} is over the cap of #{MAX_SHARDS}" ] if total > MAX_SHARDS
 
-    [ "shard specs #{specs.inspect} do not cover 1..#{totals.first} once each" ]
+    indexes = parsed.map(&:first)
+    return [] if indexes.size == total && indexes.uniq.size == total && indexes.all? { |i| i.between?(1, total) }
+
+    [ "shard specs #{specs.inspect} do not cover 1..#{total} once each" ]
   end
 
   def one_shard(shard, allowlist)

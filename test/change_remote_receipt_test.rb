@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "minitest/autorun"
+require "timeout"
 require_relative "../scripts/change_remote_receipt"
 
 class ChangeRemoteReceiptTest < Minitest::Test
@@ -273,5 +274,25 @@ class ChangeRemoteReceiptTest < Minitest::Test
 
   def test_shard_past_the_total_fails
     assert_fails with_shards(shard("1/2", 60), shard("3/2", 57)), /do not cover/
+  end
+
+  def test_huge_shard_total_is_refused_quickly
+    receipt = with_shards(shard("1/1000000000", 117))
+    problems = Timeout.timeout(2) { check(receipt) }
+    assert problems.any? { |p| p.include?("over the cap of 64") }, problems.inspect
+  end
+
+  def test_sixty_five_shards_are_refused
+    shards = (1..65).map { |i| { "spec" => "#{i}/65", "files_loaded" => i == 1 ? 53 : 1, "runs" => 1000, "skips" => [], "outcome" => "PASS" } }
+    assert_fails with_shards(*shards), /shard total 65 is over the cap of 64/
+  end
+
+  def test_sixty_four_shards_are_accepted
+    shards = (1..64).map { |i| { "spec" => "#{i}/64", "files_loaded" => i == 1 ? 54 : 1, "runs" => 1000, "skips" => [], "outcome" => "PASS" } }
+    assert_empty check(with_shards(*shards))
+  end
+
+  def test_bad_signature_stops_before_the_field_checks
+    assert_equal [ "signature does not verify" ], check(sign(body, OTHER).merge("sha" => "zz"))
   end
 end
