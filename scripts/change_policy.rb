@@ -541,12 +541,17 @@ class ChangePolicy
 
     attr_reader :remote, :identity
 
+    DEFAULT_PORTS = { 'https' => '443', 'http' => '80', 'ssh' => '22', 'git' => '9418' }.freeze
+
     # [host, owner, repo] (host and path lowercased, .git dropped) from a
     # remote or PR URL, or nil for anything else (a local path, a remote name).
     def self.parse_url(url)
       text = url.to_s.strip
-      m = text.match(%r{\A(?:https?|ssh|git)://(?:[^@/]+@)?([^/:]+)(?::\d+)?/(.+)\z}) ||
-          text.match(%r{\A(?:[^@/\s]+@)?([^/:\s]+):(?!/)(.+)\z})
+      m = text.match(%r{\A(https?|ssh|git)://(?:[^@/]+@)?([^/:]+)(?::(\d+))?/(.+)\z})
+      # gh names a host without a port, so a non-default port is refused, not dropped.
+      return nil if m && m[3] && m[3] != DEFAULT_PORTS[m[1]]
+
+      m = m ? [ nil, m[2], m[4] ] : text.match(%r{\A(?:[^@/\s]+@)?([^/:\s]+):(?!/)(.+)\z})
       return nil unless m
 
       parts = m[2].sub(%r{/pull/.*\z}, '').sub(%r{/+\z}, '').sub(/\.git\z/, '').split('/')

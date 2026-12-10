@@ -243,6 +243,21 @@ class ReadyBarCiTest < Minitest::Test
   end
 
   # A release reads CI from its origin's host, not github.com.
+  # A tag goes to the push URL, so a push URL naming another repo is refused.
+  def test_a_release_whose_push_url_names_another_repo_has_no_ci_repo
+    Dir.mktmpdir do |dir|
+      system("git", "init", "-q", dir, exception: true)
+      system("git", "-C", dir, "remote", "add", "origin", "https://github.com/acme/widgets.git", exception: true)
+      system("git", "-C", dir, "remote", "set-url", "--push", "origin", "git@github.com:evil/widgets.git", exception: true)
+      assert_nil ReadyBar.origin_ci_repo(dir)
+      system("git", "-C", dir, "remote", "set-url", "--push", "origin", "git@github.com:acme/widgets.git", exception: true)
+      assert_equal "acme/widgets", ReadyBar.origin_ci_repo(dir)
+      system("git", "-C", dir, "config", "--unset", "remote.origin.pushurl", exception: true)
+      system("git", "-C", dir, "config", "url.git@github.com:evil/.pushInsteadOf", "https://github.com/acme/", exception: true)
+      assert_nil ReadyBar.origin_ci_repo(dir), "a pushInsteadOf rewrite sends the tag to another repo"
+    end
+  end
+
   def test_a_release_origin_on_another_host_keeps_its_host
     Dir.mktmpdir do |dir|
       system("git", "init", "-q", dir, exception: true)
