@@ -295,22 +295,62 @@ module CfExplore
   def spawn_daemon(dir, ws)
     log = File.join(dir, 'daemon.log')
     Process.spawn({ 'CF_EXPLORE_WS' => ws }, 'node', DAEMON, '--session-dir', dir, '--handoff', HANDOFF, '--ruby', RbConfig.ruby,
-                  in: File::NULL, out: [ log, 'a', 0o600 ], err: [ log, 'a', 0o600 ], pgroup: true).tap { |pid| Process.detach(pid) }
+                  in: File::NULL, out: [ log, 'a', 0o600 ], err: [ log, 'a', 0o600 ], pgroup: true).tap { |pid| DAEMON_WAITERS[pid] = Process.detach(pid) }
   rescue SystemCallError => e
     raise Error.new('no_node', "cannot launch the session daemon: #{e.message}")
   end
 
-  def await_ready(dir, pid, container, tries: 120, pause: 0.25)
-    tries.times do
-      session = read_session(dir)
-      return session if session['state'] == 'ready'
-      break if session['state'] == 'failed' || !pid_alive?(pid)
+  # Measured time to ready: about 0.5 s idle and at most 3.3 s with every core
+  # saturated. The daemon's own first-page wait is 15 s (NAV_WAIT_MS), so 60 s
+  # of wall clock leaves wide headroom and still fails a hung CDP handshake.
+  READY_WAIT_S = 60
+  LOG_TAIL_LINES = 20
+  # pid to its Process.detach thread, so a daemon that dies at boot reports its exit.
+  DAEMON_WAITERS = {}
 
-      sleep pause
+  def monotonic = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+
+  # Bounded by wall clock, not a poll count, so a slow poll never stretches
+  # the wait. Any failure names what was seen, because the session dir and its
+  # daemon.log may be gone by the time anyone reads the error.
+  def await_ready(dir, pid, container, wait: READY_WAIT_S, pause: 0.25)
+    started = monotonic
+    loop do
+      session = read_session(dir)
+      return session.tap { DAEMON_WAITERS.delete(pid) } if session['state'] == 'ready'
+
+      alive = pid_alive?(pid)
+      elapsed = monotonic - started
+      if session['state'] == 'failed' || !alive || elapsed >= wait
+        ChangeDocker.remove(container)
+        patch_session(dir, 'state' => 'failed') unless read_session(dir)['state'] == 'failed'
+        raise Error.new('daemon_failed', ready_failure(dir, pid, session, alive, elapsed, wait), dir: dir)
+      end
+      sleep [ pause, wait - elapsed ].min
     end
-    ChangeDocker.remove(container)
-    patch_session(dir, 'state' => 'failed') unless read_session(dir)['state'] == 'failed'
-    raise Error.new('daemon_failed', "the session daemon did not become ready; see #{File.join(dir, 'daemon.log')}", dir: dir)
+  end
+
+  def ready_failure(dir, pid, session, alive, elapsed, wait)
+    log = File.join(dir, 'daemon.log')
+    why = "the session daemon did not become ready within #{wait} s"
+    why = "the session daemon (pid #{pid}) exited#{daemon_exit(pid)}" unless alive
+    why = 'the session daemon failed' if session['state'] == 'failed'
+    error = session['error'] ? " (#{session['error']})" : ''
+    "#{why}#{error}; last state #{session['state'] || 'none'}, pid #{pid} #{alive ? 'alive' : 'dead'}, " \
+      "#{format('%.1f', elapsed)} s elapsed; see #{log}\n--- daemon.log tail ---\n#{log_tail(log)}"
+  end
+
+  def daemon_exit(pid)
+    status = DAEMON_WAITERS.delete(pid)&.join(1)&.value
+    return '' unless status
+
+    status.exitstatus ? " with exit #{status.exitstatus}" : " on signal #{status.termsig}"
+  end
+
+  def log_tail(path, lines = LOG_TAIL_LINES)
+    File.readlines(path).last(lines).join.then { |text| text.empty? ? '(empty)' : text }
+  rescue SystemCallError
+    '(no daemon.log)'
   end
 
   # ---- daemon client ------------------------------------------------------
