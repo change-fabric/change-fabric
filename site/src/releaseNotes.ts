@@ -40,7 +40,12 @@ export const RELEASE_NOTES: Record<string, ReleaseNote> = {
       },
       {
         title: "change_policy.required_check_app_id",
-        body: "The GitHub App whose check runs count. Defaults to 15368, GitHub Actions.",
+        body: "The GitHub App whose check runs count. Defaults to 15368, GitHub Actions; a branch protection entry's own app id wins.",
+      },
+      {
+        title: "change_policy.required_check_workflows",
+        body:
+          "Pins each required context to the workflow file that defines it, so a workflow a PR adds cannot post a later green run under the same name. A required context with no pin denies.",
       },
     ],
     upgrade: "The merge guard now requires CI wherever branch protection or required_checks names a context. If your merging token cannot read branch protection, declare required_checks, or set it to [] to opt out.",

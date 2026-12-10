@@ -17,6 +17,9 @@ class ReadyBarCiTest < Minitest::Test
   Status = Struct.new(:success?)
   FORBIDDEN = "gh: Resource not accessible by integration (HTTP 403)"
   NOT_PROTECTED = "gh: Branch not protected (HTTP 404)"
+  CI_YML = ".github/workflows/ci.yml"
+  SUITES = { 1 => CI_YML, 2 => ".github/workflows/zz.yml" }.freeze
+  PINS = { "ci" => CI_YML, "platform" => CI_YML, "platform-web" => CI_YML }.freeze
 
   def setup
     @root = Dir.mktmpdir
@@ -28,12 +31,14 @@ class ReadyBarCiTest < Minitest::Test
 
   def policy(**extra)
     body = { "promotion" => { "main" => { "require_change_pass" => true } } }
+    body["required_check_workflows"] = PINS
     extra.each { |key, value| body[key.to_s] = value }
     ChangePolicy.new(body, "base")
   end
 
-  def run_of(name, conclusion = "success", status: "completed", sha: SHA, app: ACTIONS, id: 100)
-    { "id" => id, "name" => name, "head_sha" => sha, "status" => status, "conclusion" => conclusion, "app" => { "id" => app } }
+  def run_of(name, conclusion = "success", status: "completed", sha: SHA, app: ACTIONS, id: 100, suite: 1)
+    { "id" => id, "name" => name, "head_sha" => sha, "status" => status, "conclusion" => conclusion, "app" => { "id" => app },
+      "check_suite" => { "id" => suite } }
   end
 
   def green = CONTEXTS.each_with_index.map { |name, index| run_of(name, id: 100 + index) }
@@ -51,6 +56,11 @@ class ReadyBarCiTest < Minitest::Test
         next [ protection, Status.new(false) ] if protection.is_a?(String)
 
         [ JSON.generate("contexts" => protection), Status.new(true) ]
+      elsif (suite = path[/check_suite_id=(\d+)/, 1])
+        workflow = SUITES[suite.to_i]
+        next [ "HTTP 502", Status.new(false) ] unless workflow
+
+        [ JSON.generate("workflow_runs" => [ { "path" => workflow } ]), Status.new(true) ]
       elsif path.include?("/check-runs")
         next [ "timed out", Status.new(false) ] if runs == :timeout
 
@@ -128,6 +138,22 @@ class ReadyBarCiTest < Minitest::Test
   def test_a_release_without_a_base_reads_only_the_pinned_list
     assert_equal "passed", ci(base: nil)
     refute(@calls.any? { |path| path.include?("/protection/") })
+  end
+
+  def test_a_newer_green_run_from_a_workflow_the_pr_added_does_not_hide_a_red_one
+    assert_equal "failed: ci concluded failure", ci(runs: with_ci(run_of("ci", "failure", id: 10)) + [ run_of("ci", id: 11, suite: 2) ])
+  end
+
+  def test_a_run_only_from_an_unpinned_workflow_is_failed
+    assert_match(/\Afailed: ci has a check run at .* only from a workflow other than/, ci(runs: with_ci(run_of("ci", suite: 2))))
+  end
+
+  def test_a_pinned_rerun_newer_than_an_old_failure_passes
+    assert_equal "passed", ci(runs: with_ci(run_of("ci", "failure", id: 10)) + [ run_of("ci", id: 11) ])
+  end
+
+  def test_unreadable_workflow_info_is_unknown
+    assert_match(/\Aunknown \(gh api .*check_suite_id=9 failed/, ci(runs: with_ci(run_of("ci", suite: 9))))
   end
 
   # The spec (0.40.0): CI green means GitHub CI at the exact head; a red

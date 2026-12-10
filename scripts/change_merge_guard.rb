@@ -135,6 +135,8 @@ class ChangeMergeGuard
     return carve_out if carve_out
     return nil unless policy.protects?(base)
     # An override counts only when its proof stands (ChangeGateCheck#overridden?).
+    # A standing override waives the GitHub CI check as well (ci_violation is
+    # never reached): it is the phone-approved escape hatch for both.
     return nil if ChangeGateCheck.new(sha: sha, profile: policy.profile_for(base), root: root,
                                       proof_level: policy.require_approval_proof,
                                       proof_pins: policy.approval_pins, scope: 'merge').overridden?
@@ -389,20 +391,25 @@ class ChangeMergeGuard
   # change_policy.required_checks (RequiredCi.contexts). When neither names
   # one the check is skipped, so a repo with no CI keeps merging; an
   # unreadable protection with no pinned list denies unless CHANGE.md declares
-  # `required_checks: []`. Each context needs its latest check run at exactly
-  # `sha` from required_check_app_id to have concluded success. Unreadable
-  # check runs fail closed; then the PR is read again and its head must still
-  # be `sha`, so a push after the read is not merged.
+  # `required_checks: []`. Each context needs its newest check run at exactly
+  # `sha`, from its protection app_id or else required_check_app_id, posted by
+  # the workflow file required_check_workflows pins for it, to have concluded
+  # success; a context with no pin denies. A standing override returns before
+  # this (see #violation), so it waives CI too. Unreadable check runs or
+  # workflow info fail closed; then the PR is read again and its head must
+  # still be `sha`, so a push after the read is not merged.
   def ci_violation(base, sha, policy)
     pinned = policy.required_checks
     app_id = policy.required_check_app_id
-    if pinned.nil? || app_id.nil?
-      return "#{ci_kind} into '#{base}' is gated: the base CHANGE.md change_policy.required_checks or required_check_app_id is malformed, " \
-             "so GitHub CI cannot be judged and the guard fails closed. Fix it on the base branch: required_checks must be a list of " \
-             "check run names (or [] to opt out) and required_check_app_id a positive integer. #{escape_note}"
+    workflows = policy.required_check_workflows
+    if pinned.nil? || app_id.nil? || workflows.nil?
+      return "#{ci_kind} into '#{base}' is gated: the base CHANGE.md change_policy.required_checks, required_check_app_id or " \
+             "required_check_workflows is malformed, so GitHub CI cannot be judged and the guard fails closed. Fix it on the base branch: " \
+             "required_checks must be a list of check run names (or [] to opt out), required_check_app_id a positive integer, and " \
+             "required_check_workflows a map of check run name to workflow file path. #{escape_note}"
     end
 
-    verdict = ci_verdict(base, sha, pinned, app_id, policy.required_checks_declared?)
+    verdict = ci_verdict(base, sha, policy.required_checks_declared?, pinned: pinned, app_id: app_id, workflows: workflows)
     return nil if verdict.nil?
     unless verdict.passed?
       return "#{ci_kind} into '#{base}' is gated: GitHub CI is not green at the exact head #{sha[0, 12]} " \
@@ -433,12 +440,13 @@ class ChangeMergeGuard
   def ci_api(hostname) = ->(*args) { ChangePrFacts.gh('api', *hostname, *args, timeout: budget.left) }
 
   # nil when no context is required (neither protection nor CHANGE.md names one).
-  def ci_verdict(base, sha, pinned, app_id, declared)
+  def ci_verdict(base, sha, declared, pinned:, app_id:, workflows:)
     api, repo = ci_target
     contexts = RequiredCi.contexts(api, repo, base, pinned, declared: declared)
     return nil if contexts.empty?
 
-    RequiredCi.verdict(RequiredCi.runs(api, repo, sha), contexts: contexts, sha: sha, app_id: app_id)
+    RequiredCi.verdict(RequiredCi.runs(api, repo, sha), contexts: contexts, sha: sha, app_id: app_id, workflows: workflows,
+                                                         workflow_of: RequiredCi.workflow_lookup(api, repo))
   end
 
   # The second, narrower question a branch may ask (0.10.0): the run passed

@@ -4,18 +4,23 @@ require 'json'
 
 # GitHub CI at one exact commit, judged the way the merge guard and the ready
 # bar both judge it (schema 0.40.0): every required context has a check run at
-# exactly that sha from the required app, and the latest such run concluded
-# success. Commit statuses never count: anyone with a token can post one.
+# exactly that sha, from the required app, posted by the workflow file the base
+# CHANGE.md pins for it (change_policy.required_check_workflows), and the
+# newest such run concluded success. Commit statuses never count: anyone with a
+# token can post one. The workflow pin matters because every workflow posts as
+# the same app (GitHub Actions), so without it a workflow the PR adds could
+# post a later green run under a required name and hide the real red one.
 #
 # The required contexts are the base branch's protection list joined with the
 # list pinned in the base branch's CHANGE.md (change_policy.required_checks),
 # so a protection list that is empty or unreadable never drops a pinned check.
-# When neither names a context (a branch with no protection, or protection with
-# no required checks, and no pinned list) there is no CI to require and the
-# caller skips the check, so a consumer repo with no CI keeps merging. An
-# unreadable protection (403, 5xx, a timeout) is not "names none": with no
-# pinned list it raises, unless CHANGE.md declares `required_checks: []`, the
-# explicit opt-out.
+# A protection entry's own app_id is honored; required_check_app_id applies
+# where protection names none. When neither names a context (a branch with no
+# protection, or protection with no required checks, and no pinned list) there
+# is no CI to require and the caller skips the check, so a consumer repo with
+# no CI keeps merging. An unreadable protection (403, 5xx, a timeout) is not
+# "names none": with no pinned list it raises, unless CHANGE.md declares
+# `required_checks: []`, the explicit opt-out.
 #
 # `api` is a lambda taking `gh api` arguments and returning stdout, raising on
 # failure; tests pass a fake and never reach GitHub.
@@ -35,24 +40,37 @@ module RequiredCi
 
   module_function
 
-  # `declared` is whether the base CHANGE.md has the required_checks key at
-  # all; `pinned` is its list ([] when absent or empty).
+  # { context => app id from protection, or nil }. `declared` is whether the
+  # base CHANGE.md has the required_checks key at all; `pinned` is its list
+  # ([] when absent or empty).
   def contexts(api, repo, base, pinned, declared:)
-    (protection_contexts(api, repo, base) + pinned).map(&:to_s).reject(&:empty?).uniq
+    join(protection_contexts(api, repo, base), pinned)
   rescue ProtectionUnreadable
-    return pinned unless pinned.empty?
-    return [] if declared
+    return join({}, pinned) unless pinned.empty?
+    return {} if declared
 
     raise
   end
 
-  # The protection's required contexts; [] for a 404 "Branch not protected"
-  # (readable, names none). Any other failure raises ProtectionUnreadable.
+  def join(protection, pinned)
+    found = protection.dup
+    pinned.each { |name| found[name] = nil unless found.key?(name) }
+    found.reject { |name, _| name.to_s.empty? }
+  end
+
+  # The protection's required contexts with their app ids; {} for a 404
+  # "Branch not protected" (readable, names none). Any other failure raises
+  # ProtectionUnreadable.
   def protection_contexts(api, repo, base)
     data = JSON.parse(api.call("repos/#{repo}/branches/#{base}/protection/required_status_checks"))
-    Array(data['contexts']) + Array(data['checks']).map { |check| check['context'] }
+    found = Array(data['contexts']).to_h { |name| [ name.to_s, nil ] }
+    Array(data['checks']).each do |check|
+      id = check['app_id']
+      found[check['context'].to_s] = id.is_a?(Integer) && id.positive? ? id : found[check['context'].to_s]
+    end
+    found
   rescue StandardError => e
-    return [] if e.message.match?(NOT_PROTECTED)
+    return {} if e.message.match?(NOT_PROTECTED)
 
     raise ProtectionUnreadable, "the protection of #{base} could not be read (#{e.message[0, 200]}); a non-admin token is the common " \
                                 'cause: declare change_policy.required_checks in the base CHANGE.md, or set it to [] to opt out'
@@ -67,24 +85,55 @@ module RequiredCi
     raise Unreadable, "the check runs could not be parsed (#{e.class})"
   end
 
-  def verdict(runs, contexts:, sha:, app_id:)
-    problems = contexts.filter_map { |context| problem(runs, context, sha, app_id) }
+  # A lambda from a check suite id to the path of the workflow file whose run
+  # owns it, read once per suite. Unreadable raises, so the caller fails closed.
+  def workflow_lookup(api, repo)
+    cache = {}
+    lambda do |suite|
+      raise Unreadable, 'a check run carries no check suite id' unless suite
+
+      cache[suite] ||= begin
+        data = JSON.parse(api.call("repos/#{repo}/actions/runs?check_suite_id=#{suite}"))
+        path = Array(data['workflow_runs']).map { |run| run['path'].to_s }.uniq
+        raise Unreadable, "the workflow of check suite #{suite} could not be read" unless path.size == 1 && !path.first.empty?
+
+        path.first
+      rescue JSON::ParserError, TypeError, NoMethodError => e
+        raise Unreadable, "the workflow of check suite #{suite} could not be parsed (#{e.class})"
+      end
+    end
+  end
+
+  # `contexts` is { name => app id or nil }; nil means `app_id`. `workflows` is
+  # change_policy.required_check_workflows; `workflow_of` a workflow_lookup.
+  def verdict(runs, contexts:, sha:, app_id:, workflows:, workflow_of:)
+    problems = contexts.filter_map do |context, own_app|
+      problem(runs, context, sha: sha, app_id: own_app || app_id, pin: workflows[context], workflow_of: workflow_of)
+    end
     return Verdict.new(:passed, []) if problems.empty?
 
     state = problems.any? { |kind, _| kind == :failed } ? :failed : :pending
     Verdict.new(state, problems.map(&:last))
   end
 
-  # [kind, reason] for one context, or nil when its latest run from the
-  # required app at exactly `sha` concluded success. Latest is the highest
-  # check run id: a re-run gets a new id.
-  def problem(runs, context, sha, app_id)
+  # [kind, reason] for one context, or nil when its newest run from the
+  # required app and the pinned workflow at exactly `sha` concluded success.
+  # Newest is the highest check run id: a re-run gets a new id.
+  def problem(runs, context, sha:, app_id:, pin:, workflow_of:)
+    unless pin
+      return [ :failed, "#{context} has no pinned workflow; add change_policy.required_check_workflows.#{context}: " \
+                        '<the workflow file that defines it> to the base CHANGE.md' ]
+    end
+
     named = runs.select { |run| run['name'] == context }
     here = named.select { |run| run['head_sha'] == sha }
     ours = here.select { |run| run.dig('app', 'id') == app_id }
     return missing(context, sha, app_id, named, here) if ours.empty?
 
-    latest = ours.max_by { |run| run['id'].to_i }
+    pinned = ours.select { |run| workflow_of.call(run.dig('check_suite', 'id')) == pin }
+    return [ :failed, "#{context} has a check run at #{sha[0, 12]} only from a workflow other than #{pin}" ] if pinned.empty?
+
+    latest = pinned.max_by { |run| run['id'].to_i }
     return [ :pending, "#{context} is #{latest['status'] || 'not started'}" ] unless latest['status'] == 'completed'
     return nil if latest['conclusion'] == 'success'
 

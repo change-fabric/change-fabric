@@ -126,15 +126,18 @@ module ReadyBar
 
   # GitHub CI at `sha` under the merge guard's rule (RequiredCi): each required
   # context (the protection of `base` when given, joined with the governing
-  # policy's change_policy.required_checks) has its latest check run at exactly
-  # `sha` from the required app concluded success. When neither names a
+  # policy's change_policy.required_checks) has its newest check run at exactly
+  # `sha`, from the required app and the pinned workflow file, concluded success. When neither names a
   # context (or a release, which has no base, pins none) it falls back to the
   # aggregate below; an unreadable protection that CHANGE.md does not settle
   # is 'unknown'.
   def live_commit_ci(root, sha, policy = nil, base = nil, runner: ->(argv, dir) { Open3.capture2e(*argv, chdir: dir) })
     pinned = policy ? policy.required_checks : []
     app_id = policy ? policy.required_check_app_id : ChangeSchema::GITHUB_ACTIONS_APP_ID
-    return 'unknown (change_policy.required_checks or required_check_app_id is malformed)' if pinned.nil? || app_id.nil?
+    workflows = policy ? policy.required_check_workflows : {}
+    if pinned.nil? || app_id.nil? || workflows.nil?
+      return 'unknown (change_policy.required_checks, required_check_app_id or required_check_workflows is malformed)'
+    end
 
     api = lambda do |*args|
       out, status = runner.call([ 'gh', 'api', *args ], root)
@@ -143,10 +146,12 @@ module ReadyBar
       out
     end
     declared = policy&.required_checks_declared? || false
-    contexts = base ? RequiredCi.contexts(api, '{owner}/{repo}', base, pinned, declared: declared) : pinned
+    repo = '{owner}/{repo}'
+    contexts = base ? RequiredCi.contexts(api, repo, base, pinned, declared: declared) : RequiredCi.join({}, pinned)
     return aggregate_commit_ci(root, sha, runner: runner) if contexts.empty?
 
-    verdict = RequiredCi.verdict(RequiredCi.runs(api, '{owner}/{repo}', sha), contexts: contexts, sha: sha, app_id: app_id)
+    verdict = RequiredCi.verdict(RequiredCi.runs(api, repo, sha), contexts: contexts, sha: sha, app_id: app_id, workflows: workflows,
+                                                                   workflow_of: RequiredCi.workflow_lookup(api, repo))
     verdict.passed? ? 'passed' : "#{verdict.state}: #{verdict.reasons.join('; ')}"
   rescue RequiredCi::Unreadable, SystemCallError => e
     "unknown (#{e.message})"

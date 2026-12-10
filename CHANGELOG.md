@@ -35,7 +35,12 @@ branch protection the merging token cannot read must declare `required_checks`
   the required app, concluded success, and the PR head has not moved since. The
   ready bar applies the same rule. A `ci_local` PASS never counts.
 - `change_policy.required_check_app_id`: the GitHub App whose check runs count,
-  15368 (GitHub Actions) by default.
+  15368 (GitHub Actions) by default. A branch protection entry's own app id
+  wins where it names one.
+- `change_policy.required_check_workflows`: a map of required context to the
+  workflow file whose run alone may satisfy it. Every workflow posts as GitHub
+  Actions, so this stops a workflow a PR adds from hiding a red required run
+  behind a later green one. A required context with no pin denies.
 
 ## [0.39.0] - 2026-12-02
 

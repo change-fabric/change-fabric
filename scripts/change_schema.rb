@@ -639,6 +639,9 @@ module ChangeSchema
     # verified by the merge guard and the ready bar. Read from the PR base.
     'change_policy.required_checks',
     'change_policy.required_check_app_id',
+    # required_check_workflows.<context> (0.40.0): the workflow file path
+    # (.github/workflows/<file>) whose run alone may satisfy that context.
+    'change_policy.required_check_workflows.<context>',
     # change_policy.trackers.<tracker> (0.19.0): the per-project tracker
     # workflow, validated by TrackerPolicy. Roles only, never a person.
     #   <event> a cf event (dispatch, agent_started, asked, pr_opened, merged,
@@ -895,6 +898,10 @@ module ChangeSchema
 
   def self.required_check_app_id_valid?(id) = id.is_a?(Integer) && id.positive?
 
+  def self.required_check_workflows_valid?(map)
+    map.is_a?(Hash) && map.all? { |name, path| [ name, path ].all? { |value| value.is_a?(String) && !value.strip.empty? } }
+  end
+
   # change_policy.required_checks (0.40.0) and required_check_app_id.
   def self.required_checks_errors(policy)
     errors = []
@@ -903,6 +910,9 @@ module ChangeSchema
     end
     if policy.key?('required_check_app_id') && !required_check_app_id_valid?(policy['required_check_app_id'])
       errors << 'change_policy.required_check_app_id must be a positive integer'
+    end
+    if policy.key?('required_check_workflows') && !required_check_workflows_valid?(policy['required_check_workflows'])
+      errors << 'change_policy.required_check_workflows must map each check run name to a workflow file path'
     end
     errors
   end

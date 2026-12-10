@@ -445,6 +445,16 @@ class ChangePolicy
     checks.map(&:strip).uniq
   end
 
+  # change_policy.required_check_workflows (0.40.0): { check run name =>
+  # workflow file path }, {} when unset, nil when malformed. A required
+  # context's run counts only from its pinned workflow file.
+  def required_check_workflows
+    return {} unless @policy.key?('required_check_workflows')
+
+    map = @policy['required_check_workflows']
+    ChangeSchema.required_check_workflows_valid?(map) ? map.to_h { |name, path| [ name.strip, path.strip ] } : nil
+  end
+
   # Whether the key is present at all: an explicit [] opts out of CI when the
   # branch protection cannot be read; an absent key does not.
   def required_checks_declared? = @policy.key?('required_checks')

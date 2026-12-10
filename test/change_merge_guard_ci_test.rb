@@ -21,6 +21,11 @@ class ChangeMergeGuardCiTest < Minitest::Test
   ACTIONS = 15_368
   FORBIDDEN = "gh api failed: gh: Resource not accessible by integration (HTTP 403)"
   NOT_PROTECTED = "gh api failed: gh: Branch not protected (HTTP 404)"
+  CI_YML = ".github/workflows/ci.yml"
+  # Check suite id to the workflow file whose run owns it. Suite 2 is a
+  # workflow a PR added; suite 9 cannot be read.
+  SUITES = { 1 => CI_YML, 2 => ".github/workflows/zz.yml" }.freeze
+  PINS = { "ci" => CI_YML, "platform" => CI_YML, "platform-web" => CI_YML, "extra" => CI_YML }.freeze
 
   # A guard whose PR reads, base policy and `gh api` are fakes. `reads` are
   # successive PR views (base, head), the last repeating; `protection` is a
@@ -58,7 +63,11 @@ class ChangeMergeGuardCiTest < Minitest::Test
         if path.include?("/protection/")
           raise ChangePrFacts::Unreadable, @protection if @protection.is_a?(String)
 
-          JSON.generate("contexts" => @protection, "checks" => @protection.map { |name| { "context" => name, "app_id" => ACTIONS } })
+          apps = @protection.is_a?(Hash) ? @protection : @protection.to_h { |name| [ name, ACTIONS ] }
+          JSON.generate("contexts" => apps.keys, "checks" => apps.map { |name, id| { "context" => name, "app_id" => id } })
+        elsif (suite = path[/check_suite_id=(\d+)/, 1])
+          workflow = SUITES[suite.to_i] or raise ChangePrFacts::Unreadable, "gh api failed: HTTP 502"
+          JSON.generate("workflow_runs" => [ { "path" => workflow } ])
         elsif path.include?("/check-runs")
           raise ChangePrFacts::TimedOut, "the merge check did not finish within 25s" if @runs == :timeout
 
@@ -89,12 +98,14 @@ class ChangeMergeGuardCiTest < Minitest::Test
   def policy(**extra)
     body = { "promotion" => { "main" => { "require_change_pass" => true } },
              "admin_bypass" => { "allowed" => true, "require_change_pass" => true } }
+    body["required_check_workflows"] = PINS
     extra.each { |key, value| body[key.to_s] = value }
     ChangePolicy.new(body, "base")
   end
 
-  def run_of(name, conclusion = "success", status: "completed", sha: SHA, app: ACTIONS, id: 100)
-    { "id" => id, "name" => name, "head_sha" => sha, "status" => status, "conclusion" => conclusion, "app" => { "id" => app } }
+  def run_of(name, conclusion = "success", status: "completed", sha: SHA, app: ACTIONS, id: 100, suite: 1)
+    { "id" => id, "name" => name, "head_sha" => sha, "status" => status, "conclusion" => conclusion, "app" => { "id" => app },
+      "check_suite" => { "id" => suite } }
   end
 
   def green = CONTEXTS.each_with_index.map { |name, index| run_of(name, id: 100 + index) }
@@ -229,7 +240,7 @@ class ChangeMergeGuardCiTest < Minitest::Test
     assert_nil verdict(policy: policy(required_checks: %w[ci]), protection: FORBIDDEN, runs: [ run_of("ci") ])
   end
 
-  MALFORMED_FIX = /malformed.*Fix it on the base branch: required_checks must be a list of check run names \(or \[\] to opt out\) and required_check_app_id a positive integer/
+  MALFORMED_FIX = /malformed.*Fix it on the base branch: required_checks must be a list of check run names \(or \[\] to opt out\), required_check_app_id a positive integer/
 
   def test_a_malformed_required_checks_fails_closed_naming_the_fix
     assert_match MALFORMED_FIX, verdict(policy: policy(required_checks: "ci"))
@@ -239,10 +250,49 @@ class ChangeMergeGuardCiTest < Minitest::Test
     assert_match MALFORMED_FIX, verdict(policy: policy(required_checks: CONTEXTS, required_check_app_id: "15368"))
   end
 
+  # --- the workflow pin: every workflow posts as GitHub Actions ---
+
+  def test_a_newer_green_run_from_a_workflow_the_pr_added_does_not_hide_a_red_one
+    runs = with_ci(run_of("ci", "failure", id: 10)) + [ run_of("ci", id: 11, suite: 2) ]
+    assert_ci_deny verdict(runs: runs), /ci concluded failure/
+  end
+
+  def test_a_run_only_from_an_unpinned_workflow_denies
+    assert_ci_deny verdict(runs: with_ci(run_of("ci", suite: 2))), /ci has a check run at #{SHA[0, 12]} only from a workflow other than #{CI_YML}/
+  end
+
+  def test_a_pinned_rerun_newer_than_an_old_failure_passes
+    assert_nil verdict(runs: with_ci(run_of("ci", "failure", id: 10)) + [ run_of("ci", id: 11) ])
+  end
+
+  def test_unreadable_workflow_info_fails_closed
+    reason = verdict(runs: with_ci(run_of("ci", suite: 9)))
+    assert_match(/could not be read \(gh api failed: HTTP 502\)/, reason.to_s)
+    assert_match(/CF_ALLOW_UNGATED_MERGE=1/, reason)
+  end
+
+  def test_a_context_with_no_pinned_workflow_denies_naming_the_fix
+    reason = verdict(policy: policy(required_checks: CONTEXTS, required_check_workflows: { "ci" => CI_YML }))
+    assert_ci_deny reason, /platform has no pinned workflow; add change_policy\.required_check_workflows\.platform/
+  end
+
+  def test_a_malformed_required_check_workflows_fails_closed
+    assert_match(/required_check_workflows a map of check run name to workflow file path/,
+                 verdict(policy: policy(required_checks: CONTEXTS, required_check_workflows: [ CI_YML ])))
+  end
+
+  def test_a_protection_app_id_wins_over_required_check_app_id
+    runs = green.map { |run| run["name"] == "ci" ? run.merge("app" => { "id" => 77 }) : run }
+    protection = { "ci" => 77, "platform" => ACTIONS, "platform-web" => ACTIONS }
+    assert_nil verdict(protection: protection, runs: runs)
+    assert_ci_deny verdict(protection: protection, runs: green), /ci has a check run only from app 15368, not the required app 77/
+  end
+
+  # Where protection names no app id (here it names no contexts), required_check_app_id decides.
   def test_a_custom_app_id_is_honored
     runs = green.map { |run| run.merge("app" => { "id" => 42 }) }
-    assert_nil verdict(policy: policy(required_checks: CONTEXTS, required_check_app_id: 42), runs: runs)
-    assert_ci_deny verdict(runs: runs), /not the required app 15368/
+    assert_nil verdict(policy: policy(required_checks: CONTEXTS, required_check_app_id: 42), protection: [], runs: runs)
+    assert_ci_deny verdict(protection: [], runs: runs), /not the required app 15368/
   end
 
   # --- every landing form the guard recognizes ---
