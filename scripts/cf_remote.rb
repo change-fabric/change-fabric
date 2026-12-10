@@ -23,7 +23,7 @@ require_relative 'test_manifest'
 module CfRemote
   PROFILE = 'change-fabric'
   REGION = 'us-east-1'
-  ACCOUNT_ID = '569032832755'
+  ACCOUNT_ID = '554340864373'
   REPO = 'change-fabric/change-fabric'
   CONFIG = File.expand_path('../config/remote.yml', __dir__)
   CHANNEL = 'gate'

@@ -2,8 +2,8 @@
 # checked again in code; a different value here is refused, not used.
 profile: change-fabric
 region: us-east-1
-account_id: "569032832755"
-bucket: changefabric-gate-569032832755
+account_id: "554340864373"
+bucket: changefabric-gate-554340864373
 # Hard monthly cap for every compute channel together, in USD, keyed by
 # yyyy-mm; months not listed use default.
 caps_usd:

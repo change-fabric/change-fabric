@@ -57,6 +57,27 @@ class CfRemoteTest < Minitest::Test
     [ code, err.string ]
   end
 
+  # The account the change-fabric AWS profile resolves to. gate/infra's
+  # account_id default names the same account; when that root is in the tree
+  # it is checked too.
+  CHANGE_FABRIC_ACCOUNT = "554340864373"
+
+  def test_config_targets_the_change_fabric_account
+    assert_equal CHANGE_FABRIC_ACCOUNT, @config["account_id"]
+    assert_equal CHANGE_FABRIC_ACCOUNT, CfRemote::ACCOUNT_ID
+    variables = File.expand_path("../gate/infra/variables.tf", __dir__)
+    if File.file?(variables)
+      default = File.read(variables)[/variable "account_id" \{.*?default\s*=\s*"(\d{12})"/m, 1]
+      assert_equal default, @config["account_id"]
+    end
+  end
+
+  def test_names_match_the_gate_infra_root
+    assert_equal "changefabric-gate-#{CHANGE_FABRIC_ACCOUNT}", @config["bucket"]
+    assert_equal "cf-remote-invoker", @config["invoker_role"]
+    assert_equal "cf-remote-deny", @config["deny_policy"]
+  end
+
   def test_start_build_golden_argv
     @exec.responses["codebuild start-build"] = { "build" => { "id" => "cf-gate-full-suite:b1" } }
     assert_equal [ "codebuild:cf-gate-full-suite:b1" ], harness.request(SHA, runners: [ "codebuild" ])
