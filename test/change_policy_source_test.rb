@@ -78,6 +78,13 @@ class ChangePolicySourceTest < Minitest::Test
     end
   end
 
+  # gh takes a host without a port, so a non-default port is refused, not dropped.
+  def test_a_non_default_port_has_no_identity
+    assert_nil ChangePolicy::Source.parse_url("https://ghe.corp:8443/o/r")
+    assert_nil ChangePolicy::Source.parse_url("ssh://git@ghe.corp:2222/o/r.git")
+    assert_equal %w[ghe.corp o r], ChangePolicy::Source.parse_url("https://ghe.corp:443/o/r")
+  end
+
   def test_names_and_paths_have_no_identity
     assert_nil ChangePolicy::Source.parse_url("origin")
     assert_nil ChangePolicy::Source.parse_url("/tmp/repo")

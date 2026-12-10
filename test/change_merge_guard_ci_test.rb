@@ -28,7 +28,7 @@ class ChangeMergeGuardCiTest < Minitest::Test
 
   # The jobs of the workflow run a suite maps to: every run in that suite not
   # flagged `job: false`. A job names its check run by id, or (url: true) only
-  # by the tail of its check_run_url. Suite 3's run cannot list its jobs.
+  # by the tail of its check_run_url, which no longer counts. Suite 3's run cannot list its jobs.
   def self.jobs_for(runs, suite)
     runs.select { |run| run.dig("check_suite", "id") == suite && run["_job"] != false }.map do |run|
       if run["_url"]
@@ -60,7 +60,7 @@ class ChangeMergeGuardCiTest < Minitest::Test
     private
 
     def repo_root = @root
-    def changed_files(_url, _base = nil, _head = nil) = @waived ? [ "CHANGE.md" ] : []
+    def changed_files(_url, _base = nil, _head = nil) = @waived ? [ "scripts/x_guard.rb" ] : []
     def autopilot_waives?(*) = @waived
     def base_policy(*) = @policy
 
@@ -116,7 +116,7 @@ class ChangeMergeGuardCiTest < Minitest::Test
 
   def policy(**extra)
     body = { "promotion" => { "main" => { "require_change_pass" => true } },
-             "admin_bypass" => { "allowed" => true, "require_change_pass" => true } }
+             "admin_bypass" => { "allowed" => true, "require_change_pass" => true, "carve_out_paths" => [ "scripts/*guard*.rb" ] } }
     body["required_check_workflows"] = PINS
     extra.each { |key, value| body[key.to_s] = value }
     ChangePolicy.new(body, "base")
@@ -297,8 +297,10 @@ class ChangeMergeGuardCiTest < Minitest::Test
     assert_ci_deny verdict(runs: runs), /ci concluded failure/
   end
 
-  def test_a_job_named_only_by_its_check_run_url_counts
-    assert_nil verdict(runs: with_ci(run_of("ci", url: true)))
+  # On Actions a job's id is its check run id: a job whose check_run_url
+  # merely ends in the run's id names some other check run.
+  def test_a_job_named_only_by_its_check_run_url_tail_does_not_count
+    assert_ci_deny verdict(runs: with_ci(run_of("ci", url: true))), /ci has a check run at \h+ only from a workflow other than/
   end
 
   def test_an_unreadable_jobs_list_fails_closed

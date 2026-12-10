@@ -125,10 +125,16 @@ module ReadyBar
 
   # The checkout's origin as live_commit_ci names a repo: owner/name, or
   # host/owner/name off github.com, so a release on another host reads CI there.
+  # A tag is pushed to origin's push URL, so the fetch and push URLs (after
+  # insteadOf) must name the same repo; nil when they differ or don't parse.
   def origin_ci_repo(root)
-    url = ChangePolicy::Source.git(root, 'config', '--get', 'remote.origin.url')
-    host, owner, name = url && ChangePolicy::Source.parse_url(url)
-    return unless name
+    fetch, *pushes = [ [], [ '--push', '--all' ] ].flat_map do |flags|
+      urls = ChangePolicy::Source.git(root, 'remote', 'get-url', *flags, 'origin').to_s.split("\n")
+      urls.empty? ? [ nil ] : urls.map { |url| ChangePolicy::Source.parse_url(url) }
+    end
+    return unless fetch && pushes.all?(fetch)
+
+    host, owner, name = fetch
 
     host == 'github.com' ? "#{owner}/#{name}" : "#{host}/#{owner}/#{name}"
   end

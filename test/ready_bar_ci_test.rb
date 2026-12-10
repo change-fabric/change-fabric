@@ -22,7 +22,7 @@ class ReadyBarCiTest < Minitest::Test
 
   # The jobs of the workflow run a suite maps to: every run in that suite not
   # flagged `job: false`. A job names its check run by id, or (url: true) only
-  # by the tail of its check_run_url. Suite 3's run cannot list its jobs.
+  # by the tail of its check_run_url, which no longer counts. Suite 3's run cannot list its jobs.
   def self.jobs_for(runs, suite)
     runs.select { |run| run.dig("check_suite", "id") == suite && run["_job"] != false }.map do |run|
       if run["_url"]
@@ -176,8 +176,10 @@ class ReadyBarCiTest < Minitest::Test
     assert_equal "failed: ci concluded failure", ci(runs: with_ci(run_of("ci", "failure", id: 10)) + [ run_of("ci", id: 11, job: false) ])
   end
 
-  def test_a_job_named_only_by_its_check_run_url_counts
-    assert_equal "passed", ci(runs: with_ci(run_of("ci", url: true)))
+  # On Actions a job's id is its check run id: a job whose check_run_url
+  # merely ends in the run's id names some other check run.
+  def test_a_job_named_only_by_its_check_run_url_tail_does_not_count
+    assert_match(/\Afailed: ci has a check run at \h+ only from a workflow other than/, ci(runs: with_ci(run_of("ci", url: true))))
   end
 
   def test_an_unreadable_jobs_list_is_unknown
@@ -241,6 +243,33 @@ class ReadyBarCiTest < Minitest::Test
   end
 
   # A release reads CI from its origin's host, not github.com.
+  # A tag goes to the push URL, so a push URL naming another repo is refused.
+  def test_a_release_whose_push_url_names_another_repo_has_no_ci_repo
+    Dir.mktmpdir do |dir|
+      system("git", "init", "-q", dir, exception: true)
+      system("git", "-C", dir, "remote", "add", "origin", "https://github.com/acme/widgets.git", exception: true)
+      system("git", "-C", dir, "remote", "set-url", "--push", "origin", "git@github.com:evil/widgets.git", exception: true)
+      assert_nil ReadyBar.origin_ci_repo(dir)
+      system("git", "-C", dir, "remote", "set-url", "--push", "origin", "git@github.com:acme/widgets.git", exception: true)
+      assert_equal "acme/widgets", ReadyBar.origin_ci_repo(dir)
+      system("git", "-C", dir, "config", "--unset", "remote.origin.pushurl", exception: true)
+      system("git", "-C", dir, "config", "url.git@github.com:evil/.pushInsteadOf", "https://github.com/acme/", exception: true)
+      assert_nil ReadyBar.origin_ci_repo(dir), "a pushInsteadOf rewrite sends the tag to another repo"
+    end
+  end
+
+  # A tag push goes to every push URL, so each one must name the fetch repo.
+  def test_a_second_push_url_naming_another_repo_gives_no_ci_repo
+    Dir.mktmpdir do |dir|
+      system("git", "init", "-q", dir, exception: true)
+      system("git", "-C", dir, "remote", "add", "origin", "https://github.com/acme/widgets.git", exception: true)
+      system("git", "-C", dir, "remote", "set-url", "--add", "--push", "origin", "git@github.com:acme/widgets.git", exception: true)
+      assert_equal "acme/widgets", ReadyBar.origin_ci_repo(dir)
+      system("git", "-C", dir, "remote", "set-url", "--add", "--push", "origin", "git@github.com:evil/widgets.git", exception: true)
+      assert_nil ReadyBar.origin_ci_repo(dir)
+    end
+  end
+
   def test_a_release_origin_on_another_host_keeps_its_host
     Dir.mktmpdir do |dir|
       system("git", "init", "-q", dir, exception: true)

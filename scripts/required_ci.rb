@@ -117,16 +117,13 @@ module RequiredCi
     raise Unreadable, "the workflow of check suite #{suite} could not be parsed (#{e.class})"
   end
 
-  # The check run ids of a workflow run's jobs: each job's id and the tail of
-  # its check_run_url.
+  # The check run ids of a workflow run's jobs. On Actions a job's id is its
+  # check run id, so only the id counts; a check_run_url tail is never read.
   def job_check_runs(api, repo, run_id)
     pages = JSON.parse(api.call('--paginate', '--slurp', "repos/#{repo}/actions/runs/#{run_id}/jobs?filter=all&per_page=100"))
     raise Unreadable, "the jobs of workflow run #{run_id} are not a list of pages" unless pages.is_a?(Array)
 
-    pages.flat_map { |page| page.fetch('jobs') }.flat_map do |job|
-      tail = job['check_run_url'].to_s[%r{/check-runs/(\d+)\z}, 1]
-      [ job['id'], tail&.to_i ].compact
-    end.to_set
+    pages.flat_map { |page| page.fetch('jobs') }.filter_map { |job| job['id'] }.to_set
   rescue JSON::ParserError, KeyError, TypeError, NoMethodError => e
     raise Unreadable, "the jobs of workflow run #{run_id} could not be parsed (#{e.class})"
   end

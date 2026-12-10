@@ -42,6 +42,55 @@ class ChangeAutopilot
                     scripts/review_gate.rb scripts/change_gate_check.rb scripts/change_policy.rb scripts/cf_host_hook.rb
                     scripts/approval_console*.rb scripts/approval_console/** approval_console/**
                     .github/workflows/release-*.yml .github/workflows/bump-tap-formula.yml .github/workflows/cf-prod.yml].freeze
+  # The files that make CI proof: the workflows, the test runners and hooks,
+  # and the readers of CI and remote receipts. A window never waives a PR that
+  # changes one (owner decision 19 narrows D1a): it always needs a
+  # phone-tapped carve-out receipt. A `dir/**` entry matches at any depth.
+  # The test-proof files (the runners, the cache, the Rakefile's -r preloads,
+  # the gems, the test manifest) and the files that define this list, its
+  # checks and the policy they read, so a window can never widen its own
+  # reach. In a repo whose base policy has an admin_bypass block these are
+  # pinned carve-outs whatever carve_out_paths says (see pinned), so a window
+  # can't first strip one from the list and then change it. A test ties the
+  # preloads to the Rakefile.
+  # Decision 23: everything the guard and the CI verdict load (the require
+  # closure of required_ci, change_merge_guard, change_autopilot, change_pr_facts
+  # and change_policy). A test recomputes it, so a new require fails CI.
+  GUARD_CLOSURE = %w[scripts/approval_console/** scripts/cf_provider_registry.rb scripts/cf_secret_store.rb
+                     scripts/cf_state.rb scripts/change_approval_store.rb scripts/change_apps.rb
+                     scripts/change_backup_probe_gen.rb scripts/change_carve_out_store.rb
+                     scripts/change_case_result.rb scripts/change_command_config.rb scripts/change_config.rb
+                     scripts/change_delivery_schema.rb scripts/change_docker.rb scripts/change_env.rb
+                     scripts/change_findings.rb scripts/change_flake_triage.rb scripts/change_flow_compiler.rb
+                     scripts/change_flow_selector.rb scripts/change_frontmatter.rb scripts/change_gate_store.rb
+                     scripts/change_grant_store.rb scripts/change_lane.rb scripts/change_lane_testcases_playwright.rb
+                     scripts/change_local_tls.rb scripts/change_override_store.rb scripts/change_process.rb
+                     scripts/change_prod_autopilot_ref.rb scripts/change_prod_claim.rb scripts/change_prod_classes.rb
+                     scripts/change_prod_envelope.rb scripts/change_prod_gate.rb scripts/change_prod_runner_gen.rb
+                     scripts/change_prod_schema.rb scripts/change_prod_store.rb scripts/change_receipt_store.rb
+                     scripts/change_reconcile_gen.rb scripts/change_release_store.rb
+                     scripts/change_run_script_store.rb scripts/change_schedule_config.rb scripts/change_schema.rb
+                     scripts/change_sha_record.rb scripts/change_suite.rb scripts/change_suite_schema.rb
+                     scripts/change_testcases_evidence.rb scripts/change_trust.rb scripts/change_trust_files.rb
+                     scripts/contributors_team.rb scripts/docker_doctrine_guard.rb scripts/emit_digest.rb
+                     scripts/execution_config_schema.rb scripts/figma_url.rb scripts/guarded_command.rb
+                     scripts/merge_mode_slug.rb scripts/model_roles.rb scripts/path_canon.rb scripts/review_key.rb
+                     scripts/shell_git.rb scripts/tap_ledger.rb scripts/tracker_policy.rb].freeze
+
+  NEVER_WAIVED = (%w[.github/workflows/** Rakefile scripts/test_shards.rb scripts/ci_local.rb scripts/ready_bar.rb
+                    scripts/changed_tests.rb .githooks/** scripts/change_remote_receipt.rb scripts/required_ci.rb
+                    scripts/suite_pass_cache.rb scripts/test_manifest.rb scripts/test_run.rb
+                    test/run_report.rb test/test_caps.rb test/git_fixture.rb test/hang_watchdog.rb
+                    scripts/change_autopilot*.rb scripts/change_merge_guard.rb scripts/change_pr_facts.rb
+                    CHANGE.md scripts/change_policy.rb Gemfile Gemfile.lock test/manifest.yml
+                    scripts/triage/command.rb scripts/triage/gh_live.rb scripts/change_gate_check.rb
+                    scripts/merge_command.rb scripts/hook_event.rb scripts/cf_project_identity.rb
+                    test/change_autopilot_test.rb test/test_helpers.rb test/require_docker.rb test/enroll_helpers.rb
+                    test/secret_intake_helpers.rb test/support/phone_console.rb test/support/bounded_command.rb
+                    test/imagegen_helpers.rb package.json package-lock.json
+                    site/package.json site/package-lock.json .rubocop.yml config/**
+                    test/change_merge_guard*_test.rb test/change_policy*_test.rb test/ready_bar*_test.rb
+                    test/required_ci*_test.rb] + GUARD_CLOSURE).freeze
 
   Active = Struct.new(:id, :repo, :scope_list, :expires_at, :narrowing, keyword_init: true) do
     # Tag families a release scope is narrowed to, or nil for every family.
@@ -93,12 +142,34 @@ class ChangeAutopilot
 
   # The merge guard's pure decision whether a carve_out window may stand in
   # for a PR's tap: the PR belongs to `root`'s own repo, and it changes no
-  # policy file outside LOCKED_PATHS (a registered app config still taps).
-  # The guard and the request path both ask this; neither keeps a copy.
+  # policy file outside LOCKED_PATHS (a registered app config still taps)
+  # and no NEVER_WAIVED file. The guard and the request path both ask this;
+  # neither keeps a copy.
   def self.carve_out_waivable?(policy, files, pr_repo:, root:)
     return false if files.any? { |file| policy.policy_file?(file) && !locked_path?(file) }
+    return false if pinned(policy, files).any?
 
     pr_repo == CfProjectIdentity.for(root).id
+  end
+
+  # The files in `files` a window never waives under `policy`, in order: the
+  # NEVER_WAIVED ones when the policy has an admin_bypass block (pinned
+  # carve-outs, listed or not), else only those it carves out. A repo with no
+  # admin_bypass block is unaffected. The guard and carve_out_waivable? share it.
+  def self.pinned(policy, files)
+    matches = never_waived(files)
+    policy.admin_bypass_block? ? matches : matches.select { |file| policy.carve_out?(file) }
+  end
+
+  # The files in `files` matching NEVER_WAIVED, in order.
+  def self.never_waived(files)
+    files.select do |file|
+      NEVER_WAIVED.any? do |glob|
+        next file.to_s.start_with?(glob.delete_suffix('**')) if glob.end_with?('/**')
+
+        File.fnmatch?(glob, file.to_s, File::FNM_PATHNAME | File::FNM_DOTMATCH)
+      end
+    end
   end
 
   def self.locked_path?(path)

@@ -402,6 +402,132 @@ class ChangeAutopilotTest < Minitest::Test
     %w[PRINCIPLES.md AGENTS.md skills/ctx/SKILL.md scripts/pulse_watch.rb].each { |path| refute ChangeAutopilot.locked_path?(path), path }
   end
 
+  # Decision 19: a window never stands in for the tap on a PR that changes a
+  # file CI proof rests on. The policy lists them all as carve-outs, so
+  # `policy_file?` is not what refuses them.
+  def waivable?(files)
+    policy = ChangePolicy.new({ "admin_bypass" => { "carve_out_paths" => [ "**/*" ] } }, nil)
+    ChangeAutopilot.carve_out_waivable?(policy, files, pr_repo: @repo, root: @project)
+  end
+
+  def test_a_workflow_file_is_never_waived
+    refute waivable?([ ".github/workflows/ci.yml" ])
+    refute waivable?([ ".github/workflows/nested/new.yaml" ])
+  end
+
+  def test_the_rakefile_is_never_waived
+    refute waivable?([ "Rakefile" ])
+  end
+
+  def test_a_githooks_file_is_never_waived
+    refute waivable?([ ".githooks/pre-push" ])
+  end
+
+  def test_required_ci_is_never_waived
+    refute waivable?([ "scripts/required_ci.rb" ])
+  end
+
+  # Decision 21: the test-proof files and the files that define this list.
+  def test_test_proof_and_self_defining_files_are_never_waived
+    files = %w[scripts/suite_pass_cache.rb scripts/change_merge_guard.rb test/git_fixture.rb scripts/change_autopilot.rb]
+    assert_equal files, ChangeAutopilot.never_waived(files)
+  end
+
+  # Every -r preload the Rakefile gives the suite is never waived, so a new
+  # preload can't slip past the list.
+  def test_every_rakefile_preload_is_never_waived
+    rakefile = File.read(File.expand_path("../Rakefile", __dir__))
+    opts = rakefile.scan(/ruby_opts\s*=\s*%w\[([^\]]*)\]/).flatten.join(" ")
+    preloads = opts.scan(/(?:\A|\s)-r(\w+)/).flatten.uniq.map { |name| "test/#{name}.rb" }
+    refute_empty preloads
+    assert_equal preloads, ChangeAutopilot.never_waived(preloads)
+  end
+
+  # Decision 23: every repo file the guard and the CI verdict load is never
+  # waived, recomputed from their require graph so a new require fails CI.
+  def test_the_guard_and_verdict_require_closure_is_never_waived
+    root = File.expand_path("..", __dir__)
+    entries = %w[scripts/required_ci.rb scripts/change_merge_guard.rb scripts/change_autopilot.rb
+                 scripts/change_pr_facts.rb scripts/change_policy.rb]
+    closure = require_closure(root, entries)
+    assert_operator closure.size, :>=, entries.size
+    assert_empty closure - ChangeAutopilot.never_waived(closure)
+  end
+
+  # Every file a ci.yml run step reads is never waived: the files its
+  # commands imply (bundle, npm, rubocop, rake), each repo path it names, the
+  # Rakefile's -r preloads, and any test helper more than 10 tests load.
+  def test_every_ci_input_is_never_waived
+    root = File.expand_path("..", __dir__)
+    runs = File.read(File.join(root, ".github/workflows/ci.yml"))
+    inputs = runs.scan(%r{(?:scripts|test)/[\w/]+\.rb}).uniq
+    inputs += %w[Gemfile Gemfile.lock] if runs.include?("bundle ")
+    inputs += %w[.rubocop.yml] if runs.include?("rubocop")
+    inputs += %w[Rakefile] if runs.include?("rake ")
+    runs.scan(/working-directory: (\S+)\n(?:.*\n){0,3}?\s*npm /).flatten.each { |dir| inputs += %W[#{dir}/package.json #{dir}/package-lock.json] }
+    inputs += %w[package.json package-lock.json] if runs.include?("npm ")
+    opts = File.read(File.join(root, "Rakefile")).scan(/ruby_opts\s*=\s*%w\[([^\]]*)\]/).flatten.join(" ")
+    inputs += opts.scan(/(?:\A|\s)-r(\w+)/).flatten.map { |name| "test/#{name}.rb" }
+    loads = Dir[File.join(root, "test/*_test.rb")].flat_map { |file| File.read(file).scan(/require_relative ["']([\w\/]+)["']/).flatten.uniq }
+    inputs += loads.tally.select { |name, count| count > 10 && !name.start_with?("..") }.keys.map { |name| "test/#{name}.rb" }
+    inputs = inputs.uniq.select { |path| File.file?(File.join(root, path)) }
+    assert_includes inputs, "test/test_helpers.rb"
+    assert_includes inputs, "site/package.json"
+    assert_empty inputs - ChangeAutopilot.never_waived(inputs)
+  end
+
+  def require_closure(root, queue)
+    seen = []
+    until queue.empty?
+      file = queue.shift
+      next if seen.include?(file) || !File.file?(File.join(root, file))
+
+      seen << file
+      File.read(File.join(root, file)).scan(/^\s*require_relative\s*\(?\s*["']([^"']+)["']/).flatten.each do |name|
+        path = File.expand_path(name, File.join(root, File.dirname(file))).delete_prefix("#{root}/")
+        queue << (path.end_with?(".rb") ? path : "#{path}.rb")
+      end
+    end
+    seen
+  end
+
+  def test_a_never_waived_file_among_ordinary_carve_outs_is_not_waived
+    files = [ "scripts/x_guard.rb", "scripts/change_merge_guard.rb", "scripts/ci_local.rb" ]
+    refute waivable?(files)
+    assert_equal [ "scripts/change_merge_guard.rb", "scripts/ci_local.rb" ], ChangeAutopilot.never_waived(files)
+  end
+
+  def test_an_ordinary_locked_path_alone_is_still_waivable
+    assert waivable?([ "scripts/x_guard.rb", "scripts/pulse_watch.rb" ])
+    assert_empty ChangeAutopilot.never_waived([ "scripts/ready_bar_helper.rb", "Rakefile.bak" ])
+  end
+
+  # The two-step bypass: a window may not first strip CHANGE.md's carve-out
+  # list and then change a file the list no longer names, nor change the gems.
+  def test_change_md_the_policy_reader_and_the_gems_are_never_waived
+    refute waivable?([ "CHANGE.md" ])
+    refute waivable?([ "scripts/change_policy.rb" ])
+    refute waivable?([ "Gemfile" ])
+    refute waivable?([ "Gemfile.lock" ])
+  end
+
+  # In a repo with an admin_bypass block the list pins its files as carve-outs,
+  # whatever carve_out_paths says.
+  def test_a_never_waived_file_the_policy_does_not_list_is_pinned
+    [ [], [ "scripts/x.rb" ] ].each do |paths|
+      policy = ChangePolicy.new({ "admin_bypass" => { "carve_out_paths" => paths } }, nil)
+      refute ChangeAutopilot.carve_out_waivable?(policy, [ "Rakefile" ], pr_repo: @repo, root: @project), paths.inspect
+      assert_equal [ "Rakefile" ], ChangeAutopilot.pinned(policy, [ "Rakefile", "scripts/x.rb" ])
+    end
+  end
+
+  # A repo with no admin_bypass block is unaffected: nothing is pinned there.
+  def test_a_repo_without_an_admin_bypass_block_pins_nothing
+    policy = ChangePolicy.new({}, nil)
+    assert_empty ChangeAutopilot.pinned(policy, [ "Rakefile", "Gemfile" ])
+    assert ChangeAutopilot.carve_out_waivable?(policy, [ "Rakefile" ], pr_repo: @repo, root: @project)
+  end
+
   def test_an_already_ended_autopilot_is_never_recorded
     late = attrs(ends: T0 + 1000)
     proof = phone_proof(late, ttl: 900)
@@ -829,12 +955,29 @@ class ChangeAutopilotTest < Minitest::Test
     assert_tap "requested", nil
   end
 
-  def test_a_locked_policy_file_under_a_carve_out_window_is_covered
+  # CHANGE.md is pinned: a window never stands in for its tap, so a PR that
+  # could strip the carve-out list is posted, not refused as covered.
+  def test_change_md_under_a_carve_out_window_is_posted
     widgets_project!
-    id = record(attrs(scope: %w[carve_out]))
+    record(attrs(scope: %w[carve_out]))
     status, err = ask_carve_out(widgets_pr("CHANGE.md" => "#{GOVERNED_CHANGE_MD}\nmore\n"))
-    assert_equal 2, status, err
-    assert_tap "covered", id
+    assert_equal 0, status, err
+    assert_tap "requested", nil
+  end
+
+  # Decision 19: a never-waived file needs a phone tap even inside a carve_out
+  # window, so the request is posted, not refused as covered.
+  def test_a_never_waived_carve_out_under_a_carve_out_window_is_posted
+    widgets_project!
+    record(attrs(scope: %w[carve_out]))
+    dir = File.join(@home, "fx")
+    FileUtils.mkdir_p(dir)
+    policy = GOVERNED_CHANGE_MD.sub("change_policy:\n", "change_policy:\n  admin_bypass:\n    carve_out_paths: [scripts/change_remote_receipt.rb]\n")
+    fx = build_pr_fixture(dir, base: { "CHANGE.md" => policy, "apps/portal/CHANGE.app.yml" => "a: 1\n" },
+                               pr_files: { "scripts/change_remote_receipt.rb" => "x\n" })
+    status, err = ask_carve_out(fx)
+    assert_equal 0, status, err
+    assert_tap "requested", nil
   end
 
   def test_a_base_with_no_change_md_is_posted

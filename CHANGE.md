@@ -179,9 +179,11 @@ change_policy:
   required_check_app_id: 15368
   # Every workflow posts as app 15368, so each required context counts only
   # from the workflow file that defines it; a workflow a PR adds cannot post a
-  # later green run under the same name. Under an active autopilot carve_out
-  # window a PR that edits ci.yml is trusted as authored (D1a): CI then proves
-  # only the PR's own ci.yml, and the adversarial review is the backstop.
+  # later green run under the same name. No autopilot window waives a PR that
+  # edits ci.yml or any other file CI proof rests on (decision 19, narrowing
+  # D1a; see ChangeAutopilot::NEVER_WAIVED): it merges only with a
+  # phone-tapped carve-out receipt. The merge guard also compares ci.yml's
+  # tree entry at the base tip and the head, apart from the file list.
   required_check_workflows:
     ci: .github/workflows/ci.yml
     platform: .github/workflows/ci.yml
@@ -196,6 +198,11 @@ change_policy:
     require_change_pass: true
     # The carve-out files, read from the PR base. The merge guard classifies
     # a PR by this list and merges a carve-out only at a phone-approved head.
+    # An active autopilot carve_out window stands in for that tap, locked
+    # paths included (D1a), except on the CI-proof files (the workflows,
+    # Rakefile, .githooks, the test and CI runners and readers, the gems,
+    # this file and the policy reader): those always need the phone. They are
+    # pinned carve-outs, so dropping one from this list never frees it.
     carve_out_paths:
       - CHANGE.md
       - PRINCIPLES.md
@@ -223,6 +230,23 @@ change_policy:
       - scripts/review_stage1.rb
       - scripts/changed_tests.rb
       - scripts/change_remote_receipt.rb
+      - scripts/test_manifest.rb
+      - scripts/test_run.rb
+      - scripts/change_autopilot*.rb
+      - scripts/change_pr_facts.rb
+      - test/run_report.rb
+      - test/test_caps.rb
+      - test/git_fixture.rb
+      - test/hang_watchdog.rb
+      - test/manifest.yml
+      - test/change_autopilot_test.rb
+      - Gemfile
+      - Gemfile.lock
+      - scripts/triage/command.rb
+      - scripts/triage/gh_live.rb
+      - scripts/merge_command.rb
+      - scripts/hook_event.rb
+      - scripts/cf_project_identity.rb
       - gate/infra/**
       - compute/infra/**
       - approval_console/**

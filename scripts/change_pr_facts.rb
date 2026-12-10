@@ -248,6 +248,20 @@ module ChangePrFacts
       ChangePrFacts.checked(@git, @dir, *@net[:only_https], 'show', "#{@tip}:CHANGE.md", strip: false, timeout: @budget.left, auth: @net[:auth])
     end
 
+    # [base tip entry, head entry] for `path`: each its "mode type sha" from
+    # the commit's tree (trees are fetched, so no blob is), or nil where the
+    # path is absent. Unreadable raises.
+    def tree_entries(path)
+      raise Unreadable, 'no head was fetched' unless @head_sha
+
+      prepare
+      [ @tip, @head_sha ].map do |rev|
+        listed = ChangePrFacts.checked(@git, @dir, 'ls-tree', '-z', rev, '--', path, strip: false, timeout: @budget.left)
+        entry = listed.split("\0").find { |line| line.end_with?("\t#{path}") }
+        entry&.split("\t", 2)&.first
+      end
+    end
+
     def close
       FileUtils.rm_rf(@dir) if @dir
     end
