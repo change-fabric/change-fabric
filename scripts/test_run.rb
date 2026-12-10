@@ -10,6 +10,8 @@ require_relative 'test_shards'
 require 'json'
 require 'tmpdir'
 require 'securerandom'
+require 'etc'
+require 'find'
 
 # The one local test runner. It reads test/manifest.yml and runs the chosen
 # files lane by lane (parallel, serial, container), one ruby process per lane,
@@ -127,13 +129,83 @@ module TestRun
   # subprocess inherits the isolation (see test/home_fixture.rb).
   def lane_env(root, id, env = ENV)
     preload = "-I#{File.join(File.expand_path(root), 'test')} -rgit_fixture"
-    { 'CF_TEST_RUN_ID' => id, 'RUBYOPT' => [ env['RUBYOPT'], preload ].compact.reject(&:empty?).join(' ') }
+    # An inherited CF_TEST_ISOLATION_PID would make the lane a "child" and
+    # turn off its scrub, its leak check and its per-file roots.
+    { 'CF_TEST_RUN_ID' => id, 'CF_TEST_ISOLATION_PID' => nil,
+      'RUBYOPT' => [ env['RUBYOPT'], preload ].compact.reject(&:empty?).join(' ') }
+  end
+
+  # The real-home guard. A test can reach the real home without ENV (through
+  # Etc.getpwuid.dir), which the in-process leak check cannot see, so each
+  # lane is bracketed by a snapshot of the real ~/.claude and ~/.config,
+  # found through Etc, never ENV['HOME'].
+  #
+  # A new top-level entry in either dir always fails. A removed one fails
+  # unless LIVE_ENTRIES names it: files a running Claude session on this
+  # machine creates and deletes on its own. The dirs' own mtimes are not
+  # compared, since those live writes move them. ~/.claude/cf/ (less LIVE_CF),
+  # ~/.claude/skills/ (recursive, mtime per entry, capped at TREE_CAP
+  # entries), settings*.json and CLAUDE.md are never excluded.
+  LIVE_ENTRIES = %w[history.jsonl session-env sessions shell-snapshots todos statsig projects file-history
+                    paste-cache stats-cache.json].freeze
+  # Under ~/.claude/cf the live session hooks write only these (measured: two
+  # minutes of idle on the Mac touched exactly them); nothing else there is
+  # excluded.
+  LIVE_CF = %r{/\.claude/cf/(?:sessions(?:/|\z)|state/guard_events\.jsonl\z)}
+  TREE_CAP = 20_000
+
+  def home_snapshot(home = Etc.getpwuid.dir)
+    claude = File.join(home, '.claude')
+    snap = [ claude, File.join(home, '.config') ].to_h { |dir| [ dir, File.directory?(dir) ? Dir.children(dir).sort : [] ] }
+    %w[cf skills].each { |name| snap[File.join(claude, name)] = tree(File.join(claude, name)) }
+    Dir.glob([ 'settings*.json', 'CLAUDE.md' ], base: claude).each do |name|
+      snap[File.join(claude, name)] = File.mtime(File.join(claude, name)).to_f
+    end
+    snap
+  end
+
+  # path => mtime for every entry under dir, up to TREE_CAP entries.
+  def tree(dir)
+    return {} unless File.directory?(dir)
+
+    found = {}
+    Find.find(dir) do |path|
+      next Find.prune if path.match?(LIVE_CF)
+
+      found[path] = File.lstat(path).mtime.to_f
+      break if found.size >= TREE_CAP
+    rescue SystemCallError
+      next
+    end
+    found
+  end
+
+  # One line per watched path that differs between the snapshots.
+  def home_changes(before, after)
+    (before.keys | after.keys).sort.filter_map do |path|
+      was, now = before[path], after[path]
+      next if was == now
+
+      case was || now
+      when Array
+        added = now.to_a - was.to_a
+        removed = (was.to_a - now.to_a) - LIVE_ENTRIES
+        next if added.empty? && removed.empty?
+
+        "#{path}: added #{added.inspect}, removed #{removed.inspect}"
+      when Hash
+        changed = ((was || {}).keys | (now || {}).keys).reject { |key| was.to_h[key] == now.to_h[key] }.sort
+        "#{path}: changed #{changed.first(10).inspect}#{changed.size > 10 ? " and #{changed.size - 10} more" : ''}"
+      else "#{path}: #{was.nil? ? 'created' : now.nil? ? 'removed' : 'modified'}"
+      end
+    end
   end
 
   # Runs one lane's files in one process, streaming its output. Returns
   # [success, summary counts or nil].
   def run_lane(files, root, out, test_opts: [])
     summary = nil
+    home = home_snapshot
     status = Open3.popen2e(lane_env(root, run_id), *lane_command(files, test_opts), chdir: root) do |stdin, io, wait|
       stdin.close
       io.each_line do |line|
@@ -142,7 +214,9 @@ module TestRun
       end
       wait.value
     end
-    [ status.success?, summary ]
+    touched = home_changes(home, home_snapshot)
+    touched.each { |line| out.puts "test run: the lane changed the real home: #{line}" }
+    [ status.success? && touched.empty?, summary ]
   end
 
   def run(argv, root: Dir.pwd, out: $stdout, err: $stderr, runner: method(:run_lane))

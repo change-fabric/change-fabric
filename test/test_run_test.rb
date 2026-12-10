@@ -6,6 +6,7 @@ require "fileutils"
 require "stringio"
 require "yaml"
 require "json"
+require "etc"
 require_relative "../scripts/test_run"
 require_relative "../scripts/test_shards"
 
@@ -146,7 +147,7 @@ class TestRunTest < Minitest::Test
   def test_a_pure_file_that_starts_a_container_fails_at_run_time
     Dir.mktmpdir do |root|
       FileUtils.mkdir_p([ File.join(root, "test"), File.join(root, "scripts") ])
-      %w[git_fixture.rb home_fixture.rb hang_watchdog.rb run_report.rb test_caps.rb].each do |f|
+      %w[git_fixture.rb home_fixture.rb isolation_check.rb hang_watchdog.rb run_report.rb test_caps.rb].each do |f|
         FileUtils.cp(File.join(REPO, "test", f), File.join(root, "test", f))
       end
       FileUtils.cp(File.join(REPO, "scripts", "test_manifest.rb"), File.join(root, "scripts"))
@@ -251,5 +252,59 @@ class TestRunTest < Minitest::Test
     ensure
       ENV.delete("CF_RUN_REPORT")
     end
+  end
+  # Runs one real lane over a fixture test file outside the repo.
+  def run_real_lane(body)
+    Dir.mktmpdir do |dir|
+      file = File.join(dir, "fixture_test.rb")
+      File.write(file, "require \"minitest/autorun\"\nclass FixtureTest < Minitest::Test\n  #{body}\nend\n")
+      out = StringIO.new
+      ok, = TestRun.run_lane([ file ], REPO, out)
+      [ ok, out.string ]
+    end
+  end
+
+  # An isolation pid inherited from the caller must not switch the lane's
+  # leak check off.
+  def test_a_lane_catches_a_leak_even_under_an_inherited_isolation_pid
+    prior = ENV.fetch("CF_TEST_ISOLATION_PID", nil)
+    ENV["CF_TEST_ISOLATION_PID"] = "1"
+    ok, out = run_real_lane('def test_leak = ENV["CF_FIXTURE_LEAK"] = "1"')
+    refute ok, out
+    assert_includes out, "fixture_test.rb left the test process changed"
+  ensure
+    prior ? ENV["CF_TEST_ISOLATION_PID"] = prior : ENV.delete("CF_TEST_ISOLATION_PID")
+  end
+
+  # A write through Etc.getpwuid.dir bypasses the private HOME; the lane
+  # still fails, naming the dir and the entry.
+  def test_a_lane_that_writes_the_real_home_fails
+    probe = File.join(Etc.getpwuid.dir, ".config", "cf-test-probe")
+    ok, out = run_real_lane("def test_write = File.write(#{probe.dump}, \"x\")")
+    refute ok, out
+    assert_includes out, "the lane changed the real home: #{File.dirname(probe)}: added [\"cf-test-probe\"]"
+  ensure
+    FileUtils.rm_f(probe)
+  end
+
+  def test_the_cf_tree_skips_only_the_live_hook_outputs
+    Dir.mktmpdir do |home|
+      cf = File.join(home, ".claude", "cf")
+      FileUtils.mkdir_p([ File.join(cf, "sessions", "s1"), File.join(cf, "state") ])
+      %w[state/guard_events.jsonl state/approvals.json sessions/s1/turns].each { |f| File.write(File.join(cf, f), "") }
+      seen = TestRun.home_snapshot(home).fetch(cf).keys.map { |path| path.delete_prefix("#{cf}/") }
+      assert_includes seen, "state/approvals.json"
+      refute_includes seen, "state/guard_events.jsonl"
+      assert_empty seen.grep(/\Asessions/)
+    end
+  end
+
+  def test_home_changes_ignore_live_session_entries_but_never_new_ones
+    before = { "/h/.claude" => %w[projects settings.json todos], "/h/.claude/cf" => { "/h/.claude/cf/a" => 1.0 } }
+    live = before.merge("/h/.claude" => %w[settings.json])
+    assert_empty TestRun.home_changes(before, live)
+    grown = before.merge("/h/.claude" => %w[new projects settings.json todos], "/h/.claude/cf" => { "/h/.claude/cf/a" => 2.0 })
+    assert_equal [ '/h/.claude: added ["new"], removed []', '/h/.claude/cf: changed ["/h/.claude/cf/a"]' ],
+                 TestRun.home_changes(before, grown)
   end
 end

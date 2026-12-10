@@ -2655,11 +2655,11 @@ test_quality_skill_test.rb:
   covers: [scripts/roast_lens.rb, scripts/skill_registry.rb]
 test_run_test.rb:
   system: shared
-  resources: [subprocess]
-  lane: parallel
+  resources: [subprocess, machine_global]
+  lane: serial
   weight_s: 30
   covers: [scripts/test_run.rb, test/test_caps.rb, Rakefile]
-  note: 'unmeasured'
+  note: 'machine_global: writes a probe under the real ~/.config; unmeasured'
 test_shards_test.rb:
   system: shared
   resources: [pure]
