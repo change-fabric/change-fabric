@@ -27,7 +27,7 @@ class ReadyBarTest < Minitest::Test
   end
 
   def via(pr: {}, commit_ci: "passed", change_pass: true, ancestor: true, seen: [], base_policy: ->(_url, _base, _head) { nil })
-    ReadyBar::Sources.new(pr: ->(_url) { READY_PR.merge(pr) }, commit_ci: ->(_root, _sha, _policy, _base) { commit_ci },
+    ReadyBar::Sources.new(pr: ->(_url) { READY_PR.merge(pr) }, commit_ci: ->(_root, _sha, _policy, _base, _repo) { commit_ci },
                           change_pass: lambda { |_root, sha, profile, apps, _policy|
                             seen << [ sha, profile, apps ]
                             change_pass
@@ -196,8 +196,8 @@ class ReadyBarTest < Minitest::Test
   # --- live_commit_ci over a stub gh: every check-run page plus commit statuses ---
 
   Status = Struct.new(:success?)
-  RUNS_ARGV = [ "gh", "api", "--paginate", "--slurp", "repos/{owner}/{repo}/commits/#{HEAD}/check-runs?per_page=100" ].freeze
-  STATUS_ARGV = [ "gh", "api", "repos/{owner}/{repo}/commits/#{HEAD}/status" ].freeze
+  RUNS_ARGV = [ "gh", "api", "--paginate", "--slurp", "repos/acme/widgets/commits/#{HEAD}/check-runs?per_page=100" ].freeze
+  STATUS_ARGV = [ "gh", "api", "repos/acme/widgets/commits/#{HEAD}/status" ].freeze
 
   # `pages` is a list of check-run lists, one per page; `status` the combined
   # status body (`combined`). A nil makes that gh call fail.
@@ -207,7 +207,7 @@ class ReadyBarTest < Minitest::Test
       body = argv == RUNS_ARGV ? pages&.map { |runs| { "check_runs" => runs } } : status
       [ JSON.generate(body), Status.new(!body.nil?) ]
     end
-    ReadyBar.live_commit_ci(@root, HEAD, runner: runner)
+    ReadyBar.live_commit_ci(@root, HEAD, nil, nil, "acme/widgets", runner: runner)
   end
 
   # GitHub's combined status: the top-level state over every context, the

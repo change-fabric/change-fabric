@@ -69,7 +69,7 @@ class ReadyBarCiTest < Minitest::Test
         [ JSON.generate("state" => "success", "total_count" => 1, "statuses" => [ { "state" => "success" } ]), Status.new(true) ]
       end
     end
-    ReadyBar.live_commit_ci(@root, SHA, policy, base, runner: runner)
+    ReadyBar.live_commit_ci(@root, SHA, policy, base, "acme/widgets", runner: runner)
   end
 
   def test_all_three_passing_is_passed
@@ -154,6 +154,34 @@ class ReadyBarCiTest < Minitest::Test
 
   def test_unreadable_workflow_info_is_unknown
     assert_match(/\Aunknown \(gh api .*check_suite_id=9 failed/, ci(runs: with_ci(run_of("ci", suite: 9))))
+  end
+
+  # gh would otherwise take {owner}/{repo} from the cwd or GH_REPO: every read
+  # names the PR's repository explicitly.
+  def test_every_read_names_the_prs_repository_even_with_gh_repo_set
+    previous = ENV.fetch("GH_REPO", nil)
+    ENV["GH_REPO"] = "someone/else"
+    assert_equal "passed", ci
+    refute_empty @calls
+    @calls.each { |path| assert_match(%r{\Arepos/acme/widgets/}, path) }
+  ensure
+    previous ? ENV["GH_REPO"] = previous : ENV.delete("GH_REPO")
+  end
+
+  def test_the_carve_out_check_passes_the_pr_url_repository
+    seen = []
+    via = ReadyBar::Sources.new(pr: ->(_url) { { state: "OPEN", clean: true, unresolved_threads: 0, head: SHA, base: "main" } },
+                                commit_ci: lambda { |_root, _sha, _policy, _base, repo|
+                                  seen << repo
+                                  "passed"
+                                },
+                                change_pass: ->(*) { true }, ancestor: ->(*) { true }, base_policy: ->(*) { nil })
+    ReadyBar.check(@root, type: "carve-out", pr_url: "https://github.com/acme/widgets/pull/7", sha: SHA, via: via)
+    assert_equal [ "acme/widgets" ], seen
+  end
+
+  def test_an_unresolvable_repository_is_unknown
+    assert_match(/\Aunknown \(the repository could not be resolved\)/, ReadyBar.live_commit_ci(@root, SHA, policy, "main", nil))
   end
 
   # The spec (0.40.0): CI green means GitHub CI at the exact head; a red

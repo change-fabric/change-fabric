@@ -190,6 +190,16 @@ class ChangeMergeGuardCiTest < Minitest::Test
     assert_match(/head moved from #{SHA[0, 12]} after GitHub CI was read/, reason)
   end
 
+  def test_every_read_names_the_prs_repository_even_with_gh_repo_set
+    previous = ENV.fetch("GH_REPO", nil)
+    ENV["GH_REPO"] = "someone/else"
+    assert_nil verdict
+    refute_empty @guard.calls
+    @guard.calls.each { |path| assert_match(%r{\Arepos/acme/widgets/}, path) }
+  ensure
+    previous ? ENV["GH_REPO"] = previous : ENV.delete("GH_REPO")
+  end
+
   def test_check_runs_are_read_at_the_exact_head
     verdict
     assert_includes @guard.calls, "repos/acme/widgets/commits/#{SHA}/check-runs?per_page=100"

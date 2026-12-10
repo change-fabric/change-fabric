@@ -18,7 +18,7 @@ require_relative 'triage/gh_live'
 module ReadyBar
   # The facts the bar reads, each a lambda so a test can supply them:
   #   pr:          url -> { state:, clean:, unresolved_threads:, head:, base: }
-  #   commit_ci:   (root, sha, policy, base) -> 'passed', or what is unmet ('failed: ...', 'pending: ...', 'none', 'unknown')
+  #   commit_ci:   (root, sha, policy, base, repo) -> 'passed', or what is unmet ('failed: ...', 'pending: ...', 'none', 'unknown')
   #   change_pass: (root, sha, profile, apps, policy) -> true when cf:change passed at sha, judged as the
   #                guard does: proofs at the policy's level against its approval_pins
   #   ancestor:    (root, sha, branch) -> true, false, or nil when unresolvable
@@ -50,7 +50,7 @@ module ReadyBar
 
     [ ("PR is #{facts[:state]}, not OPEN" unless facts[:state] == 'OPEN'),
       ("PR head #{short(facts[:head])} is not the signed sha #{short(sha)}" unless facts[:head] == sha),
-      ci_item(via.commit_ci.call(root, sha, policy, facts[:base]), sha),
+      ci_item(via.commit_ci.call(root, sha, policy, facts[:base], pr_repo(pr_url)), sha),
       ('merge state is not CLEAN' unless facts[:clean] == true),
       threads_item(facts[:unresolved_threads]),
       change_item(root, sha, policy, policy&.profile_for(facts[:base]), policy&.apps_for(facts[:base]), via) ].compact
@@ -77,7 +77,7 @@ module ReadyBar
     policy = ChangePolicy.for_repo(root)
     rules = policy ? policy.tag_rules_for(tag).map { |_pattern, rule| rule } : []
     items = rules.filter_map { |rule| ancestor_item(root, sha, policy.require_trunk_ancestor_for_rule(rule), via) }
-    items << ci_item(via.commit_ci.call(root, sha, policy, nil), sha)
+    items << ci_item(via.commit_ci.call(root, sha, policy, nil, ChangePolicy.origin_repo(root)), sha)
     gates = rules.empty? ? [ [ nil, nil ] ] : rules.map { |rule| [ policy.profile_for_rule(rule), policy.apps_for_rule(rule) ] }
     gates.uniq.each { |profile, apps| items << change_item(root, sha, policy, profile, apps, via) }
     items.compact
@@ -115,6 +115,12 @@ module ReadyBar
 
   def short(sha) = sha.to_s[0, 7]
 
+  # owner/name from a pull request URL, or nil.
+  def pr_repo(url)
+    _host, owner, name, = ChangePrFacts.parse_url(url)
+    name ? "#{owner}/#{name}" : nil
+  end
+
   def live_pr(url)
     head = ChangePrFacts.head(url, runner: ChangePrFacts.method(:gh))
     host, owner, name, number = ChangePrFacts.parse_url(url)
@@ -131,7 +137,11 @@ module ReadyBar
   # context (or a release, which has no base, pins none) it falls back to the
   # aggregate below; an unreadable protection that CHANGE.md does not settle
   # is 'unknown'.
-  def live_commit_ci(root, sha, policy = nil, base = nil, runner: ->(argv, dir) { Open3.capture2e(*argv, chdir: dir) })
+  # `repo` is owner/name, named explicitly (from the PR URL, or the checkout's
+  # origin for a release) so gh never resolves it from the cwd or GH_REPO.
+  def live_commit_ci(root, sha, policy = nil, base = nil, repo = nil, runner: ->(argv, dir) { Open3.capture2e(*argv, chdir: dir) })
+    return 'unknown (the repository could not be resolved)' unless repo.to_s.match?(%r{\A[^/\s]+/[^/\s]+\z})
+
     pinned = policy ? policy.required_checks : []
     app_id = policy ? policy.required_check_app_id : ChangeSchema::GITHUB_ACTIONS_APP_ID
     workflows = policy ? policy.required_check_workflows : {}
@@ -146,9 +156,8 @@ module ReadyBar
       out
     end
     declared = policy&.required_checks_declared? || false
-    repo = '{owner}/{repo}'
     contexts = base ? RequiredCi.contexts(api, repo, base, pinned, declared: declared) : RequiredCi.join({}, pinned)
-    return aggregate_commit_ci(root, sha, runner: runner) if contexts.empty?
+    return aggregate_commit_ci(root, sha, repo, runner: runner) if contexts.empty?
 
     verdict = RequiredCi.verdict(RequiredCi.runs(api, repo, sha), contexts: contexts, sha: sha, app_id: app_id, workflows: workflows,
                                                                    workflow_of: RequiredCi.workflow_lookup(api, repo))
@@ -163,9 +172,9 @@ module ReadyBar
   # statuses count through the combined status's top-level state, which covers
   # every context, not the first page of its contexts list. Any read that fails
   # makes it 'unknown'.
-  def aggregate_commit_ci(root, sha, runner:)
-    pages = gh_json(runner, root, [ 'gh', 'api', '--paginate', '--slurp', "repos/{owner}/{repo}/commits/#{sha}/check-runs?per_page=100" ])
-    combined = gh_json(runner, root, [ 'gh', 'api', "repos/{owner}/{repo}/commits/#{sha}/status" ])
+  def aggregate_commit_ci(root, sha, repo, runner:)
+    pages = gh_json(runner, root, [ 'gh', 'api', '--paginate', '--slurp', "repos/#{repo}/commits/#{sha}/check-runs?per_page=100" ])
+    combined = gh_json(runner, root, [ 'gh', 'api', "repos/#{repo}/commits/#{sha}/status" ])
     return 'unknown' unless pages.is_a?(Array) && combined.is_a?(Hash)
 
     runs = pages.flat_map { |page| page.fetch('check_runs') }
