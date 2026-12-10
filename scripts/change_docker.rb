@@ -1026,10 +1026,12 @@ module ChangeDocker
       end
       uri = URI(function_url(launch_args, timeout_ms: timeout_ms))
       send_module = -> { post(uri, code, 'application/javascript', read_timeout: self.class.read_timeout_s(timeout_ms)) }
+      started = ChangeProcess.now
       response = send_module.call
       response = send_module.call if wrapper_navigation_timeout?(response)
       unless response.is_a?(Net::HTTPSuccess)
-        failure = "browserless /function failed: #{response.code} #{response.body}"
+        failure = "browserless /function failed: #{response.code} #{response.body}" \
+                  "#{self.class.elapsed_note(ChangeProcess.now - started, timeout_ms)}"
         raise TimedOut, failure if response.code.to_s == '408'
         raise QueueRejected, failure if QUEUE_REJECTION_CODES.include?(response.code.to_s)
         raise PageEvent, failure if response.code.to_s == '400' && response.body.to_s.match?(PAGE_EVENT_BODY)
@@ -1037,6 +1039,12 @@ module ChangeDocker
       end
 
       unwrap(JSON.parse(response.body))
+    end
+
+    # How long the call took against its budget, so a 408 tells a stalled
+    # browser (elapsed near the budget) from a job the limiter cut short.
+    def self.elapsed_note(seconds, timeout_ms)
+      " (after #{format('%.1f', seconds)}s of a #{format('%g', timeout_ms / 1000.0)}s budget)"
     end
 
     # browserless first loads its own function-runner page with puppeteer's

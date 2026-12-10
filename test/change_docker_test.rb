@@ -99,7 +99,7 @@ class ChangeDockerTest < Minitest::Test
   def test_run_function_raises_timed_out_on_a_408_without_rerunning
     session, calls = scripted_session(timed_out, ok_response)
     error = assert_raises(ChangeDocker::Browserless::TimedOut) { session.run_function("code") }
-    assert_match(/408 Request has timed out/, error.message)
+    assert_match(/408 Request has timed out \(after \d+\.\ds of a 115s budget\)\z/, error.message)
     assert_equal 1, calls.size
   end
 
