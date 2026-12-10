@@ -46,8 +46,14 @@ class ChangeAutopilot
   # and the readers of CI and remote receipts. A window never waives a PR that
   # changes one (owner decision 19 narrows D1a): it always needs a
   # phone-tapped carve-out receipt. A `dir/**` entry matches at any depth.
+  # The test-proof files (the runners, the cache, the Rakefile's -r preloads)
+  # and the files that define this list and its checks, so a window can never
+  # widen its own reach. A test ties the preloads to the Rakefile.
   NEVER_WAIVED = %w[.github/workflows/** Rakefile scripts/test_shards.rb scripts/ci_local.rb scripts/ready_bar.rb
-                    scripts/changed_tests.rb .githooks/** scripts/change_remote_receipt.rb scripts/required_ci.rb].freeze
+                    scripts/changed_tests.rb .githooks/** scripts/change_remote_receipt.rb scripts/required_ci.rb
+                    scripts/suite_pass_cache.rb scripts/test_manifest.rb scripts/test_run.rb
+                    test/run_report.rb test/test_caps.rb test/git_fixture.rb test/hang_watchdog.rb
+                    scripts/change_autopilot*.rb scripts/change_merge_guard.rb scripts/change_pr_facts.rb].freeze
 
   Active = Struct.new(:id, :repo, :scope_list, :expires_at, :narrowing, keyword_init: true) do
     # Tag families a release scope is narrowed to, or nil for every family.
@@ -104,7 +110,7 @@ class ChangeAutopilot
   # neither keeps a copy.
   def self.carve_out_waivable?(policy, files, pr_repo:, root:)
     return false if files.any? { |file| policy.policy_file?(file) && !locked_path?(file) }
-    return false unless never_waived(files).empty?
+    return false if never_waived(files).any? { |file| policy.carve_out?(file) }
 
     pr_repo == CfProjectIdentity.for(root).id
   end

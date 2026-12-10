@@ -215,14 +215,15 @@ class ChangeMergeGuard
 
   CI_WORKFLOW = '.github/workflows/ci.yml'
 
-  # The changed files no autopilot window waives (ChangeAutopilot::NEVER_WAIVED),
+  # The changed carve-outs no autopilot window waives (ChangeAutopilot::NEVER_WAIVED;
+  # the list narrows the waiver, it never makes a file a carve-out),
   # plus CI_WORKFLOW whenever its tree entry at the head differs from the base
   # tip's, read from the same scratch fetch as the file list. That second read
   # does not trust the file list: it runs when the base policy makes
   # CI_WORKFLOW a carve-out, and an unreadable tree raises, so the merge fails
   # closed.
   def never_waived(policy, files, url, base, sha)
-    pinned = ChangeAutopilot.never_waived(files)
+    pinned = ChangeAutopilot.never_waived(files).select { |file| policy.carve_out?(file) }
     return pinned unless policy.carve_out?(CI_WORKFLOW)
 
     base_entry, head_entry = ci_workflow_entries(url, base, sha)

@@ -229,6 +229,14 @@ change_policy:
       - scripts/review_stage1.rb
       - scripts/changed_tests.rb
       - scripts/change_remote_receipt.rb
+      - scripts/test_manifest.rb
+      - scripts/test_run.rb
+      - scripts/change_autopilot*.rb
+      - scripts/change_pr_facts.rb
+      - test/run_report.rb
+      - test/test_caps.rb
+      - test/git_fixture.rb
+      - test/hang_watchdog.rb
       - gate/infra/**
       - compute/infra/**
       - approval_console/**

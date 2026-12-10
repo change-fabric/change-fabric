@@ -128,11 +128,11 @@ module ReadyBar
   # A tag is pushed to origin's push URL, so the fetch and push URLs (after
   # insteadOf) must name the same repo; nil when they differ or don't parse.
   def origin_ci_repo(root)
-    fetch, push = [ [], [ '--push' ] ].map do |flag|
-      url = ChangePolicy::Source.git(root, 'remote', 'get-url', *flag, 'origin')
-      url && ChangePolicy::Source.parse_url(url)
+    fetch, *pushes = [ [], [ '--push', '--all' ] ].flat_map do |flags|
+      urls = ChangePolicy::Source.git(root, 'remote', 'get-url', *flags, 'origin').to_s.split("\n")
+      urls.empty? ? [ nil ] : urls.map { |url| ChangePolicy::Source.parse_url(url) }
     end
-    return unless fetch && fetch == push
+    return unless fetch && pushes.all?(fetch)
 
     host, owner, name = fetch
 

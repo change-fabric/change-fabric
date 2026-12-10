@@ -258,6 +258,18 @@ class ReadyBarCiTest < Minitest::Test
     end
   end
 
+  # A tag push goes to every push URL, so each one must name the fetch repo.
+  def test_a_second_push_url_naming_another_repo_gives_no_ci_repo
+    Dir.mktmpdir do |dir|
+      system("git", "init", "-q", dir, exception: true)
+      system("git", "-C", dir, "remote", "add", "origin", "https://github.com/acme/widgets.git", exception: true)
+      system("git", "-C", dir, "remote", "set-url", "--add", "--push", "origin", "git@github.com:acme/widgets.git", exception: true)
+      assert_equal "acme/widgets", ReadyBar.origin_ci_repo(dir)
+      system("git", "-C", dir, "remote", "set-url", "--add", "--push", "origin", "git@github.com:evil/widgets.git", exception: true)
+      assert_nil ReadyBar.origin_ci_repo(dir)
+    end
+  end
+
   def test_a_release_origin_on_another_host_keeps_its_host
     Dir.mktmpdir do |dir|
       system("git", "init", "-q", dir, exception: true)

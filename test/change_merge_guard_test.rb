@@ -402,7 +402,7 @@ class ChangeMergeGuardCarveOutTest < Minitest::Test
   PR_URL = "https://github.com/acme/widgets/pull/612"
   REPO = "repo:github.com/acme/widgets"
   HEAD = "b" * 40
-  CARVE = [ "scripts/change_merge_guard.rb" ].freeze
+  CARVE = [ "scripts/x_guard.rb" ].freeze
 
   # The guard with gh's file list and the proof store supplied.
   class Guard < StubMergeGuard
@@ -686,8 +686,8 @@ class ChangeMergeGuardCarveOutTest < Minitest::Test
   def test_an_autopilot_covers_a_locked_path_and_logs_it
     with_repo_identity do
       with_autopilot do |calls|
-        assert_nil locked_verdict([ "scripts/change_merge_guard.rb" ])
-        assert_nil locked_verdict([ "scripts/change_autopilot.rb" ])
+        assert_nil locked_verdict([ "scripts/x_guard.rb" ])
+        assert_nil locked_verdict([ "scripts/change_policy.rb" ])
         assert_nil locked_verdict([ "CHANGE.md", "scripts/x.rb" ])
         assert_equal 3, calls.size
         assert(calls.all? { |gate, kw| gate == "carve_out" && kw[:guard] == "change_merge_guard" })
@@ -958,7 +958,7 @@ class ChangeMergeGuardHeadBoundTest < Minitest::Test
     files = guard(head, reads: [ read(head, count: 2) ]).send(:changed_files, PrGitFixture::PR_URL, "main", head)
     assert_includes files, GUARD_FILE
     assert ChangeAutopilot.locked_path?(GUARD_FILE)
-    assert_match(/carve-out \(#{Regexp.escape(GUARD_FILE)}\): no phone-approved carve-out is recorded/, verdict(head, reads: [ read(head, count: 2) ]))
+    assert_match(/carve-out \(#{Regexp.escape(GUARD_FILE)}\): .*no phone-approved carve-out is recorded/, verdict(head, reads: [ read(head, count: 2) ]))
   end
 
   def test_the_same_guard_edit_is_not_a_carve_out_at_the_earlier_head
