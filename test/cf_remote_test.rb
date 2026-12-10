@@ -4,6 +4,7 @@ require "minitest/autorun"
 require "stringio"
 require "tmpdir"
 require_relative "../scripts/cf_remote"
+require_relative "support/cf_remote_memory_store"
 
 # The remote gate harness with every cloud boundary faked: the executor
 # answers canned JSON and records argv, and the bucket is a MemoryStore.
@@ -14,17 +15,18 @@ class CfRemoteTest < Minitest::Test
   # Records argv; answers by the aws subcommand.
   class FakeExec
     attr_reader :calls
-    attr_accessor :account, :responses
+    attr_accessor :account, :responses, :gh_ok
 
     def initialize
       @calls = []
       @account = ACCOUNT
       @responses = {}
+      @gh_ok = true
     end
 
     def call(*argv)
       @calls << argv
-      return [ "#{SHA}\n", "", true ] if argv.first == "gh"
+      return @gh_ok ? [ "#{SHA}\n", "", true ] : [ "", "Not Found", false ] if argv.first == "gh"
 
       key = argv[1, 2].join(" ")
       return [ JSON.generate("Account" => @account), "", true ] if key == "sts get-caller-identity"
@@ -57,25 +59,49 @@ class CfRemoteTest < Minitest::Test
     [ code, err.string ]
   end
 
-  # The account the change-fabric AWS profile resolves to. gate/infra's
-  # account_id default names the same account; when that root is in the tree
-  # it is checked too.
-  CHANGE_FABRIC_ACCOUNT = "554340864373"
-
-  def test_config_targets_the_change_fabric_account
-    assert_equal CHANGE_FABRIC_ACCOUNT, @config["account_id"]
-    assert_equal CHANGE_FABRIC_ACCOUNT, CfRemote::ACCOUNT_ID
-    variables = File.expand_path("../gate/infra/variables.tf", __dir__)
-    if File.file?(variables)
-      default = File.read(variables)[/variable "account_id" \{.*?default\s*=\s*"(\d{12})"/m, 1]
-      assert_equal default, @config["account_id"]
-    end
+  def test_account_is_the_one_the_change_fabric_profile_resolves_to
+    assert_equal "554340864373", @config["account_id"]
   end
 
-  def test_names_match_the_gate_infra_root
-    assert_equal "changefabric-gate-#{CHANGE_FABRIC_ACCOUNT}", @config["bucket"]
-    assert_equal "cf-remote-invoker", @config["invoker_role"]
-    assert_equal "cf-remote-deny", @config["deny_policy"]
+  # Phase 9's gate/infra root creates the bucket, role and policy. Until that
+  # root is in the tree, the names are pinned to what it was written to
+  # create; once it is, they are read from its Terraform instead.
+  GATE_INFRA = File.expand_path("../gate/infra", __dir__)
+
+  def test_names_match_gate_infra_or_its_pinned_names_when_absent
+    unless File.directory?(GATE_INFRA)
+      assert_equal %w[changefabric-gate-554340864373 cf-remote-invoker cf-remote-deny],
+                   @config.values_at("bucket", "invoker_role", "deny_policy")
+      return
+    end
+    account = File.read(File.join(GATE_INFRA, "variables.tf"))[/variable "account_id" \{.*?default\s*=\s*"(\d{12})"/m, 1]
+    bucket = File.read(File.join(GATE_INFRA, "s3.tf"))[/bucket_name\s*=\s*"([^"$]+)\$\{/, 1]
+    prefix = File.read(File.join(GATE_INFRA, "budget.tf"))[/name_prefix\s*=\s*"([^"]+)"/, 1]
+    module_tf = File.read(File.expand_path("../compute/infra/modules/budget_killswitch/main.tf", __dir__))
+    assert_match(/"invoker"\s*\{\s*name\s*=\s*"\$\{var\.name_prefix\}-invoker"/, module_tf)
+    assert_match(/"deny"\s*\{\s*name\s*=\s*"\$\{var\.name_prefix\}-deny"/, module_tf)
+    assert_equal [ account, "#{bucket}#{account}", "#{prefix}-invoker", "#{prefix}-deny" ],
+                 @config.values_at("account_id", "bucket", "invoker_role", "deny_policy")
+  end
+
+  # Worked by hand from config/remote.yml: 0.020 USD/min * 30 min, and
+  # 0.1785 USD/h * 45/60 h.
+  def test_estimate_per_runner
+    assert_in_delta 0.60, CfRemote.estimate_usd(@config, "codebuild"), 1e-9
+    assert_in_delta 0.133875, CfRemote.estimate_usd(@config, "ec2"), 1e-9
+  end
+
+  def test_spend_plus_estimate_equal_to_cap_passes
+    @store.put("ledger/2026-12.json", { "gate" => { "usd" => 99.40 } })
+    @exec.responses["codebuild start-build"] = { "build" => { "id" => "p:b1" } }
+    code, = run_cli("request", SHA, "--runner", "codebuild")
+    assert_equal CfRemote::EXIT_OK, code
+  end
+
+  def test_one_cent_over_cap_fails
+    @store.put("ledger/2026-12.json", { "gate" => { "usd" => 99.41 } })
+    code, = run_cli("request", SHA, "--runner", "codebuild")
+    assert_equal CfRemote::EXIT_OVER_CAP, code
   end
 
   def test_start_build_golden_argv
@@ -164,7 +190,27 @@ class CfRemoteTest < Minitest::Test
     lease = CfRemote::Lease.new(@store, now: -> { @now })
     lease.acquire("gate-codebuild", run_ref: "codebuild:x", ttl_s: 600)
     assert_raises(CfRemote::LeaseHeld) { lease.acquire("gate-codebuild", run_ref: "codebuild:y", ttl_s: 600) }
-    lease.acquire("gate-ec2", run_ref: "ec2:z", ttl_s: 600)
+    assert_equal "ec2:z", lease.acquire("gate-ec2", run_ref: "ec2:z", ttl_s: 600)["run_ref"]
+  end
+
+  def test_live_lease_is_not_taken_over
+    lease = CfRemote::Lease.new(@store, now: -> { @now })
+    lease.acquire("gate-ec2", run_ref: "ec2:old", ttl_s: 60)
+    @now += 59
+    assert_raises(CfRemote::LeaseHeld) { lease.acquire("gate-ec2", run_ref: "ec2:new", ttl_s: 60) }
+    assert_equal "ec2:old", lease.held("gate-ec2")["run_ref"]
+  end
+
+  def test_lease_freed_between_conflict_and_read_is_refused
+    store = @store
+    def store.put(*, if_none_match: false, **)
+      raise CfRemote::Conflict, "exists" if if_none_match
+
+      super
+    end
+    lease = CfRemote::Lease.new(store, now: -> { @now })
+    error = assert_raises(CfRemote::LeaseHeld) { lease.acquire("gate-ec2", run_ref: "ec2:x", ttl_s: 60) }
+    assert_match(/free but changed/, error.message)
   end
 
   def test_second_request_refused_while_lease_held
@@ -208,11 +254,80 @@ class CfRemoteTest < Minitest::Test
     assert_nil @store.get("lease/gate-codebuild.json")
   end
 
-  def test_wait_reports_a_failed_build
+  def test_failed_build_is_charged_and_frees_its_lease
+    @exec.responses["codebuild start-build"] = { "build" => { "id" => "p:b1" } }
+    ref = harness.request(SHA, runners: [ "codebuild" ]).first
     @exec.responses["codebuild batch-get-builds"] = { "builds" => [ {
       "buildStatus" => "FAILED", "startTime" => "2026-12-10T12:00:00Z", "endTime" => "2026-12-10T12:01:00Z"
     } ] }
-    refute harness.wait("codebuild:p:b1")
+    refute harness.wait(ref)
+    row = CfRemote::Ledger.new(@store).read("2026-12")["gate"]
+    assert_in_delta 0.02, row["usd"]
+    assert_equal 60, row["attempts"].first["seconds"]
+    assert_nil @store.get("lease/gate-codebuild.json")
+  end
+
+  # 0.1785 USD/h for 1230 s (1200 s before the first poll, one 30 s sleep).
+  def test_ec2_wait_charges_from_lease_acquired_at
+    ref = harness.request(SHA, runners: [ "ec2" ]).first
+    @now += 1200
+    @exec.responses["autoscaling describe-auto-scaling-groups"] = [
+      { "AutoScalingGroups" => [ { "DesiredCapacity" => 1, "Instances" => [ { "InstanceId" => "i-1" } ] } ] },
+      { "AutoScalingGroups" => [ { "DesiredCapacity" => 0, "Instances" => [] } ] }
+    ]
+    assert harness.wait(ref)
+    row = CfRemote::Ledger.new(@store).read("2026-12")["gate"]
+    assert_equal 1230, row["attempts"].first["seconds"]
+    assert_in_delta 0.061, row["usd"]
+    assert_nil @store.get("lease/gate-ec2.json")
+  end
+
+  # No group and no lease: the run is over, charged at the full 45 min.
+  def test_ec2_wait_with_group_gone_charges_the_timeout
+    @exec.responses["autoscaling describe-auto-scaling-groups"] = { "AutoScalingGroups" => [] }
+    assert harness.wait("ec2:ec2-x")
+    row = CfRemote::Ledger.new(@store).read("2026-12")["gate"]
+    assert_equal 2700, row["attempts"].first["seconds"]
+    assert_in_delta 0.1339, row["usd"]
+  end
+
+  def test_wait_past_timeout_raises_usage
+    @exec.responses["codebuild batch-get-builds"] = { "builds" => [ { "buildStatus" => "IN_PROGRESS" } ] }
+    assert_raises(CfRemote::Usage) { harness.wait("codebuild:p:b1") }
+    assert_operator @now, :>, Time.utc(2026, 12, 10, 12) + 1800 + 900
+    assert_empty CfRemote::Ledger.new(@store).read("2026-12")
+  end
+
+  def test_bad_inputs_exit_usage_before_any_aws_call
+    [ %w[killswitch maybe], %W[request #{SHA} --runner spot], %w[frob], [] ].each do |argv|
+      @exec.calls.clear
+      code, = run_cli(*argv)
+      assert_equal CfRemote::EXIT_USAGE, code, argv.inspect
+      assert_empty @exec.aws_calls, argv.inspect
+    end
+  end
+
+  def test_unresolvable_sha_exits_usage
+    @exec.gh_ok = false
+    code, err = run_cli("request", "nope", "--runner", "ec2")
+    assert_equal CfRemote::EXIT_USAGE, code
+    assert_match(/cannot resolve nope/, err)
+    assert_empty @exec.aws_calls
+  end
+
+  def test_runner_both_starts_codebuild_and_ec2
+    @exec.responses["codebuild start-build"] = { "build" => { "id" => "p:b1" } }
+    code, = run_cli("request", SHA, "--runner", "both")
+    assert_equal CfRemote::EXIT_OK, code
+    assert_equal 1, @exec.subcommands.count("codebuild start-build")
+    assert_equal 1, @exec.subcommands.count("autoscaling set-desired-capacity")
+  end
+
+  def test_teardown_with_no_builds_only_zeroes_asg
+    @exec.responses["codebuild list-builds-for-project"] = { "ids" => [] }
+    harness.teardown
+    assert_equal [ "sts get-caller-identity", "codebuild list-builds-for-project", "autoscaling set-desired-capacity" ],
+                 @exec.subcommands
   end
 
   def test_verdict_calls_the_receipt_verifier

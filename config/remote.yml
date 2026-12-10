@@ -12,7 +12,6 @@ caps_usd:
 target_usd: 10
 rates:
   codebuild_general1_large_per_min: 0.020
-  ec2_c7i_2xlarge_per_h: 0.357
   ec2_c7i_xlarge_per_h: 0.1785
 ec2_instance_type: c7i.xlarge
 default_runner: both
