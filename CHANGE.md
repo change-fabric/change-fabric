@@ -219,6 +219,7 @@ change_policy:
       - scripts/suite_pass_cache.rb
       - scripts/ci_local.rb
       - scripts/ready_bar.rb
+      - scripts/required_ci.rb
       - scripts/review_stage1.rb
       - scripts/changed_tests.rb
       - scripts/change_remote_receipt.rb

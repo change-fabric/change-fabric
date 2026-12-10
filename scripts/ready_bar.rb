@@ -115,10 +115,20 @@ module ReadyBar
 
   def short(sha) = sha.to_s[0, 7]
 
-  # owner/name from a pull request URL, or nil.
+  # owner/name from a pull request URL (host/owner/name off github.com), or nil.
   def pr_repo(url)
-    _host, owner, name, = ChangePrFacts.parse_url(url)
-    name ? "#{owner}/#{name}" : nil
+    host, owner, name, = ChangePrFacts.parse_url(url)
+    return unless name
+
+    host == 'github.com' ? "#{owner}/#{name}" : "#{host}/#{owner}/#{name}"
+  end
+
+  # [host, owner/name] from owner/name or host/owner/name; nil when malformed.
+  def split_repo(repo)
+    parts = repo.to_s.split('/')
+    return unless parts.size.between?(2, 3) && parts.none? { |part| part.empty? || part.match?(/\s/) }
+
+    parts.size == 3 ? [ parts[0], parts[1..].join('/') ] : [ 'github.com', parts.join('/') ]
   end
 
   def live_pr(url)
@@ -137,10 +147,12 @@ module ReadyBar
   # context (or a release, which has no base, pins none) it falls back to the
   # aggregate below; an unreadable protection that CHANGE.md does not settle
   # is 'unknown'.
-  # `repo` is owner/name, named explicitly (from the PR URL, or the checkout's
-  # origin for a release) so gh never resolves it from the cwd or GH_REPO.
+  # `repo` is owner/name, or host/owner/name off github.com, named explicitly
+  # (from the PR URL, or the checkout's origin for a release) so gh never
+  # resolves the repo from the cwd or GH_REPO, nor the host from GH_HOST.
   def live_commit_ci(root, sha, policy = nil, base = nil, repo = nil, runner: ->(argv, dir) { Open3.capture2e(*argv, chdir: dir) })
-    return 'unknown (the repository could not be resolved)' unless repo.to_s.match?(%r{\A[^/\s]+/[^/\s]+\z})
+    host, repo = split_repo(repo)
+    return 'unknown (the repository could not be resolved)' unless repo
 
     pinned = policy ? policy.required_checks : []
     app_id = policy ? policy.required_check_app_id : ChangeSchema::GITHUB_ACTIONS_APP_ID
@@ -150,14 +162,14 @@ module ReadyBar
     end
 
     api = lambda do |*args|
-      out, status = runner.call([ 'gh', 'api', '--hostname', 'github.com', *args ], root)
+      out, status = runner.call([ 'gh', 'api', '--hostname', host, *args ], root)
       raise RequiredCi::Unreadable, "gh api #{args.last} failed: #{out.to_s.strip[0, 200]}" unless status.success?
 
       out
     end
     declared = policy&.required_checks_declared? || false
     contexts = base ? RequiredCi.contexts(api, repo, base, pinned, declared: declared) : RequiredCi.join({}, pinned)
-    return aggregate_commit_ci(root, sha, repo, runner: runner) if contexts.empty?
+    return aggregate_commit_ci(root, sha, repo, host: host, runner: runner) if contexts.empty?
 
     verdict = RequiredCi.verdict(RequiredCi.runs(api, repo, sha), contexts: contexts, sha: sha, app_id: app_id, workflows: workflows,
                                                                    workflow_of: RequiredCi.workflow_lookup(api, repo))
@@ -172,9 +184,9 @@ module ReadyBar
   # statuses count through the combined status's top-level state, which covers
   # every context, not the first page of its contexts list. Any read that fails
   # makes it 'unknown'.
-  def aggregate_commit_ci(root, sha, repo, runner:)
-    pages = gh_json(runner, root, [ 'gh', 'api', '--hostname', 'github.com', '--paginate', '--slurp', "repos/#{repo}/commits/#{sha}/check-runs?per_page=100" ])
-    combined = gh_json(runner, root, [ 'gh', 'api', '--hostname', 'github.com', "repos/#{repo}/commits/#{sha}/status" ])
+  def aggregate_commit_ci(root, sha, repo, runner:, host: 'github.com')
+    pages = gh_json(runner, root, [ 'gh', 'api', '--hostname', host, '--paginate', '--slurp', "repos/#{repo}/commits/#{sha}/check-runs?per_page=100" ])
+    combined = gh_json(runner, root, [ 'gh', 'api', '--hostname', host, "repos/#{repo}/commits/#{sha}/status" ])
     return 'unknown' unless pages.is_a?(Array) && combined.is_a?(Hash)
 
     runs = pages.flat_map { |page| page.fetch('check_runs') }

@@ -60,7 +60,7 @@ class ReadyBarCiTest < Minitest::Test
 
   # `protection` is a context list or a gh error; `runs` a check-run list, or
   # :timeout for a failed read. The combined status always reads success.
-  def ci(runs: green, protection: CONTEXTS, policy: self.policy(required_checks: CONTEXTS), base: "main")
+  def ci(runs: green, protection: CONTEXTS, policy: self.policy(required_checks: CONTEXTS), base: "main", repo: "acme/widgets")
     @calls = []
     @argvs = []
     runner = lambda do |argv, _dir|
@@ -89,7 +89,7 @@ class ReadyBarCiTest < Minitest::Test
         [ JSON.generate("state" => "success", "total_count" => 1, "statuses" => [ { "state" => "success" } ]), Status.new(true) ]
       end
     end
-    ReadyBar.live_commit_ci(@root, SHA, policy, base, "acme/widgets", runner: runner)
+    ReadyBar.live_commit_ci(@root, SHA, policy, base, repo, runner: runner)
   end
 
   def test_all_three_passing_is_passed
