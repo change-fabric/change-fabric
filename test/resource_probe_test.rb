@@ -515,13 +515,21 @@ class ResourceProbeTest < Minitest::Test
   # descendant lookup must not run inside the trap. Mutex#lock raises there.
   def test_cancel_lookup_does_not_run_inside_the_trap
     disk = Struct.new(:x) { def read(_) = { free_gb: 1.0, used_gb: 1.0 } }.new
-    tree = Struct.new(:x) do
-      def rss_mb(_) = 1.0
+    sampled = Queue.new
+    tree = Struct.new(:sampled) do
+      def rss_mb(_) = sampled.push(true) && 1.0 # the first sample follows the trap
       def descendants(_) = Mutex.new.synchronize { [] }
-    end.new
-    Thread.new { sleep 0.2; Process.kill("TERM", Process.pid) }
+    end.new(sampled)
+    ready = File.join(@root, "child.ready")
+    # A TERM that lands while the child Ruby still boots exits it 1, not by signal,
+    # so the cancel waits until the child runs its script and the runner samples.
+    Thread.new do
+      deadline = Time.now + 10
+      sleep 0.01 until File.exist?(ready) || Time.now > deadline
+      Process.kill("TERM", Process.pid) if sampled.pop(timeout: 10)
+    end
     res = RP::Runner.new(tree: tree, disk: disk, interval: 0.05)
-                    .run([ RbConfig.ruby, "-e", "sleep 5" ], root: @root, cwd: @root)
+                    .run([ RbConfig.ruby, "-e", "File.write(#{ready.inspect}, ''); sleep 5" ], root: @root, cwd: @root)
     assert_equal "TERM", res[:signal]
   end
 
@@ -531,14 +539,19 @@ class ResourceProbeTest < Minitest::Test
       require #{File.expand_path('../scripts/resource_probe', __dir__).inspect}
       rp = ResourceProbe
       disk = Struct.new(:x) { def read(_) = { free_gb: 1.0, used_gb: 1.0 } }.new
-      tree = Struct.new(:x) { def rss_mb(_) = 1.0; def descendants(_) = sleep }.new
-      Thread.new { sleep 0.2; Process.kill("TERM", Process.pid) }
+      sampled = Queue.new
+      tree = Struct.new(:sampled) { def rss_mb(_) = sampled.push(true) && 1.0; def descendants(_) = sleep }.new(sampled)
+      Thread.new do # cancel only once the child runs its script and the runner samples
+        deadline = Time.now + 4
+        sleep 0.01 until File.exist?("child.ready") || Time.now > deadline
+        Process.kill("TERM", Process.pid) if sampled.pop(timeout: 4)
+      end
       res = rp::Runner.new(tree: tree, disk: disk, interval: 0.05)
-                      .run([ RbConfig.ruby, "-e", "sleep 30" ], root: Dir.pwd, cwd: Dir.pwd)
+                      .run([ RbConfig.ruby, "-e", "File.write('child.ready', ''); sleep 30" ], root: Dir.pwd, cwd: Dir.pwd)
       print res[:signal]
     RUBY
     out, = Open3.capture2(RbConfig.ruby, "-e", "pid = spawn(RbConfig.ruby, '-e', ARGV[0], out: $stdout, pgroup: true)
-      deadline = Time.now + 6
+      deadline = Time.now + 12
       sleep 0.05 until Process.wait(pid, Process::WNOHANG) || Time.now > deadline
       Process.kill('KILL', -pid) && print('HUNG') if Time.now > deadline", script, chdir: @root)
     assert_equal "TERM", out, "runner must finish within the cancel lookup bound"
