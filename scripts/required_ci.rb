@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'json'
+require 'set'
 
 # GitHub CI at one exact commit, judged the way the merge guard and the ready
 # bar both judge it (schema 0.40.0): every required context has a check run at
@@ -87,23 +88,47 @@ module RequiredCi
     raise Unreadable, "the check runs could not be parsed (#{e.class})"
   end
 
-  # A lambda from a check suite id to the path of the workflow file whose run
-  # owns it, read once per suite. Unreadable raises, so the caller fails closed.
+  # A lambda from a check run to the path of the workflow file it is a job of,
+  # or nil when it is not one of that run's jobs. The suite's workflow run is
+  # read once per suite (actions/runs?check_suite_id=) and its jobs once per
+  # run (all attempts). Membership matters because a workflow holding
+  # `checks: write` can POST a check run under any name, and GitHub may file it
+  # in the pinned workflow's suite; only a job the run itself started counts.
+  # Unreadable raises, so the caller fails closed.
   def workflow_lookup(api, repo)
-    cache = {}
-    lambda do |suite|
-      raise Unreadable, 'a check run carries no check suite id' unless suite
-
-      cache[suite] ||= begin
-        data = JSON.parse(api.call("repos/#{repo}/actions/runs?check_suite_id=#{suite}"))
-        path = Array(data['workflow_runs']).map { |run| run['path'].to_s }.uniq
-        raise Unreadable, "the workflow of check suite #{suite} could not be read" unless path.size == 1 && !path.first.empty?
-
-        path.first
-      rescue JSON::ParserError, TypeError, NoMethodError => e
-        raise Unreadable, "the workflow of check suite #{suite} could not be parsed (#{e.class})"
-      end
+    suites = {}
+    jobs = {}
+    lambda do |run|
+      suite = run.dig('check_suite', 'id') or raise Unreadable, 'a check run carries no check suite id'
+      path, run_id = suites[suite] ||= suite_workflow(api, repo, suite)
+      (jobs[run_id] ||= job_check_runs(api, repo, run_id)).include?(run['id']) ? path : nil
     end
+  end
+
+  def suite_workflow(api, repo, suite)
+    data = JSON.parse(api.call("repos/#{repo}/actions/runs?check_suite_id=#{suite}"))
+    found = Array(data['workflow_runs']).map { |run| [ run['path'].to_s, run['id'] ] }.uniq
+    unless found.size == 1 && !found.first[0].empty? && found.first[1].is_a?(Integer)
+      raise Unreadable, "the workflow of check suite #{suite} could not be read"
+    end
+
+    found.first
+  rescue JSON::ParserError, TypeError, NoMethodError => e
+    raise Unreadable, "the workflow of check suite #{suite} could not be parsed (#{e.class})"
+  end
+
+  # The check run ids of a workflow run's jobs: each job's id and the tail of
+  # its check_run_url.
+  def job_check_runs(api, repo, run_id)
+    pages = JSON.parse(api.call('--paginate', '--slurp', "repos/#{repo}/actions/runs/#{run_id}/jobs?filter=all&per_page=100"))
+    raise Unreadable, "the jobs of workflow run #{run_id} are not a list of pages" unless pages.is_a?(Array)
+
+    pages.flat_map { |page| page.fetch('jobs') }.flat_map do |job|
+      tail = job['check_run_url'].to_s[%r{/check-runs/(\d+)\z}, 1]
+      [ job['id'], tail&.to_i ].compact
+    end.to_set
+  rescue JSON::ParserError, KeyError, TypeError, NoMethodError => e
+    raise Unreadable, "the jobs of workflow run #{run_id} could not be parsed (#{e.class})"
   end
 
   # `contexts` is { name => app id or nil }; nil means `app_id`. `workflows` is
@@ -120,7 +145,8 @@ module RequiredCi
 
   # [kind, reason] for one context, or nil when its newest run from the
   # required app and the pinned workflow at exactly `sha` concluded success.
-  # Newest is the highest check run id: a re-run gets a new id.
+  # Newest is the highest check run id: a re-run gets a new id. A candidate
+  # with no id is unreadable, never id 0.
   def problem(runs, context, sha:, app_id:, pin:, workflow_of:)
     unless pin
       return [ :failed, "#{context} has no pinned workflow; add change_policy.required_check_workflows.#{context}: " \
@@ -132,10 +158,13 @@ module RequiredCi
     ours = here.select { |run| run.dig('app', 'id') == app_id }
     return missing(context, sha, app_id, named, here) if ours.empty?
 
-    pinned = ours.select { |run| workflow_of.call(run.dig('check_suite', 'id')) == pin }
-    return [ :failed, "#{context} has a check run at #{sha[0, 12]} only from a workflow other than #{pin}" ] if pinned.empty?
+    ours.each { |run| raise Unreadable, "a #{context} check run carries no id" unless run['id'].is_a?(Integer) }
+    pinned = ours.select { |run| workflow_of.call(run) == pin }
+    if pinned.empty?
+      return [ :failed, "#{context} has a check run at #{sha[0, 12]} only from a workflow other than #{pin}, or not as one of its jobs" ]
+    end
 
-    latest = pinned.max_by { |run| run['id'].to_i }
+    latest = pinned.max_by { |run| run['id'] }
     return [ :pending, "#{context} is #{latest['status'] || 'not started'}" ] unless latest['status'] == 'completed'
     return nil if latest['conclusion'] == 'success'
 

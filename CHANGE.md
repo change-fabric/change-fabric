@@ -179,7 +179,9 @@ change_policy:
   required_check_app_id: 15368
   # Every workflow posts as app 15368, so each required context counts only
   # from the workflow file that defines it; a workflow a PR adds cannot post a
-  # later green run under the same name.
+  # later green run under the same name. Under an active autopilot carve_out
+  # window a PR that edits ci.yml is trusted as authored (D1a): CI then proves
+  # only the PR's own ci.yml, and the adversarial review is the backstop.
   required_check_workflows:
     ci: .github/workflows/ci.yml
     platform: .github/workflows/ci.yml

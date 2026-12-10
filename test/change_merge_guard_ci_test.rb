@@ -24,14 +24,27 @@ class ChangeMergeGuardCiTest < Minitest::Test
   CI_YML = ".github/workflows/ci.yml"
   # Check suite id to the workflow file whose run owns it. Suite 2 is a
   # workflow a PR added; suite 9 cannot be read.
-  SUITES = { 1 => CI_YML, 2 => ".github/workflows/zz.yml" }.freeze
+  SUITES = { 1 => CI_YML, 2 => ".github/workflows/zz.yml", 3 => CI_YML }.freeze
+
+  # The jobs of the workflow run a suite maps to: every run in that suite not
+  # flagged `job: false`. A job names its check run by id, or (url: true) only
+  # by the tail of its check_run_url. Suite 3's run cannot list its jobs.
+  def self.jobs_for(runs, suite)
+    runs.select { |run| run.dig("check_suite", "id") == suite && run["_job"] != false }.map do |run|
+      if run["_url"]
+        { "id" => run["id"].to_i + 100_000, "check_run_url" => "https://api.github.com/repos/acme/widgets/check-runs/#{run['id']}" }
+      else
+        { "id" => run["id"], "check_run_url" => "https://api.github.com/repos/acme/widgets/check-runs/#{run['id']}" }
+      end
+    end
+  end
   PINS = { "ci" => CI_YML, "platform" => CI_YML, "platform-web" => CI_YML, "extra" => CI_YML }.freeze
 
   # A guard whose PR reads, base policy and `gh api` are fakes. `reads` are
   # successive PR views (base, head), the last repeating; `protection` is a
   # context list or an error message; `runs` a check-run list or an error.
   class Guard < ChangeMergeGuard
-    attr_reader :calls
+    attr_reader :calls, :hostname
 
     def initialize(event, root:, policy:, protection:, runs:, reads:, waived: false)
       super(event)
@@ -56,7 +69,8 @@ class ChangeMergeGuardCiTest < Minitest::Test
       [ "main", read, URL, "1" ]
     end
 
-    def ci_api(_hostname)
+    def ci_api(hostname)
+      @hostname = hostname
       lambda do |*args|
         path = args.last
         @calls << path
@@ -67,7 +81,12 @@ class ChangeMergeGuardCiTest < Minitest::Test
           JSON.generate("contexts" => apps.keys, "checks" => apps.map { |name, id| { "context" => name, "app_id" => id } })
         elsif (suite = path[/check_suite_id=(\d+)/, 1])
           workflow = SUITES[suite.to_i] or raise ChangePrFacts::Unreadable, "gh api failed: HTTP 502"
-          JSON.generate("workflow_runs" => [ { "path" => workflow } ])
+          JSON.generate("workflow_runs" => [ { "path" => workflow, "id" => 500 + suite.to_i } ])
+        elsif (run_id = path[%r{actions/runs/(\d+)/jobs}, 1])
+          suite = run_id.to_i - 500
+          raise ChangePrFacts::Unreadable, "gh api failed: HTTP 502 listing jobs" if suite == 3
+
+          JSON.generate([ { "jobs" => ChangeMergeGuardCiTest.jobs_for(@runs, suite) } ])
         elsif path.include?("/check-runs")
           raise ChangePrFacts::TimedOut, "the merge check did not finish within 25s" if @runs == :timeout
 
@@ -103,9 +122,9 @@ class ChangeMergeGuardCiTest < Minitest::Test
     ChangePolicy.new(body, "base")
   end
 
-  def run_of(name, conclusion = "success", status: "completed", sha: SHA, app: ACTIONS, id: 100, suite: 1)
+  def run_of(name, conclusion = "success", status: "completed", sha: SHA, app: ACTIONS, id: 100, suite: 1, job: true, url: false)
     { "id" => id, "name" => name, "head_sha" => sha, "status" => status, "conclusion" => conclusion, "app" => { "id" => app },
-      "check_suite" => { "id" => suite } }
+      "check_suite" => { "id" => suite }, "_job" => job, "_url" => url }
   end
 
   def green = CONTEXTS.each_with_index.map { |name, index| run_of(name, id: 100 + index) }
@@ -271,6 +290,31 @@ class ChangeMergeGuardCiTest < Minitest::Test
 
   def test_a_pinned_rerun_newer_than_an_old_failure_passes
     assert_nil verdict(runs: with_ci(run_of("ci", "failure", id: 10)) + [ run_of("ci", id: 11) ])
+  end
+
+  def test_an_api_created_run_in_the_pinned_suite_that_is_not_a_job_does_not_count
+    runs = with_ci(run_of("ci", "failure", id: 10)) + [ run_of("ci", id: 11, job: false) ]
+    assert_ci_deny verdict(runs: runs), /ci concluded failure/
+  end
+
+  def test_a_job_named_only_by_its_check_run_url_counts
+    assert_nil verdict(runs: with_ci(run_of("ci", url: true)))
+  end
+
+  def test_an_unreadable_jobs_list_fails_closed
+    reason = verdict(runs: with_ci(run_of("ci", suite: 3)))
+    assert_match(/could not be read \(gh api failed: HTTP 502 listing jobs\)/, reason.to_s)
+    assert_match(/CF_ALLOW_UNGATED_MERGE=1/, reason)
+  end
+
+  def test_a_check_run_with_no_id_fails_closed
+    reason = verdict(runs: with_ci(run_of("ci", id: nil)))
+    assert_match(/could not be read \(a ci check run carries no id\)/, reason.to_s)
+  end
+
+  def test_every_read_names_the_github_host_explicitly
+    verdict
+    assert_equal [ "--hostname", "github.com" ], @guard.hostname
   end
 
   def test_unreadable_workflow_info_denies_with_the_escape_hatch

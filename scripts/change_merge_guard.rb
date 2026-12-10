@@ -434,7 +434,8 @@ class ChangeMergeGuard
     host, owner, name, = ChangePrFacts.parse_url(@url)
     raise RequiredCi::Unreadable, "not a pull request URL: #{@url}" unless name
 
-    [ ci_api(host == 'github.com' ? [] : [ '--hostname', host ]), "#{owner}/#{name}" ]
+    # The host is always named, so an exported GH_HOST cannot redirect a read.
+    [ ci_api([ '--hostname', host ]), "#{owner}/#{name}" ]
   end
 
   def ci_api(hostname) = ->(*args) { ChangePrFacts.gh('api', *hostname, *args, timeout: budget.left) }

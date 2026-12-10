@@ -150,7 +150,7 @@ module ReadyBar
     end
 
     api = lambda do |*args|
-      out, status = runner.call([ 'gh', 'api', *args ], root)
+      out, status = runner.call([ 'gh', 'api', '--hostname', 'github.com', *args ], root)
       raise RequiredCi::Unreadable, "gh api #{args.last} failed: #{out.to_s.strip[0, 200]}" unless status.success?
 
       out
@@ -173,8 +173,8 @@ module ReadyBar
   # every context, not the first page of its contexts list. Any read that fails
   # makes it 'unknown'.
   def aggregate_commit_ci(root, sha, repo, runner:)
-    pages = gh_json(runner, root, [ 'gh', 'api', '--paginate', '--slurp', "repos/#{repo}/commits/#{sha}/check-runs?per_page=100" ])
-    combined = gh_json(runner, root, [ 'gh', 'api', "repos/#{repo}/commits/#{sha}/status" ])
+    pages = gh_json(runner, root, [ 'gh', 'api', '--hostname', 'github.com', '--paginate', '--slurp', "repos/#{repo}/commits/#{sha}/check-runs?per_page=100" ])
+    combined = gh_json(runner, root, [ 'gh', 'api', '--hostname', 'github.com', "repos/#{repo}/commits/#{sha}/status" ])
     return 'unknown' unless pages.is_a?(Array) && combined.is_a?(Hash)
 
     runs = pages.flat_map { |page| page.fetch('check_runs') }

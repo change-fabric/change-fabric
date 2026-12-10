@@ -18,7 +18,20 @@ class ReadyBarCiTest < Minitest::Test
   FORBIDDEN = "gh: Resource not accessible by integration (HTTP 403)"
   NOT_PROTECTED = "gh: Branch not protected (HTTP 404)"
   CI_YML = ".github/workflows/ci.yml"
-  SUITES = { 1 => CI_YML, 2 => ".github/workflows/zz.yml" }.freeze
+  SUITES = { 1 => CI_YML, 2 => ".github/workflows/zz.yml", 3 => CI_YML }.freeze
+
+  # The jobs of the workflow run a suite maps to: every run in that suite not
+  # flagged `job: false`. A job names its check run by id, or (url: true) only
+  # by the tail of its check_run_url. Suite 3's run cannot list its jobs.
+  def self.jobs_for(runs, suite)
+    runs.select { |run| run.dig("check_suite", "id") == suite && run["_job"] != false }.map do |run|
+      if run["_url"]
+        { "id" => run["id"].to_i + 100_000, "check_run_url" => "https://api.github.com/repos/acme/widgets/check-runs/#{run['id']}" }
+      else
+        { "id" => run["id"], "check_run_url" => "https://api.github.com/repos/acme/widgets/check-runs/#{run['id']}" }
+      end
+    end
+  end
   PINS = { "ci" => CI_YML, "platform" => CI_YML, "platform-web" => CI_YML }.freeze
 
   def setup
@@ -36,9 +49,9 @@ class ReadyBarCiTest < Minitest::Test
     ChangePolicy.new(body, "base")
   end
 
-  def run_of(name, conclusion = "success", status: "completed", sha: SHA, app: ACTIONS, id: 100, suite: 1)
+  def run_of(name, conclusion = "success", status: "completed", sha: SHA, app: ACTIONS, id: 100, suite: 1, job: true, url: false)
     { "id" => id, "name" => name, "head_sha" => sha, "status" => status, "conclusion" => conclusion, "app" => { "id" => app },
-      "check_suite" => { "id" => suite } }
+      "check_suite" => { "id" => suite }, "_job" => job, "_url" => url }
   end
 
   def green = CONTEXTS.each_with_index.map { |name, index| run_of(name, id: 100 + index) }
@@ -49,9 +62,11 @@ class ReadyBarCiTest < Minitest::Test
   # :timeout for a failed read. The combined status always reads success.
   def ci(runs: green, protection: CONTEXTS, policy: self.policy(required_checks: CONTEXTS), base: "main")
     @calls = []
+    @argvs = []
     runner = lambda do |argv, _dir|
       path = argv.last
       @calls << path
+      @argvs << argv
       if path.include?("/protection/")
         next [ protection, Status.new(false) ] if protection.is_a?(String)
 
@@ -60,7 +75,12 @@ class ReadyBarCiTest < Minitest::Test
         workflow = SUITES[suite.to_i]
         next [ "HTTP 502", Status.new(false) ] unless workflow
 
-        [ JSON.generate("workflow_runs" => [ { "path" => workflow } ]), Status.new(true) ]
+        [ JSON.generate("workflow_runs" => [ { "path" => workflow, "id" => 500 + suite.to_i } ]), Status.new(true) ]
+      elsif (run_id = path[%r{actions/runs/(\d+)/jobs}, 1])
+        suite = run_id.to_i - 500
+        next [ "HTTP 502 listing jobs", Status.new(false) ] if suite == 3
+
+        [ JSON.generate([ { "jobs" => ReadyBarCiTest.jobs_for(runs, suite) } ]), Status.new(true) ]
       elsif path.include?("/check-runs")
         next [ "timed out", Status.new(false) ] if runs == :timeout
 
@@ -150,6 +170,32 @@ class ReadyBarCiTest < Minitest::Test
 
   def test_a_pinned_rerun_newer_than_an_old_failure_passes
     assert_equal "passed", ci(runs: with_ci(run_of("ci", "failure", id: 10)) + [ run_of("ci", id: 11) ])
+  end
+
+  def test_an_api_created_run_in_the_pinned_suite_that_is_not_a_job_does_not_count
+    assert_equal "failed: ci concluded failure", ci(runs: with_ci(run_of("ci", "failure", id: 10)) + [ run_of("ci", id: 11, job: false) ])
+  end
+
+  def test_a_job_named_only_by_its_check_run_url_counts
+    assert_equal "passed", ci(runs: with_ci(run_of("ci", url: true)))
+  end
+
+  def test_an_unreadable_jobs_list_is_unknown
+    assert_match(/\Aunknown \(gh api .*jobs.* failed: HTTP 502 listing jobs/, ci(runs: with_ci(run_of("ci", suite: 3))))
+  end
+
+  def test_a_check_run_with_no_id_is_unknown
+    assert_equal "unknown (a ci check run carries no id)", ci(runs: with_ci(run_of("ci", id: nil)))
+  end
+
+  def test_every_read_names_the_github_host_explicitly
+    previous = ENV.fetch("GH_HOST", nil)
+    ENV["GH_HOST"] = "ghe.example.com"
+    assert_equal "passed", ci
+    refute_empty @argvs
+    @argvs.each { |argv| assert_equal [ "gh", "api", "--hostname", "github.com" ], argv.first(4) }
+  ensure
+    previous ? ENV["GH_HOST"] = previous : ENV.delete("GH_HOST")
   end
 
   def test_unreadable_workflow_info_is_unknown

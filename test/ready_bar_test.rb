@@ -196,8 +196,8 @@ class ReadyBarTest < Minitest::Test
   # --- live_commit_ci over a stub gh: every check-run page plus commit statuses ---
 
   Status = Struct.new(:success?)
-  RUNS_ARGV = [ "gh", "api", "--paginate", "--slurp", "repos/acme/widgets/commits/#{HEAD}/check-runs?per_page=100" ].freeze
-  STATUS_ARGV = [ "gh", "api", "repos/acme/widgets/commits/#{HEAD}/status" ].freeze
+  RUNS_ARGV = [ "gh", "api", "--hostname", "github.com", "--paginate", "--slurp", "repos/acme/widgets/commits/#{HEAD}/check-runs?per_page=100" ].freeze
+  STATUS_ARGV = [ "gh", "api", "--hostname", "github.com", "repos/acme/widgets/commits/#{HEAD}/status" ].freeze
 
   # `pages` is a list of check-run lists, one per page; `status` the combined
   # status body (`combined`). A nil makes that gh call fail.
