@@ -176,6 +176,77 @@ class CfExploreTest < Minitest::Test
     assert_equal "failed", CfExplore.read_session(dir)["state"]
   end
 
+  def await_with(dir, states:, alive:, wait: 1, pause: 0.01, poll_s: 0)
+    removed = []
+    reads = states.each
+    last = nil
+    read = lambda do |_dir|
+      sleep poll_s
+      last = begin
+        reads.next
+      rescue StopIteration
+        last
+      end
+    end
+    started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    error = with_singleton(CfExplore, :read_session, read) do
+      with_singleton(CfExplore, :patch_session, ->(*) { }) do
+        with_singleton(CfExplore, :pid_alive?, ->(_pid) { alive }) do
+          with_singleton(ChangeDocker, :remove, ->(name) { removed << name }) do
+            assert_raises(CfExplore::Error) { CfExplore.await_ready(dir, 4242, "cf-explore-x", wait: wait, pause: pause) }
+          end
+        end
+      end
+    end
+    [ error, Process.clock_gettime(Process::CLOCK_MONOTONIC) - started, removed ]
+  end
+
+  def test_a_ready_timeout_names_the_state_the_pid_the_elapsed_time_and_the_log_tail
+    dir = make_session(state: "starting")
+    File.write(File.join(dir, "daemon.log"), (1..30).map { |n| "log line #{n}\n" }.join)
+    error, = await_with(dir, states: [ { "state" => "starting" } ], alive: true, wait: 0.3)
+    assert_equal "daemon_failed", error.code
+    assert_match(/did not become ready within 0.3 s/, error.message)
+    assert_match(/last state starting/, error.message)
+    assert_match(/pid 4242 alive/, error.message)
+    assert_match(/0\.[3-9] s elapsed/, error.message)
+    assert_includes error.message, "log line 30"
+    assert_includes error.message, "log line 11"
+    refute_includes error.message, "log line 10\n", "only the last 20 lines are inlined"
+  end
+
+  def test_the_ready_wait_is_a_wall_clock_deadline_that_a_slow_poll_cannot_stretch
+    dir = make_session(state: "starting")
+    _, elapsed, removed = await_with(dir, states: [ { "state" => "starting" } ], alive: true, wait: 0.5, pause: 0.01, poll_s: 0.2)
+    assert_operator elapsed, :<, 1.0, "120 tries of a 0.2 s poll would run for 24 s"
+    assert_equal [ "cf-explore-x" ], removed
+  end
+
+  def test_a_dead_daemon_fails_at_once_with_its_log_tail
+    dir = make_session(state: "starting")
+    File.write(File.join(dir, "daemon.log"), "boot failed Error: cdp connect failed\n")
+    error, elapsed, = await_with(dir, states: [ { "state" => "starting" } ], alive: false, wait: 30)
+    assert_operator elapsed, :<, 5
+    assert_match(/session daemon \(pid 4242\) exited/, error.message)
+    assert_match(/pid 4242 dead/, error.message)
+    assert_includes error.message, "boot failed Error: cdp connect failed"
+  end
+
+  def test_a_failed_daemon_reports_its_error_and_a_missing_log
+    dir = make_session(state: "starting")
+    error, = await_with(dir, states: [ { "state" => "failed", "error" => "cdp closed" } ], alive: true)
+    assert_match(/session daemon failed \(cdp closed\); last state failed/, error.message)
+    assert_includes error.message, "(no daemon.log)"
+  end
+
+  def test_a_dead_daemon_reports_its_exit_status
+    pid = Process.spawn("ruby", "-e", "exit 3")
+    CfExplore::DAEMON_WAITERS[pid] = Process.detach(pid)
+    CfExplore::DAEMON_WAITERS[pid].join
+    assert_equal " with exit 3", CfExplore.daemon_exit(pid)
+    refute CfExplore::DAEMON_WAITERS.key?(pid)
+  end
+
   def test_start_refuses_a_bad_charter_before_touching_docker
     error = assert_raises(CfExplore::Error) { CfExplore.start(charter("mission" => "")) }
     assert_equal "bad_charter", error.code
