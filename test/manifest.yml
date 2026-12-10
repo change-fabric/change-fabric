@@ -268,6 +268,12 @@ cf_pids_test.rb:
   lane: parallel
   weight_s: 0.1
   covers: [scripts/cf_pids.rb]
+cf_remote_test.rb:
+  system: compute
+  resources: [pure]
+  lane: parallel
+  weight_s: 0.1
+  covers: [scripts/cf_remote.rb, scripts/cf_remote/*.rb, config/remote.yml]
 cf_project_identity_test.rb:
   system: shared
   resources: [subprocess, machine_global]
