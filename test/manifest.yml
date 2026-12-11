@@ -1477,6 +1477,24 @@ full_auto_default_test.rb:
   lane: parallel
   weight_s: 0.1
   covers: [scripts/plan_check.rb]
+gate_infra_scripts_test.rb:
+  system: compute
+  resources: [subprocess]
+  lane: parallel
+  weight_s: 2.0
+  covers: [scripts/gate_infra_plan.sh, scripts/gate_infra_apply.sh]
+gate_infra_test.rb:
+  system: compute
+  resources: [pure]
+  lane: parallel
+  weight_s: 0.1
+  covers: [gate/infra/*.tf, compute/infra/modules/**/*.tf, account/infra/main.tf]
+gate_sweeper_test.rb:
+  system: compute
+  resources: [pure]
+  lane: parallel
+  weight_s: 0.1
+  covers: [compute/infra/modules/sweeper/lambda/sweeper.rb]
 gh_stdout_only_test.rb:
   system: shared
   resources: [pure]

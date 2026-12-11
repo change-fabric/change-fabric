@@ -39,6 +39,7 @@ locals {
     "changefabric-platform",
     "changefabric-telemetry",
     "changefabric-site",
+    "changefabric-compute",
   ]
 
   tags = {
