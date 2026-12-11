@@ -188,6 +188,29 @@ class InstallerTest < Minitest::Test
     assert_equal "floors:\n  ram_mb: 8192\n", File.read(user_file)
   end
 
+  # cf_remote.rb loads ../config/remote.yml. From each installed copy, with
+  # every aws and gh call faked, `status` must get past loading its config.
+  def test_installs_remote_config_so_installed_cf_remote_loads_it
+    paths = install
+    manifest = CfInstallManifest.new(path: File.join(paths.runtime_root, "installation.json"), home: @home)
+    paths.remote_config_dests.each { |dest| assert manifest.recorded(dest), "#{dest} is not a managed file" }
+    [ paths.bin, paths.runtime_bin ].each do |bin|
+      copy = File.expand_path("../config/remote.yml", bin)
+      assert_equal File.read(paths.remote_config), File.read(copy), "remote.yml missing beside #{bin}"
+      script = <<~RUBY
+        require #{File.join(bin, "cf_remote.rb").dump}
+        store = Object.new
+        def store.get(_key) = nil
+        def store.keys(_prefix) = []
+        exec = ->(*argv) { [ argv[1] == "sts" ? '{"Account":"554340864373"}' : "{}", "", true ] }
+        exit CfRemote.run([ "status" ], executor: exec, store: store)
+      RUBY
+      out, status = Open3.capture2e(RbConfig.ruby, "-e", script)
+      assert status.success?, "installed cf_remote status from #{bin} failed: #{out}"
+      assert_match(/month \d{4}-\d{2}: spent 0\.00 USD/, out)
+    end
+  end
+
   def test_copies_the_vendored_run_time_assets_beside_the_scripts
     paths = install
     refute_empty paths.vendor_glob, "the repo should carry at least one vendored asset"
