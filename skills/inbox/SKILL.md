@@ -135,18 +135,33 @@ shared remote inbox: an HTTPS endpoint where each party signs its requests
 with its own secret. The remote is a transport only; pick and done state stay
 local, exactly as above.
 
-Setup, once per machine:
+Setup, once per inbox on this machine:
 
 ```
-inbox_store.rb remote init --party <party> --endpoint <https url> --trusted <party,party>|none
+inbox_store.rb remote init --profile <name> --party <party> --endpoint <https url> --trusted <party,party>|none
+secret_intake.rb push CF_INBOX_SECRET --to inbox-remote:<party>@<name>
+inbox_store.rb remote whoami --profile <name>
 ```
 
 `init` writes the endpoint and party into the cf secret store and never
 touches the secret. `--trusted` is required: it writes roster.json
 `trusted_parties` and prints the access model in force. Stage the party secret there with cf:secret-intake
-(`secret_intake.rb push CF_INBOX_SECRET --to inbox-remote:<party>`); it is
+(`secret_intake.rb push CF_INBOX_SECRET --to inbox-remote:<party>@<name>`); it is
 never read from `.env`, argv or the environment. `remote whoami` confirms the
 setup.
+
+**Profiles.** One machine can hold several remote inboxes at once, one per
+project. Each profile keeps its own endpoint, party, secret, cursors, sent
+list and watch heartbeat, so a sync or watch through one profile never reads
+or moves another's. Every remote verb takes `--profile <name>`; without it the
+profile is, first hit wins: roster.json `remote_profile`, else a profile named
+after this project's remote project name, else the legacy single connection
+(set up by `remote init` with no profile, before profiles existed; it keeps
+working untouched). Name a profile after the remote project and no flag or
+roster edit is needed. `remote profiles` lists every connection (name,
+endpoint, party, whether a secret is set), never a secret. In
+`inbox-remote:<party>@<name>` the `@<name>` picks the profile; plain
+`inbox-remote:<party>` is the legacy connection.
 
 The inbox operator adds a party with
 `inbox_remote_onboard.rb onboard --party <p> --prefix <prefix> --function <name> --profile <sso> --endpoint <url> --notify <party>/<project>.<ROLE>`.
@@ -161,6 +176,7 @@ handoff steps. The script runs only through the approval path
 | Verb | Purpose |
 |---|---|
 | `remote whoami` | Ask the remote which party this machine signs as. |
+| `remote profiles` | List this machine's remote connections: profile, endpoint, party, secret set or not. Never prints a secret. |
 | `remote watch [--interval S] [--ttl S] [--print] [--pulse-session ID]` | Run with `run_in_background`: syncs under its own `watch` reader and exits 0 when items land (7 timeout, default 4h, at most 24h; 13 remote down; interval at least 10s), so the session wakes. `--print` keeps going, one line per landing; `--pulse-session` also pushes an `inbox_items` pulse event. |
 | `remote selftest` | Two-party round trip (whoami, send, sync, doc, replay and wrong secret rejected) against the in-process handler. No network. |
 | `remote send <ROLE>\|<party>/<project>.<ROLE> --subject S [--body-file F] [--refs R]` | Post to `<project>.<ROLE>`, or to the role an address names. A role with a dot is a full remote role, used as given. Refs travel on a `refs:` line in the body. Never retried. |

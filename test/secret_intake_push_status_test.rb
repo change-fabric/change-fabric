@@ -65,6 +65,24 @@ class SecretIntakePushStatusTest < Minitest::Test
     end
   end
 
+  def test_an_inbox_push_to_a_profile_saves_there_and_leaves_the_legacy_secret_alone
+    with_temp_home do |home|
+      staged(home)
+      InboxRemote::Config.write(endpoint: "https://legacy.example.test/", party: "beta")
+      InboxRemote::Config.write_secret("beta", "l" * 40)
+      InboxRemote::Config.write(endpoint: "https://second.example.test/", party: "beta", profile: "second")
+      seen = []
+      cli = cli_for(FakeAws.new, home: home)
+      cli.instance_variable_set(:@inbox_client_factory, ->(profile) { seen << profile; FakeInboxClient.new("beta") })
+      assert_equal 0, cli.run(%w[push API_TOKEN --to inbox-remote:beta@second])
+      assert_includes @out.string, "for party beta (profile second)"
+      assert_equal [ "second" ], seen
+      assert_equal SENTINEL, InboxRemote::Config.load("second").secret
+      assert_equal "l" * 40, InboxRemote::Config.load.secret, "the legacy secret is untouched"
+      assert_equal 3, cli.run(%w[push API_TOKEN --to inbox-remote:beta@../x])
+    end
+  end
+
   def test_an_inbox_push_before_init_saves_and_names_the_next_step
     with_temp_home do |home|
       staged(home)

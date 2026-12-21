@@ -28,7 +28,7 @@ module SecretIntake
   #
   #   intake --name NAME [--profile P] [--region R] [--validate PROVIDER|none] [--ttl 1h] [--print-url]
   #   status
-  #   push NAME --to env:<path>|ssm:<param>|cf-key:<provider>|inbox-remote:<party> [--profile P] [--region R]
+  #   push NAME --to env:<path>|ssm:<param>|cf-key:<provider>|inbox-remote:<party>[@<inbox profile>] [--profile P] [--region R]
   #        [--confirm-account ID] [--overwrite] [--dir PATH]
   #   remove NAME
   #
@@ -45,7 +45,7 @@ module SecretIntake
   class CLI
     USAGE = 'usage: secret_intake.rb intake --name NAME [--profile P] [--region R] ' \
             '[--validate PROVIDER|none] [--ttl 1h] [--print-url] | status | ' \
-            'push NAME --to env:PATH|ssm:PARAM|cf-key:PROVIDER|inbox-remote:PARTY [--profile P] [--region R] ' \
+            'push NAME --to env:PATH|ssm:PARAM|cf-key:PROVIDER|inbox-remote:PARTY[@PROFILE] [--profile P] [--region R] ' \
             '[--confirm-account ID] [--overwrite] [--dir PATH] | remove NAME'
     EXIT_USAGE = 1
     EXIT_INVALID = 3

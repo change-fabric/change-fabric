@@ -78,6 +78,13 @@ module InboxRoster
     value.empty? ? nil : value
   end
 
+  # roster.json `remote_profile`: the InboxRemote::Config profile this
+  # project's remote verbs use by default; nil falls through to the next rule.
+  def self.remote_profile(root)
+    value = load(root)['remote_profile'].to_s
+    value.empty? ? nil : value
+  end
+
   # Case-insensitive lookup of an actor input against the actual roster.
   # Roles and "all" are conventionally upper/lowercase already; humans are
   # retained exactly as roster.json spells them (e.g. "operator"), so a

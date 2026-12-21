@@ -52,7 +52,7 @@ Where a staged secret goes next is the user's call: ask with the
 ```
 ruby ~/.claude/cf/bin/secret_intake.rb push NAME --to env:.env.local
 ruby ~/.claude/cf/bin/secret_intake.rb push NAME --to cf-key:openai [--dir PATH]
-ruby ~/.claude/cf/bin/secret_intake.rb push NAME --to inbox-remote:<party>
+ruby ~/.claude/cf/bin/secret_intake.rb push NAME --to inbox-remote:<party>[@<inbox profile>]
 ruby ~/.claude/cf/bin/secret_intake.rb push NAME --to ssm:/app/prod/NAME \
   --profile personal --region us-east-1 --confirm-account <id> [--overwrite]
 ruby ~/.claude/cf/bin/secret_intake.rb remove NAME
@@ -62,8 +62,9 @@ ruby ~/.claude/cf/bin/secret_intake.rb remove NAME
 `.bak`, and appends the file to the repo `.gitignore` when git does not
 already ignore it. `cf-key:` enrolls the value as that provider's key at
 `--dir` (default this project), validating it first unless intake already did.
-`inbox-remote:` saves the value as that party's remote inbox secret (cf:inbox)
-and, once `remote init` has set this machine up as that party, prints the
+`inbox-remote:` saves the value as that party's remote inbox secret (cf:inbox),
+in the named inbox profile when the target ends in `@<profile>`, else the
+legacy connection, and, once `remote init` has set this machine up as that party, prints the
 party name the inbox answers with; a secret the inbox refuses exits 3 and
 stays saved. `ssm:` writes a SecureString and prints the live account id, alias and path.
 
