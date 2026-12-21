@@ -46,7 +46,7 @@ class ApprovalConsolePreviewScriptsTest < Minitest::Test
     "code-refused" => { "msg" => "That code did not match. Wait." }, "in-app" => { "hint_hidden" => false }
   }.freeze
 
-  GOOD = { "changes" => { "top" => 300, "bottom" => 380 }, "bar" => { "top" => 700, "bottom" => 844 }, "inner_height" => 844, "scroll_y" => 0 }.freeze
+  GOOD = { "changes" => { "top" => 300, "bottom" => 380 }, "bar" => { "top" => 120, "bottom" => 180 }, "inner_height" => 844, "scroll_y" => 0 }.freeze
 
   # ----- preview_capture -------------------------------------------------
 
@@ -93,8 +93,8 @@ class ApprovalConsolePreviewScriptsTest < Minitest::Test
     assert_nil Capture.first_load_problem({}, "390x844")
     assert_match(/below the first viewport/, Capture.first_load_problem({ "first_load" => GOOD.merge("changes" => { "top" => 800, "bottom" => 900 }) }, "390x844"))
     assert_match(/did not open at the top/, Capture.first_load_problem({ "first_load" => GOOD.merge("scroll_y" => 40) }, "390x844"))
-    assert_match(/action bar is missing/, Capture.first_load_problem({ "first_load" => GOOD.merge("bar" => nil) }, "390x844"))
-    assert_match(/action bar is outside/, Capture.first_load_problem({ "first_load" => GOOD.merge("bar" => { "top" => 900, "bottom" => 1000 }) }, "390x844"))
+    assert_match(/code input is missing/, Capture.first_load_problem({ "first_load" => GOOD.merge("bar" => nil) }, "390x844"))
+    assert_match(/code input is outside/, Capture.first_load_problem({ "first_load" => GOOD.merge("bar" => { "top" => 900, "bottom" => 1000 }) }, "390x844"))
     assert_match(/what-changes line is missing/, Capture.first_load_problem({ "first_load" => GOOD.merge("changes" => nil) }, "390x844"))
   end
 

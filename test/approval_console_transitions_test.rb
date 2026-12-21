@@ -66,19 +66,40 @@ class ApprovalConsoleTransitionsTest < Minitest::Test
     assert_equal [ kind, big, sub ], shot.values_at("result_kind", "result_big", "result_sub")
     refute shot["form"], "the form is removed"
     refute shot["away"], "the not-approving line is removed"
-    refute shot["has_bar"], "the mobile bar padding is released"
+    refute shot["card_first"], "the code card is removed"
     assert_match(/\AMerge PR #612 into main at 32def92 \(12 files\)\z/, shot["what_changes"], "the what-changes line stays")
   end
 
-  def test_pending_waits_for_six_digits_then_enables_and_focuses_approve
+  def test_pending_waits_for_six_digits_then_submits_on_its_own
     short = scenario("code_incomplete")
     assert_equal "12345", short["totp_value"]
     assert short["go_disabled"]
-    assert short["has_bar"]
+    assert_empty short["calls"]
     full = scenario("code_complete")
     assert_equal "124567", full["totp_value"], "non-digits are stripped"
-    refute full["go_disabled"]
-    assert full["go_focused"], "Approve takes focus at six digits"
+    assert_equal "Waiting for your passkey", full["msg"], "six digits start the passkey prompt"
+    refute full["go_focused"], "nothing moves focus"
+  end
+
+  def test_the_code_card_is_first_in_flow_and_the_input_is_in_the_first_phone_viewport
+    shot = scenario("countdown")
+    assert shot["card_first"], "the card comes before the what-changes line"
+    assert shot["totp_in_first_viewport"], "the code input is visible at 390x844 without scrolling"
+    assert_equal 0, shot["fixed_or_sticky"], "nothing on the page is fixed or sticky"
+  end
+
+  def test_a_pasted_code_with_a_space_keeps_only_the_digits
+    shot = scenario("pasted_spaced")
+    assert_equal "482913", shot["totp_value"]
+    assert_equal "Waiting for your passkey", shot["msg"]
+  end
+
+  def test_a_refused_auto_submit_keeps_the_code_and_the_button_for_a_tap
+    shot = scenario("auto_not_allowed")
+    assert_equal "Code ready. Tap Approve with passkey to finish.", shot["msg"]
+    assert_equal "482913", shot["totp_value"]
+    refute shot["go_disabled"]
+    assert_empty shot["calls"], "nothing was posted"
   end
 
   def test_the_countdown_reads_the_signed_expiry

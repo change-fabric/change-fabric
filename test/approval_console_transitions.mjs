@@ -8,7 +8,10 @@ const LIFETIME_MS = 15 * 60 * 1000;
 
 const SCENARIOS = {
   // state-transition table: pending, code complete
-  code_complete: { type: "12a4b5678", click: false },
+  code_complete: { type: "12a4b5678", click: false, hang: true, settle: "waiting" },
+  // six digits submit on their own; a refused prompt keeps the code for a tap
+  auto_not_allowed: { type: "482913", click: false, cancel: true },
+  pasted_spaced: { paste: "482 913", click: false, hang: true, settle: "waiting" },
   code_incomplete: { type: "12345", click: false },
   countdown: { click: false },
   // waiting for passkey: the stubbed get never settles
@@ -52,7 +55,9 @@ async function snapshot(page) {
       hint_hidden: $("inapp") ? $("inapp").hidden : null,
       hint_text: $("inapp") ? $("inapp").textContent : null,
       hint_before_form: $("inapp") ? !!($("inapp").compareDocumentPosition($("approve")) & Node.DOCUMENT_POSITION_FOLLOWING) : null,
-      has_bar: document.body.classList.contains("has-bar"),
+      card_first: !!$("card") && !!($("card").compareDocumentPosition(document.querySelector(".changes")) & Node.DOCUMENT_POSITION_FOLLOWING),
+      totp_in_first_viewport: $("totp") ? (() => { const r = $("totp").getBoundingClientRect(); return r.top >= 0 && r.bottom <= window.innerHeight && window.scrollY === 0; })() : null,
+      fixed_or_sticky: [...document.querySelectorAll("*")].filter((el) => /fixed|sticky/.test(getComputedStyle(el).position)).length,
       what_changes: document.querySelector(".changes").textContent,
       calls: window.__calls || []
     };
@@ -84,16 +89,30 @@ async function runScenario(browser, cfg) {
     else if (!window.PublicKeyCredential) window.PublicKeyCredential = function () {};
   }, cfg);
   await page.goto(`${globalThis.PREVIEW_URL}/type/carve-out/state/pending`, { waitUntil: "load" });
+  if (cfg.paste) {
+    await page.evaluate((text) => {
+      const dt = new DataTransfer();
+      dt.setData("text", text);
+      document.getElementById("totp").dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
+    }, cfg.paste);
+  }
   if (cfg.type) await page.type("#totp", cfg.type);
-  if (cfg.click) await page.click("#go");
+  const settled = () => page.waitForFunction(() => {
+    const r = document.getElementById("result");
+    const m = document.getElementById("msg");
+    return !r.hidden || (m && m.textContent && m.textContent !== "Waiting for your passkey");
+  }, { timeout: 8000 });
+  const submits = (cfg.type || "").replace(/\D/g, "").length >= 6;
   if (cfg.settle === "waiting") {
     await page.waitForFunction(() => document.getElementById("msg").textContent === "Waiting for your passkey", { timeout: 8000 });
-  } else if (cfg.click) {
-    await page.waitForFunction(() => {
-      const r = document.getElementById("result");
-      const m = document.getElementById("msg");
-      return !r.hidden || (m && m.textContent && m.textContent !== "Waiting for your passkey");
-    }, { timeout: 8000 });
+  } else if (submits) {
+    // Six digits auto-submit; a click is a manual retry once Approve is enabled again.
+    await settled();
+    const enabled = await page.evaluate(() => { const g = document.getElementById("go"); return !!g && !g.disabled; });
+    if (cfg.click && enabled) {
+      await page.click("#go");
+      await settled();
+    }
   } else if (cfg.shiftMs && cfg.shiftMs > LIFETIME_MS + 60000) {
     await page.waitForFunction(() => !document.getElementById("result").hidden, { timeout: 8000 });
   }

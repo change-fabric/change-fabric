@@ -51,7 +51,6 @@ module ConsolePages
       --accent: color-mix(in srgb, var(--lilac) 62%, var(--plum));
       --btn: var(--accent);
       --btn-text: var(--cream);
-      --bar-h: 9rem;
       color-scheme: light;
     }
     @media (prefers-color-scheme: dark) {
@@ -131,23 +130,25 @@ module ConsolePages
     details.sec { border-top: 1px solid var(--border); margin: 0; }
     details.sec summary { color: var(--text); }
     pre { margin: 0; padding: 0.75rem; background: var(--code-bg); overflow-x: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
-    .approve-info { margin: 0 0 0.75rem; }
-    .approve-info p { margin: 0; }
-    .approve-info .lead { font-weight: 600; }
+    .card { margin: 0 0 1.5rem; padding: 1rem; background: var(--surface); border: 1px solid var(--border-strong); border-radius: 0.5rem; }
+    .card .recap { display: flex; flex-wrap: wrap; gap: 0 0.375rem; align-items: center; margin: 0 0 0.75rem; font-size: 0.875rem; }
+    .card .recap > span:last-child { min-width: 0; color: var(--muted); overflow-wrap: anywhere; }
+    .card .recap .risk { flex: none; }
     .muted { color: var(--muted); font-size: 0.9375rem; }
-    form#approve { margin: 0 0 1.5rem; }
-    form#approve .recap { display: none; }
-    #msg { margin: 0 0 0.5rem; font-size: 0.9375rem; font-weight: 600; }
+    form#approve { margin: 0; }
+    .code-h { display: block; margin: 0 0 0.625rem; font: 600 1.375rem/1.25 ui-serif, Georgia, serif; }
+    #msg { margin: 0.625rem 0 0; font-size: 0.9375rem; font-weight: 600; }
     #msg:empty { display: none; }
-    .row { display: flex; gap: 0.625rem; align-items: flex-end; }
-    .vis-label { display: block; margin: 0 0 0.25rem; font-size: 0.8125rem; color: var(--muted); }
-    .field { flex: none; }
     input.code {
-      width: 9.5rem; min-height: 3rem; padding: 0 0.25rem;
-      font-size: 1.125rem; letter-spacing: 0.12em; text-align: center;
+      display: block; width: 100%; min-height: 3.75rem; padding: 0 0 0 0.4em;
+      font-size: 1.75rem; letter-spacing: 0.4em; text-align: center;
       color: var(--text); background: var(--bg);
       border: 1px solid var(--border-strong); border-radius: 0.375rem;
     }
+    button#paste { margin: 0.625rem 0 0; }
+    button#paste[hidden] { display: none; }
+    button#go { display: block; width: 100%; min-height: 3.25rem; margin: 0.875rem 0 0; }
+    .card .expiry { margin: 0.75rem 0 0; }
     input.text { width: 100%; min-height: 2.75rem; margin: 0 0 0.75rem; padding: 0 0.625rem; font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--border-strong); border-radius: 0.375rem; }
     button { font: 600 1rem system-ui, -apple-system, sans-serif; min-height: 2.75rem; min-width: 2.75rem; padding: 0 1rem; color: var(--btn-text); background: var(--btn); border: 0; border-radius: 0.375rem; }
     button.quiet { color: var(--text); background: transparent; border: 1px solid var(--border-strong); }
@@ -155,25 +156,9 @@ module ConsolePages
     button:disabled { background: transparent; color: var(--muted); border: 1px solid var(--border-strong); }
     img { max-width: 16rem; width: 100%; background: #fff; }
     .noscript { margin: 0; padding: 0.75rem; border: 1px solid var(--border-strong); font-size: 0.9375rem; }
-    @media (max-width: 39.99rem) {
-      body.has-bar { padding-bottom: calc(var(--bar-h) + env(safe-area-inset-bottom)); }
-      form#approve {
-        position: fixed; left: 0; right: 0; bottom: 0; margin: 0;
-        padding: 0.625rem 1rem calc(0.625rem + env(safe-area-inset-bottom));
-        background: var(--bg); border-top: 1px solid var(--border-strong);
-      }
-      form#approve .recap { display: flex; flex-wrap: nowrap; min-width: 0; gap: 0 0.375rem; align-items: center; margin: 0 0 0.375rem; font-size: 0.8125rem; }
-      form#approve.has-msg .recap { display: none; }
-      form#approve .recap > span:last-child { color: var(--muted); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-      form#approve .recap .risk { flex: none; white-space: nowrap; font-size: 0.8125rem; }
-      form#approve .recap .risk svg { width: 1rem; height: 1rem; }
-      input.code { width: 7.25rem; }
-    }
     @media (min-width: 40rem) {
       .page { padding-top: 2.5rem; }
       h1 { font-size: 2rem; }
-      input.code { width: 11rem; }
-      button#go { flex: none; min-width: 14rem; }
     }
   CSS
 
@@ -189,15 +174,14 @@ module ConsolePages
     %(<svg viewBox="0 0 20 20" aria-hidden="true" focusable="false"#{klass}>#{paths.fetch(name)}</svg>)
   end
 
-  def layout(nonce, title, inner, data, script, body_class: nil)
-    klass = body_class ? %( class="#{body_class}") : ''
+  def layout(nonce, title, inner, data, script)
     <<~HTML
       <!doctype html>
       <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
       <meta name="color-scheme" content="light dark">
       <title>#{esc(title)}</title>
       <style nonce="#{nonce}">
-      #{CSS}</style></head><body#{klass}>
+      #{CSS}</style></head><body>
       <main class="page">
       <p class="brand">change-fabric approvals</p>
       #{inner}
@@ -583,29 +567,30 @@ module ConsolePages
     HTML
   end
 
+  # The code card: the first thing on a pending page, in normal flow at every
+  # width. Nothing here is fixed or sticky and nothing reads the viewport
+  # height, so iOS keyboard and app-switch viewport changes cannot hide it.
   def approve_form(body)
     <<~HTML
-      <div id="away" class="approve-info">
-      <p id="inapp" class="hint" hidden>Open in Safari for passkeys</p>
-      <p class="lead">Approve this request with your passkey and a code.</p>
-      <p class="muted">Not approving? Close this page. It expires at #{at(body, 'expires_at')}.</p>
-      </div>
-      <form id="approve">
+      <section id="card" class="card" aria-label="Approve this request">
       <p class="recap">#{risk_span(RISK.fetch(body['type'], :high))}<span>· #{txt(recap_text(body))}</span></p>
+      <p id="inapp" class="hint" hidden>Open in Safari for passkeys</p>
+      <form id="approve">
+      <label class="code-h" id="code-h" for="totp">Enter your 6-digit code</label>
+      <input class="code" id="totp" name="totp" aria-labelledby="code-h" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}" enterkeyhint="go">
+      <button id="paste" class="quiet" type="button" hidden>Paste code</button>
       #{MSG}
-      <div class="row">
-      <div class="field"><label class="vis-label" for="totp">Authenticator code</label>
-      <input class="code" id="totp" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}" enterkeyhint="go"></div>
       <button id="go" type="submit" disabled>Approve with passkey</button>
-      </div>
       </form>
+      <p id="away" class="muted expiry">Not approving? Close this page. It expires at #{at(body, 'expires_at')}.</p>
       <noscript><p class="noscript">Approving needs JavaScript and a passkey. Use the terminal fallback instead.</p></noscript>
+      </section>
     HTML
   end
 
   APPROVE_JS = <<~'JS'
     const $=i=>document.getElementById(i),body=JSON.parse(d.body),exp=Date.parse(body.expires_at);
-    const form=$('approve'),totp=$('totp'),go=$('go'),res=$('result'),away=$('away'),count=$('countdown');
+    const form=$('approve'),card=$('card'),totp=$('totp'),go=$('go'),paste=$('paste'),res=$('result'),count=$('countdown');
     const hm=ms=>new Date(ms).toLocaleTimeString([],{hour:'numeric',minute:'2-digit'});
     document.querySelectorAll('time[datetime]').forEach(t=>{const ms=Date.parse(t.getAttribute('datetime'));if(!isNaN(ms))t.textContent=hm(ms)+' local'});
     sha(d.body).then(b=>{$('hash').textContent=[...new Uint8Array(b)].map(x=>x.toString(16).padStart(2,'0')).join('')});
@@ -613,9 +598,9 @@ module ConsolePages
       const ua=navigator.userAgent,hint=$('inapp');
       if(hint&&(/FBAN|FBAV|Instagram|Line\/|MicroMessenger|LinkedInApp|Twitter|Snapchat|Slack|GSA\/|; wv\)/.exec(ua)||(/iPhone|iPad|iPod/.exec(ua)&&!/Safari\//.exec(ua))))hint.hidden=false;
       let tick,locked=false;
-      const note=t=>{msg.textContent=t;form.classList.toggle('has-msg',t!=='')};
+      const note=t=>{msg.textContent=t};
       const sync=()=>{go.disabled=locked||totp.value.length!==6};
-      const end=(kind,big,sub)=>{clearInterval(tick);form.remove();away.remove();count.remove();document.body.classList.remove('has-bar');res.dataset.kind=kind;$('result-big').textContent=big;$('result-sub').textContent=sub;res.hidden=false;window.scrollTo(0,0)};
+      const end=(kind,big,sub)=>{clearInterval(tick);card.remove();count.remove();res.dataset.kind=kind;$('result-big').textContent=big;$('result-sub').textContent=sub;res.hidden=false;window.scrollTo(0,0)};
       const gone=()=>end('info','Expired','This request expired at '+hm(exp)+'. Ask the agent for a new one.');
       const update=()=>{const left=exp-Date.now();if(left<-60000)return gone();count.textContent=left>0?'Expires in about '+Math.max(1,Math.ceil(left/60000))+' min (at '+hm(exp)+' local)':'Expiring now'};
       const handle=(s,j)=>{
@@ -628,13 +613,20 @@ module ConsolePages
         if(s===423){locked=true;totp.disabled=true;return note('Too many failed tries. Locked until '+hm(Date.parse(j.locked_until))+'.')}
         if(s===503)return note('The console is busy. Try again in a moment.');
         note('Refused ('+s+'): '+(j.error||'error'))};
-      const run=async()=>{
+      // auto: started by six digits arriving, not by a tap. iOS may refuse a
+      // passkey prompt without a user activation; the code stays for a tap.
+      const run=async(auto)=>{
         if(go.disabled)return;go.disabled=true;note('Waiting for your passkey');
         try{const a=await assertion(d.body);a.totp=totp.value;const [s,j]=await post(location.pathname+'/approve',a);handle(s,j)}
-        catch(e){note(e&&e.name==='NotAllowedError'?'Passkey cancelled. Tap Approve to try again.':'Failed: '+(e&&e.message?e.message:e))}
+        catch(e){note(e&&e.name==='NotAllowedError'?(auto?'Code ready. Tap Approve with passkey to finish.':'Passkey cancelled. Tap Approve to try again.'):'Failed: '+(e&&e.message?e.message:e))}
         sync()};
-      totp.addEventListener('input',()=>{totp.value=totp.value.replace(/\D/g,'').slice(0,6);sync();if(!go.disabled)go.focus()});
-      form.addEventListener('submit',e=>{e.preventDefault();run()});
+      const fill=v=>{totp.value=String(v).replace(/\D/g,'').slice(0,6);sync();if(!go.disabled)run(true)};
+      totp.addEventListener('input',()=>fill(totp.value));
+      totp.addEventListener('paste',e=>{const c=e.clipboardData;if(!c)return;e.preventDefault();fill(c.getData('text'))});
+      if(navigator.clipboard&&navigator.clipboard.readText){paste.hidden=false;paste.addEventListener('click',async()=>{try{fill(await navigator.clipboard.readText())}catch(e){note('Could not read the clipboard. Type the code instead.')}})}
+      form.addEventListener('submit',e=>{e.preventDefault();run(false)});
+      // No focus or scroll on pageshow or visibilitychange: returning from the
+      // authenticator app leaves the page where it was, for the user to tap.
       tick=setInterval(update,10000);update();
       if(!window.PublicKeyCredential){locked=true;totp.disabled=true;sync();note('This browser cannot use passkeys. Open the link in Safari or use the terminal fallback.')}
     }
@@ -654,16 +646,16 @@ module ConsolePages
     countdown = pending ? %(<p id="countdown" class="countdown">Expires at #{at(body, 'expires_at')}</p>) : ''
     inner = <<~HTML
       #{status_block(body, status)}
+      #{pending ? approve_form(body) : ''}
       <h1#{risk == :high ? ' class="hl-danger"' : ''}>#{heading}</h1>
       <div class="meta">#{risk_span(risk)}#{countdown}</div>
       #{consequence ? %(<p class="risk-note">#{esc(consequence)}</p>) : ''}
       <p class="changes">#{txt(what_changes(body))}</p>
       #{links_html(body)}
       #{zones(body)}
-      #{pending ? approve_form(body) : ''}
       #{disclosures(body, body_string)}
     HTML
-    layout(nonce, title, inner, data_json(body: body_string, credentials: credentials), COMMON_JS + APPROVE_JS, body_class: pending ? 'has-bar' : nil)
+    layout(nonce, title, inner, data_json(body: body_string, credentials: credentials), COMMON_JS + APPROVE_JS)
   end
 
   def enroll(nonce, credentials, challenge_id, source, already_shown)

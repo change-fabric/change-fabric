@@ -406,18 +406,51 @@ class ApprovalConsolePagesTest < Minitest::Test
       assert_equal 1, html.scan("<form").size
     end
     html = render("carve-out")
-    %w[inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}" enterkeyhint="go"].each { |attribute| assert_includes html, attribute }
-    assert_includes html, '<label class="vis-label" for="totp">Authenticator code</label>'
+    input = html[/<input class="code" id="totp"[^>]*>/]
+    %w[inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}" enterkeyhint="go" aria-labelledby="code-h"].each { |attribute| assert_includes input, attribute }
+    assert_includes html, '<label class="code-h" id="code-h" for="totp">Enter your 6-digit code</label>'
+    assert_includes html, '<button id="paste" class="quiet" type="button" hidden>Paste code</button>'
+    assert_includes html, '<button id="go" type="submit" disabled>Approve with passkey</button>'
+    assert_operator html.index('id="totp"'), :<, html.index('id="paste"')
+    assert_operator html.index('id="paste"'), :<, html.index('id="go"')
     refute_match(/<form[^>]*action=/, html)
     assert_includes html, "Approving needs JavaScript and a passkey. Use the terminal fallback instead."
   end
 
-  def test_the_bar_is_fixed_on_small_screens_with_safe_area_insets
+  # The iOS keyboard and app switches desync the layout and visual viewports;
+  # a fixed bar vanished under them. The code card sits in normal flow.
+  def test_the_approve_page_has_no_fixed_or_sticky_layout
     css = ConsolePages::CSS
-    assert_includes css, "--bar-h: 9rem"
-    assert_match(/max-width: 39\.99rem\) \{.*form#approve \{\s*position: fixed;.*env\(safe-area-inset-bottom\)/m, css)
-    assert_includes render("carve-out"), '<body class="has-bar">'
-    refute_includes render("carve-out", status: "expired"), %(<body class="has-bar">)
+    refute_match(/position:\s*(fixed|sticky)/, css)
+    refute_match(/100d?vh|visualViewport|has-bar|--bar-h/, css + ConsolePages::APPROVE_JS)
+    refute_match(/\.focus\(|scrollIntoView|pageshow|visibilitychange.*=>/, ConsolePages::APPROVE_JS.gsub(%r{^\s*//.*$}, ""))
+    TYPES.each { |type| assert_includes render(type), "<body>" }
+    input_rule = css[/^\s*input\.code \{[^}]*\}/m]
+    assert_match(/font-size: 1\.75rem/, input_rule, "at least 16px so iOS never zooms")
+    assert_match(/width: 100%/, input_rule)
+  end
+
+  def test_the_code_card_comes_first_and_the_details_follow
+    TYPES.each do |type|
+      html = render(type)
+      card = html.index('<section id="card"')
+      assert card, "#{type}: card present"
+      [ "<h1", '<p class="changes">', 'data-zone="verified"', 'data-zone="agent"' ].each do |marker|
+        assert_operator card, :<, html.index(marker, html.index("<main")), "#{type}: card before #{marker}"
+      end
+      section = html[%r{<section id="card".*?</section>}m]
+      [ '<p class="recap">', 'id="totp"', 'id="paste"', 'id="msg"', 'id="go"', 'id="away"', 'id="inapp"', "<noscript>" ].each do |needle|
+        assert_includes section, needle, "#{type}: #{needle} in the card"
+      end
+      assert_operator section.index('id="go"'), :<, section.index('id="away"'), "#{type}: expiry line after the button"
+    end
+    refute_includes render("carve-out", status: "expired"), 'id="card"'
+  end
+
+  def test_the_page_script_sanitizes_and_auto_submits_without_losing_the_code
+    js = ConsolePages::APPROVE_JS
+    [ "replace(/\\D/g,'').slice(0,6)", "addEventListener('paste'", "navigator.clipboard.readText", "paste.hidden=false",
+      "run(true)", "run(false)", "Code ready. Tap Approve with passkey to finish." ].each { |needle| assert_includes js, needle }
   end
 
   # ----- 9. tokens -------------------------------------------------------
