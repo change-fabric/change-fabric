@@ -16,6 +16,8 @@ const SCENARIOS = {
   countdown: { click: false },
   // waiting for passkey: the stubbed get never settles
   waiting: { type: "482913", click: true, hang: true, settle: "waiting" },
+  // correcting a digit while the first prompt is open must not start a second one
+  edit_in_flight: { type: "482913", click: false, hang: true, settle: "waiting", retype: "4" },
   wrong_code: { type: "482913", click: true, status: 401, body: { error: "totp_invalid" } },
   assertion_failure: { type: "482913", click: true, status: 401, body: { error: "assertion_invalid" } },
   lock: { type: "482913", click: true, status: 423, body: { error: "locked", locked_until: "2026-11-20T21:58:00Z" } },
@@ -59,7 +61,8 @@ async function snapshot(page) {
       totp_in_first_viewport: $("totp") ? (() => { const r = $("totp").getBoundingClientRect(); return r.top >= 0 && r.bottom <= window.innerHeight && window.scrollY === 0; })() : null,
       fixed_or_sticky: [...document.querySelectorAll("*")].filter((el) => /fixed|sticky/.test(getComputedStyle(el).position)).length,
       what_changes: document.querySelector(".changes").textContent,
-      calls: window.__calls || []
+      calls: window.__calls || [],
+      gets: window.__gets || 0
     };
   });
 }
@@ -70,8 +73,10 @@ async function runScenario(browser, cfg) {
   if (cfg.ua) await page.setUserAgent(cfg.ua);
   await page.evaluateOnNewDocument((c) => {
     window.__calls = [];
+    window.__gets = 0;
     const buf = () => new ArrayBuffer(4);
     const get = async () => {
+      window.__gets += 1;
       if (c.hang) return new Promise(() => {});
       if (c.cancel) throw new DOMException("cancelled", "NotAllowedError");
       return { rawId: buf(), response: { authenticatorData: buf(), clientDataJSON: buf(), signature: buf() } };
@@ -105,6 +110,11 @@ async function runScenario(browser, cfg) {
   const submits = (cfg.type || "").replace(/\D/g, "").length >= 6;
   if (cfg.settle === "waiting") {
     await page.waitForFunction(() => document.getElementById("msg").textContent === "Waiting for your passkey", { timeout: 8000 });
+    if (cfg.retype) {
+      await page.focus("#totp");
+      await page.keyboard.press("Backspace");
+      await page.type("#totp", cfg.retype);
+    }
   } else if (submits) {
     // Six digits auto-submit; a click is a manual retry once Approve is enabled again.
     await settled();

@@ -113,6 +113,13 @@ class ApprovalConsoleTransitionsTest < Minitest::Test
     assert_equal "482913", shot["totp_value"]
   end
 
+  def test_editing_the_code_while_a_prompt_is_open_starts_no_second_prompt
+    shot = scenario("edit_in_flight")
+    assert_equal 1, shot["gets"]
+    assert shot["go_disabled"]
+    assert_equal "Waiting for your passkey", shot["msg"]
+  end
+
   def test_the_post_carries_the_assertion_and_the_code
     call = scenario("wrong_code")["calls"].first
     assert_match(%r{/type/carve-out/state/pending/approve\z}, call["url"])

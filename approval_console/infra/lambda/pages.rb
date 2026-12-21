@@ -597,9 +597,9 @@ module ConsolePages
     if(form){
       const ua=navigator.userAgent,hint=$('inapp');
       if(hint&&(/FBAN|FBAV|Instagram|Line\/|MicroMessenger|LinkedInApp|Twitter|Snapchat|Slack|GSA\/|; wv\)/.exec(ua)||(/iPhone|iPad|iPod/.exec(ua)&&!/Safari\//.exec(ua))))hint.hidden=false;
-      let tick,locked=false;
+      let tick,locked=false,busy=false;
       const note=t=>{msg.textContent=t};
-      const sync=()=>{go.disabled=locked||totp.value.length!==6};
+      const sync=()=>{go.disabled=busy||locked||totp.value.length!==6};
       const end=(kind,big,sub)=>{clearInterval(tick);card.remove();count.remove();res.dataset.kind=kind;$('result-big').textContent=big;$('result-sub').textContent=sub;res.hidden=false;window.scrollTo(0,0)};
       const gone=()=>end('info','Expired','This request expired at '+hm(exp)+'. Ask the agent for a new one.');
       const update=()=>{const left=exp-Date.now();if(left<-60000)return gone();count.textContent=left>0?'Expires in about '+Math.max(1,Math.ceil(left/60000))+' min (at '+hm(exp)+' local)':'Expiring now'};
@@ -616,11 +616,11 @@ module ConsolePages
       // auto: started by six digits arriving, not by a tap. iOS may refuse a
       // passkey prompt without a user activation; the code stays for a tap.
       const run=async(auto)=>{
-        if(go.disabled)return;go.disabled=true;note('Waiting for your passkey');
-        try{const a=await assertion(d.body);a.totp=totp.value;const [s,j]=await post(location.pathname+'/approve',a);handle(s,j)}
+        if(busy||go.disabled)return;busy=true;go.disabled=true;const code=totp.value;note('Waiting for your passkey');
+        try{const a=await assertion(d.body);a.totp=code;const [s,j]=await post(location.pathname+'/approve',a);handle(s,j)}
         catch(e){note(e&&e.name==='NotAllowedError'?(auto?'Code ready. Tap Approve with passkey to finish.':'Passkey cancelled. Tap Approve to try again.'):'Failed: '+(e&&e.message?e.message:e))}
-        sync()};
-      const fill=v=>{totp.value=String(v).replace(/\D/g,'').slice(0,6);sync();if(!go.disabled)run(true)};
+        busy=false;sync()};
+      const fill=v=>{totp.value=String(v).replace(/\D/g,'').slice(0,6);sync();if(!busy&&!go.disabled)run(true)};
       totp.addEventListener('input',()=>fill(totp.value));
       totp.addEventListener('paste',e=>{const c=e.clipboardData;if(!c)return;e.preventDefault();fill(c.getData('text'))});
       if(navigator.clipboard&&navigator.clipboard.readText){paste.hidden=false;paste.addEventListener('click',async()=>{try{fill(await navigator.clipboard.readText())}catch(e){note('Could not read the clipboard. Type the code instead.')}})}
