@@ -350,7 +350,7 @@ class ApprovalConsolePagesTest < Minitest::Test
 
   def changes(html) = text_of(html, %r{<p class="changes">(.*?)</p>}m)
 
-  def recap(html) = text_of(html, %r{<p class="recap">.*?<span>· (.*?)</span></p>}m)
+  def recap(html) = text_of(html, %r{<p class="recap">.*</span><span>(.*?)</span></p>}m)
 
   REPO = "example-org/billing-api"
 

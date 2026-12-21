@@ -131,7 +131,7 @@ module ConsolePages
     details.sec summary { color: var(--text); }
     pre { margin: 0; padding: 0.75rem; background: var(--code-bg); overflow-x: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
     .card { margin: 0 0 1.5rem; padding: 1rem; background: var(--surface); border: 1px solid var(--border-strong); border-radius: 0.5rem; }
-    .card .recap { display: flex; flex-wrap: wrap; gap: 0 0.375rem; align-items: center; margin: 0 0 0.75rem; font-size: 0.875rem; }
+    .card .recap { display: flex; flex-direction: column; align-items: flex-start; gap: 0.125rem; margin: 0 0 0.75rem; font-size: 0.875rem; }
     .card .recap > span:last-child { min-width: 0; color: var(--muted); overflow-wrap: anywhere; }
     .card .recap .risk { flex: none; }
     .muted { color: var(--muted); font-size: 0.9375rem; }
@@ -573,7 +573,7 @@ module ConsolePages
   def approve_form(body)
     <<~HTML
       <section id="card" class="card" aria-label="Approve this request">
-      <p class="recap">#{risk_span(RISK.fetch(body['type'], :high))}<span>· #{txt(recap_text(body))}</span></p>
+      <p class="recap">#{risk_span(RISK.fetch(body['type'], :high))}<span>#{txt(recap_text(body))}</span></p>
       <p id="inapp" class="hint" hidden>Open in Safari for passkeys</p>
       <form id="approve">
       <label class="code-h" id="code-h" for="totp">Enter your 6-digit code</label>
