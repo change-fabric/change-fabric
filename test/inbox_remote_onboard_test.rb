@@ -72,8 +72,16 @@ class InboxRemoteOnboardTest < Minitest::Test
   def test_the_handoff_steps_never_route_the_secret_through_chat
     steps = onboard["steps"].join("\n")
     assert_includes steps, "cf_run_approved.rb"
-    assert_includes steps, "--to inbox-remote:beta"
+    assert_includes steps, "--to inbox-remote:beta@proj"
     assert_includes steps, "Never paste it in chat"
+  end
+
+  def test_the_party_sets_the_inbox_up_as_a_named_profile
+    steps = onboard["steps"].join("\n")
+    assert_includes steps, "remote init --profile proj --party beta"
+    assert_equal "proj", onboard["inbox_profile"], "the profile defaults to the project in --notify"
+    assert_includes onboard(inbox_profile: "other")["steps"].join("\n"), "--to inbox-remote:beta@other"
+    assert_raises(ArgumentError) { onboard(inbox_profile: "../x") }
   end
 
   def test_every_step_is_numbered_and_each_human_moment_is_its_own_step
@@ -108,7 +116,7 @@ class InboxRemoteOnboardTest < Minitest::Test
 
   def test_a_stuck_party_is_told_how_to_post_blocked_on_human
     last = onboard["steps"].last
-    assert_includes last, "inbox_store.rb remote send alpha/proj.PLAN --subject 'blocked on human: <step number>'"
+    assert_includes last, "inbox_store.rb remote send alpha/proj.PLAN --profile proj --subject 'blocked on human: <step number>'"
     assert_includes last, "works once the secret is stored"
   end
 

@@ -1600,6 +1600,13 @@ inbox_remote_onboard_test.rb:
   weight_s: 0.1
   covers: [scripts/inbox_remote_onboard.rb]
   note: 'machine_global: home'
+inbox_remote_profiles_test.rb:
+  system: compute
+  resources: [machine_global]
+  lane: serial
+  weight_s: 0.1
+  covers: [scripts/inbox_remote.rb, scripts/inbox_remote_sync.rb, scripts/inbox_roster.rb, scripts/secret_intake/destinations/inbox_party.rb]
+  note: 'machine_global: home'
 inbox_remote_sync_test.rb:
   system: compute
   resources: [subprocess, machine_global]

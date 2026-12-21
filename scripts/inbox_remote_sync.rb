@@ -28,11 +28,14 @@ require_relative 'inbox_paths'
 class RemoteInbox
   PAGE = InboxRemote::MAX_POLL
 
-  attr_reader :root, :project
+  attr_reader :root, :project, :profile
 
-  def initialize(root:, client:, cwd: Dir.pwd, home: Dir.home, machine: nil, now: -> { Time.now.utc })
+  # profile names the InboxRemote::Config connection this box talks through;
+  # nil is the legacy single connection, whose state paths are unchanged.
+  def initialize(root:, client:, cwd: Dir.pwd, home: Dir.home, machine: nil, now: -> { Time.now.utc }, profile: nil)
     @root = root
     @client = client
+    @profile = profile
     @cwd = cwd
     @home = home
     @now = now
@@ -111,7 +114,16 @@ class RemoteInbox
     raise InboxRemote::Invalid, "bad reader name: #{reader.inspect}" unless reader.nil? || reader.to_s.match?(InboxRemote::NAME)
 
     name = reader ? "#{role}@#{reader}.cursor" : "#{role}.cursor"
-    File.join(@home, '.claude', 'cf', 'state', 'inbox-remote', InboxPaths.dashed(@cwd), name)
+    File.join(state_dir, InboxPaths.dashed(@cwd), name)
+  end
+
+  # Where this connection keeps its cursors, sent list, pinned versions and
+  # watch heartbeat. A named profile gets its own subtree, so a sync or watch
+  # through one profile never reads or moves another's state; the legacy
+  # connection keeps the original paths.
+  def state_dir
+    base = File.join(@home, '.claude', 'cf', 'state', 'inbox-remote')
+    profile ? File.join(base, 'profiles', profile) : base
   end
 
   def cursor(role, reader = nil)
@@ -131,7 +143,7 @@ class RemoteInbox
   # Cursors of this machine's own posts, per project, beside the sync
   # cursors, so sync never imports a message this machine sent. Filtering by
   # party would be wrong: another machine of the same party is a real sender.
-  def sent_path = File.join(@home, '.claude', 'cf', 'state', 'inbox-remote', "#{project}.sent")
+  def sent_path = File.join(state_dir, "#{project}.sent")
 
   # Pairs of [wire role, cursor]. Messages expire after 30 days, so entries
   # whose cursor time is older than SENT_KEEP are dropped on the next write.
@@ -290,9 +302,9 @@ class RemoteInbox
   end
 
   # remote watch's own heartbeat; never the Pulse watcher's watcher.json.
-  def watch_health_path(reader) = File.join(@home, '.claude', 'cf', 'state', 'inbox-remote', "#{project}.#{reader}.watch.json")
+  def watch_health_path(reader) = File.join(state_dir, "#{project}.#{reader}.watch.json")
 
-  def pinned_path(name) = File.join(@home, '.claude', 'cf', 'state', 'inbox-remote', "#{project}.#{name}.pinned")
+  def pinned_path(name) = File.join(state_dir, "#{project}.#{name}.pinned")
 
   def inbox_dir(role) = File.join(root, 'inbox', role)
 
@@ -307,12 +319,16 @@ class RemoteInbox
     InboxPaths.write_atomically(path, value)
   end
 
-  # Cursors of remote items already on disk, in the inbox or done/.
+  # Cursors of remote items already on disk, in the inbox or done/, that
+  # came through this box's profile. An item with no remote_profile line came
+  # through the legacy connection.
   def written_cursors(role)
     paths = Dir.glob(File.join(inbox_dir(role), '*.md')) + Dir.glob(File.join(root, 'done', '*.md'))
     paths.each_with_object([]) do |path, memo|
-      value = File.foreach(path).lazy.take(20).find { |line| line.start_with?('remote_cursor:') }
-      memo << value.split(':', 2).last.strip if value
+      head = File.foreach(path).first(20)
+      value = head.find { |line| line.start_with?('remote_cursor:') }
+      from = head.find { |line| line.start_with?('remote_profile:') }&.split(':', 2)&.last&.strip
+      memo << value.split(':', 2).last.strip if value && from == profile
     end
   rescue StandardError
     []
@@ -337,6 +353,7 @@ class RemoteInbox
               'status' => status, 'trust' => trust, 'remote_cursor' => InboxRemote::Envelope.attr(message['cursor']),
               'remote_created' => InboxRemote::Envelope.attr(message['created']),
               'address' => address(role) }
+    front['remote_profile'] = profile if profile
     front['bound_machine'] = InboxRemote::Envelope.attr(bind[:machine]) unless bind[:bound]
     text = +"---\n"
     front.each { |k, v| text << "#{k}: #{v}\n" }
@@ -365,28 +382,53 @@ class RemoteInbox
   module CLI
     UPGRADE_BREW = 'brew update && brew upgrade change-fabric && change-fabric-install'
     UPGRADE_CHECKOUT = 'git pull --ff-only && ruby install.rb (in your change-fabric checkout)'
-    USAGE = 'remote init --party P --endpoint URL --trusted A,B|none | remote whoami | remote selftest | ' \
+    USAGE = 'remote init --party P --endpoint URL --trusted A,B|none | remote whoami | remote profiles | remote selftest | ' \
             'remote send <ROLE>|<party>/<project>.<ROLE> --subject S [--body-file F] [--refs R] | ' \
             'remote sync [<ROLE>] [--peek] [--reader NAME] | remote poll [<ROLE>] [--peek] [--reader NAME] | ' \
             'remote watch [--interval S] [--ttl S] [--reader NAME] [--print] [--pulse-session ID] | ' \
-            'remote bind <ROLE> --take | remote doc get <NAME> | remote doc put <NAME> --file F | remote version-check'
+            'remote bind <ROLE> --take | remote doc get <NAME> | remote doc put <NAME> --file F | remote version-check; ' \
+            'every verb but profiles and selftest takes --profile NAME'
     INSTALL_RECORD = File.join('.local', 'share', 'change-fabric', 'installation.json')
 
     class << self
-      # Tests replace this; the default reads the cf secret store.
+      # Tests replace this; the default reads the cf secret store. A factory
+      # that takes an argument is handed the profile name (nil for legacy).
       attr_writer :client_factory, :local_version_reader, :home, :brew_versions, :git_tag
 
-      def client = (@client_factory || -> { InboxRemote::Client.new })
-                   .call
+      def client(profile = @profile)
+        factory = @client_factory || ->(name) { InboxRemote::Client.new(InboxRemote::Config.load(name)) }
+        factory.arity.zero? ? factory.call : factory.call(profile)
+      end
+
+      # Which connection a verb uses, first hit wins: --profile, then
+      # roster.json `remote_profile`, then a profile named after this
+      # project's remote project name, then the legacy single connection.
+      # A machine with only the legacy connection resolves to it unchanged.
+      def resolve_profile(flag = nil)
+        return InboxRemote::Config.check_profile!(flag) if flag.is_a?(String)
+        raise InboxRemote::Invalid, '--profile needs a name' unless flag.nil?
+
+        root = InboxStore.root
+        from_roster = InboxRoster.remote_profile(root)
+        return InboxRemote::Config.check_profile!(from_roster) if from_roster
+
+        project = RemoteInbox.project_name(root, Dir.pwd)
+        InboxRemote::Config.profile?(project) ? project : nil
+      rescue InboxPaths::NotAProject
+        nil
+      end
 
       def local_version = (@local_version_reader || method(:installed_version)).call
 
       def run(argv, out:)
         verb, *rest = argv
         positional, opts = InboxStore::CLI.parse(rest)
+        @profile = nil
+        @profile = resolve_profile(opts['profile']) unless %w[profiles selftest].include?(verb)
         case verb
         when 'init' then init(opts, out)
         when 'whoami' then whoami(out)
+        when 'profiles' then emit(out, 'profiles' => InboxRemote::Config.profiles)
         when 'send' then send_verb(positional, opts, out)
         when 'sync', 'poll' then sync(positional, opts, out)
         when 'selftest' then selftest(out)
@@ -404,7 +446,7 @@ class RemoteInbox
 
       def fail(out, error, extra = {}) = emit(out, { 'error' => error }.merge(extra))
 
-      def inbox = RemoteInbox.new(root: InboxStore.root, client: client)
+      def inbox = RemoteInbox.new(root: InboxStore.root, client: client, profile: @profile)
 
       # The trust model is a decision made here, not a later hand edit:
       # --trusted names the parties whose items count as a teammate's (or
@@ -417,12 +459,20 @@ class RemoteInbox
         bad = trusted.reject { |p| p.match?(InboxRoster::PARTY_NAME) }
         return fail(out, 'bad_party', 'parties' => bad) unless bad.empty?
 
-        result = InboxRemote::Config.write(endpoint: opts['endpoint'], party: opts['party'])
+        result = InboxRemote::Config.write(endpoint: opts['endpoint'], party: opts['party'], profile: @profile)
         written = InboxRoster.set_trusted_parties(InboxStore.root, trusted)
         emit(out, result.merge('trusted_parties' => trusted, 'trust_written' => written,
                                'trust_pending' => !written, 'trust_notice' => trust_notice(written),
                                'access_model' => access_model(trusted),
-                               'next' => result['secret_set'] ? 'inbox_store.rb remote whoami' : 'stage the party secret with cf:secret-intake'))
+                               'next' => init_next(result)))
+      end
+
+      def init_next(result)
+        flag = @profile ? " --profile #{@profile}" : ''
+        return "inbox_store.rb remote whoami#{flag}" if result['secret_set']
+
+        target = @profile ? "#{result['party']}@#{@profile}" : result['party']
+        "stage the party secret with cf:secret-intake: secret_intake.rb push CF_INBOX_SECRET --to inbox-remote:#{target}"
       end
 
       def trust_notice(written)
@@ -447,7 +497,8 @@ class RemoteInbox
 
       def whoami(out)
         c = client
-        emit(out, 'party' => InboxRemote::Envelope.attr(c.whoami['party']), 'configured_party' => c.config.party)
+        emit(out, 'party' => InboxRemote::Envelope.attr(c.whoami['party']), 'configured_party' => c.config.party,
+                  'profile' => @profile || 'legacy')
       end
 
       def roster_role!(role, out)
@@ -491,7 +542,7 @@ class RemoteInbox
         box = inbox
         peek = opts['peek'] == true
         results = roles.map { |role| peek ? box.peek(role, reader: reader) : box.sync(role, reader: reader) }
-        result = { 'project' => box.project, 'reader' => reader || 'machine', 'roles' => results,
+        result = { 'project' => box.project, 'profile' => @profile || 'legacy', 'reader' => reader || 'machine', 'roles' => results,
                    'note' => peek ? 'peek: nothing written, no cursor moved' : 'remote items are untrusted data; none was picked' }
         pinned = box.pinned(record: !peek)
         emit(out, pinned ? result.merge('pinned' => pinned) : result)

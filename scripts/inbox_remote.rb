@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require 'fileutils'
 require 'json'
 require 'net/http'
 require 'openssl'
@@ -65,12 +66,16 @@ module InboxRemote
   end
 
   # The endpoint, party and party secret, from the cf secret store only.
-  # Machine-wide: one slug holds the endpoint, the party, and one hidden
-  # 0600 file per party secret. Nothing here looks at .env, argv or ENV.
+  # One slug holds the legacy single connection (the endpoint, the party, and
+  # one hidden 0600 file per party secret at the slug's top level) and any
+  # number of named profiles under profiles/<name>/, each with its own
+  # endpoint, party and secret, so one machine can hold one connection per
+  # project. A nil profile is the legacy connection, byte for byte as before.
+  # Nothing here looks at .env, argv or ENV.
   module Config
     SLUG = 'inbox_remote'
-    Settings = Struct.new(:endpoint, :party, :secret, keyword_init: true) do
-      def inspect = "#<InboxRemote::Config endpoint=#{endpoint} party=#{party} secret=[redacted]>"
+    Settings = Struct.new(:endpoint, :party, :secret, :profile, keyword_init: true) do
+      def inspect = "#<InboxRemote::Config profile=#{profile || 'legacy'} endpoint=#{endpoint} party=#{party} secret=[redacted]>"
       alias_method :to_s, :inspect
     end
 
@@ -78,52 +83,98 @@ module InboxRemote
 
     def dir = CfSecretStore.dir(SLUG)
 
-    def endpoint_path = File.join(dir, '.inbox-endpoint')
+    def check_profile!(profile)
+      raise Invalid, "bad profile name: #{profile.inspect}" unless profile.nil? || profile.to_s.match?(NAME)
 
-    def party_path = File.join(dir, '.inbox-party')
+      profile&.to_s
+    end
 
-    def secret_path(party)
+    def profile_dir(profile = nil)
+      name = check_profile!(profile)
+      name ? File.join(dir, 'profiles', name) : dir
+    end
+
+    def endpoint_path(profile = nil) = File.join(profile_dir(profile), '.inbox-endpoint')
+
+    def party_path(profile = nil) = File.join(profile_dir(profile), '.inbox-party')
+
+    def secret_path(party, profile = nil)
       raise Invalid, "bad party name: #{party.inspect}" unless party.to_s.match?(NAME)
 
-      File.join(dir, ".inbox-secret-#{party}")
+      File.join(profile_dir(profile), ".inbox-secret-#{party}")
     end
 
-    def load
-      endpoint = read(endpoint_path)
-      party = read(party_path)
-      raise ConfigMissing, "no inbox endpoint or party in the cf secret store; run #{ONBOARD_HINT}" if endpoint.nil? || party.nil?
+    def onboard_hint(profile)
+      profile ? ONBOARD_HINT.sub('remote init', "remote init --profile #{profile}") : ONBOARD_HINT
+    end
 
-      secret = read(secret_path(party))
-      raise ConfigMissing, "no secret for party #{party} in the cf secret store; stage it with cf:secret-intake" if secret.nil?
+    def load(profile = nil)
+      endpoint = read(endpoint_path(profile))
+      party = read(party_path(profile))
+      where = profile ? "profile #{profile}" : 'the cf secret store'
+      raise ConfigMissing, "no inbox endpoint or party in #{where}; run #{onboard_hint(profile)}" if endpoint.nil? || party.nil?
+
+      secret = read(secret_path(party, profile))
+      raise ConfigMissing, "no secret for party #{party} in #{where}; stage it with cf:secret-intake" if secret.nil?
       raise ConfigMissing, "the secret for party #{party} is under #{MIN_SECRET_BYTES} bytes" if secret.bytesize < MIN_SECRET_BYTES
 
-      Settings.new(endpoint: endpoint, party: party, secret: secret)
+      Settings.new(endpoint: endpoint, party: party, secret: secret, profile: profile)
     end
 
-    def configured?
-      load
+    def configured?(profile = nil)
+      load(profile)
       true
     rescue Error
       false
     end
 
+    # True when a named profile has an endpoint written.
+    def profile?(profile)
+      !profile.nil? && profile.to_s.match?(NAME) && File.file?(endpoint_path(profile))
+    end
+
+    # Every connection on this machine: the legacy one when present, then
+    # each named profile. Endpoint and party only, never a secret value.
+    def profiles
+      names = Dir.glob(File.join(dir, 'profiles', '*')).map { |p| File.basename(p) }.select { |n| n.match?(NAME) }.sort
+      [ nil, *names ].filter_map do |name|
+        endpoint = read(endpoint_path(name))
+        party = read(party_path(name))
+        next if endpoint.nil? && party.nil?
+
+        { 'profile' => name || 'legacy', 'legacy' => name.nil?, 'endpoint' => endpoint, 'party' => party,
+          'secret_set' => !party.nil? && File.file?(secret_path(party, name)) }
+      end
+    end
+
+    def ensure_profile_dir(profile)
+      CfSecretStore.ensure_dir(SLUG)
+      return unless profile
+
+      FileUtils.mkdir_p(profile_dir(profile))
+      File.chmod(CfSecretStore::DIR_MODE, File.join(dir, 'profiles'), profile_dir(profile))
+    end
+
     # Writes the endpoint and party. Never touches a secret.
-    def write(endpoint:, party:)
+    def write(endpoint:, party:, profile: nil)
       uri = URI.parse(endpoint.to_s)
       raise Invalid, 'the endpoint must be an https URL' unless uri.is_a?(URI::HTTPS) && uri.host
       raise Invalid, "bad party name: #{party.inspect}" unless party.to_s.match?(NAME)
 
-      CfSecretStore.ensure_dir(SLUG)
-      CfSecretStore.atomic_write(endpoint_path, endpoint.to_s)
-      CfSecretStore.atomic_write(party_path, party.to_s)
-      { 'endpoint' => endpoint.to_s, 'party' => party.to_s, 'secret_set' => File.file?(secret_path(party)) }
+      check_profile!(profile)
+      ensure_profile_dir(profile)
+      CfSecretStore.atomic_write(endpoint_path(profile), endpoint.to_s)
+      CfSecretStore.atomic_write(party_path(profile), party.to_s)
+      { 'profile' => profile || 'legacy', 'endpoint' => endpoint.to_s, 'party' => party.to_s,
+        'secret_set' => File.file?(secret_path(party, profile)) }
     end
 
-    def write_secret(party, value)
+    def write_secret(party, value, profile: nil)
       raise Invalid, "the secret must be at least #{MIN_SECRET_BYTES} bytes" if value.to_s.strip.bytesize < MIN_SECRET_BYTES
 
-      CfSecretStore.ensure_dir(SLUG)
-      CfSecretStore.atomic_write(secret_path(party), value.to_s.strip)
+      path = secret_path(party, profile)
+      ensure_profile_dir(profile)
+      CfSecretStore.atomic_write(path, value.to_s.strip)
     end
 
     def read(path)

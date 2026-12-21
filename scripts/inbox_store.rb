@@ -357,21 +357,22 @@ module InboxStore
       line = InboxStore.append_ledger(InboxStore.ledger_line(from, 'all', 'note', slug, subject))
       result = { 'paths' => paths, 'roles' => roles, 'slug' => slug, 'ledger' => line,
                  'doorbell' => "Inbox announce: #{subject} - notify #{roles.join(', ')}" }
-      result['remote'] = announce_remote(roles, subject, body, refs) if opts['remote']
+      result['remote'] = announce_remote(roles, subject, body, refs, opts['profile']) if opts['remote']
       emit(out, result)
     end
 
     # One remote post per roster role. Each is sent once and never retried;
     # a failure is reported for that role and the rest still go.
-    def self.announce_remote(roles, subject, body, refs)
+    def self.announce_remote(roles, subject, body, refs, profile_flag)
       require_relative 'inbox_remote_sync'
       begin
-        client = RemoteInbox::CLI.client
-      rescue InboxRemote::ConfigMissing => e
+        profile = RemoteInbox::CLI.resolve_profile(profile_flag)
+        client = RemoteInbox::CLI.client(profile)
+      rescue InboxRemote::ConfigMissing, InboxRemote::Invalid => e
         # The local announcement is already written; only the remote half failed.
         return { 'sent' => false, 'error' => 'remote_config_missing', 'message' => e.message }
       end
-      box = RemoteInbox.new(root: InboxStore.root, client: client)
+      box = RemoteInbox.new(root: InboxStore.root, client: client, profile: profile)
       roles.map do |role|
         box.send_message(role, subject: subject, body: body, refs: refs)
         { 'wire_role' => box.wire_role(role), 'sent' => true }
