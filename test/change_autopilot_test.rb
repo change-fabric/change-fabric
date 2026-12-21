@@ -511,6 +511,23 @@ class ChangeAutopilotTest < Minitest::Test
     refute waivable?([ "Gemfile.lock" ])
   end
 
+  # The prod gate and its credentials are the prod lock: a window never waives them.
+  def test_the_prod_credentials_and_vendored_prod_gate_are_never_waived
+    paths = [ ".github/cf-prod-approval-credentials.json", ".github/cf-prod/scripts/change_prod_gate.rb",
+              ".github/cf-prod/scripts/nested/deep.rb" ]
+    paths.each do |path|
+      refute waivable?([ path ]), path
+      assert_equal [ path ], ChangeAutopilot.never_waived([ path ])
+      assert_includes ChangeAutopilot::GUARD_CLOSURE, path.start_with?(".github/cf-prod/") ? ".github/cf-prod/scripts/**" : path
+    end
+    assert_empty ChangeAutopilot.never_waived([ ".github/cf-prod-approval-credentials.json.bak", ".github/cf-prod/README.md" ])
+  end
+
+  def test_the_stale_remote_receipt_entry_is_gone
+    refute_includes ChangeAutopilot::NEVER_WAIVED, "scripts/change_remote_receipt.rb"
+    assert_empty ChangeAutopilot.never_waived([ "scripts/change_remote_receipt.rb" ])
+  end
+
   # In a repo with an admin_bypass block the list pins its files as carve-outs,
   # whatever carve_out_paths says.
   def test_a_never_waived_file_the_policy_does_not_list_is_pinned
@@ -972,9 +989,9 @@ class ChangeAutopilotTest < Minitest::Test
     record(attrs(scope: %w[carve_out]))
     dir = File.join(@home, "fx")
     FileUtils.mkdir_p(dir)
-    policy = GOVERNED_CHANGE_MD.sub("change_policy:\n", "change_policy:\n  admin_bypass:\n    carve_out_paths: [scripts/change_remote_receipt.rb]\n")
+    policy = GOVERNED_CHANGE_MD.sub("change_policy:\n", "change_policy:\n  admin_bypass:\n    carve_out_paths: [scripts/required_ci.rb]\n")
     fx = build_pr_fixture(dir, base: { "CHANGE.md" => policy, "apps/portal/CHANGE.app.yml" => "a: 1\n" },
-                               pr_files: { "scripts/change_remote_receipt.rb" => "x\n" })
+                               pr_files: { "scripts/required_ci.rb" => "x\n" })
     status, err = ask_carve_out(fx)
     assert_equal 0, status, err
     assert_tap "requested", nil
