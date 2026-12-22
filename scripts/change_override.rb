@@ -42,7 +42,7 @@ module ChangeOverride
   module_function
 
   def run(argv, stdin: $stdin, stdout: $stdout, stderr: $stderr, console: :default, authority: :default, io: {})
-    sha, reason, profile, remote, scope = parse_args(argv, stderr)
+    sha, reason, profile, remote, scope, listed_id = parse_args(argv, stderr)
     return 1 unless sha
     return 1 unless remote ? long_reason?(reason, stderr) : real_terminal?(stdin, stderr)
     return 1 if scope && !remote && !scoped_remote_only(stderr)
@@ -54,7 +54,8 @@ module ChangeOverride
     end
     return 1 unless enrolled?(stderr)
 
-    store = remote && ApprovalConsole::Route.store(Dir.pwd, authority: authority)
+    store = remote && routed_store(Dir.pwd, authority, listed_id, stderr)
+    return 1 if remote && !store
     return unenrolled(store, stderr) if store && store.unenrolled_reason
     client = remote && console_client(console, store, stdin, stderr)
     return 1 if remote && !client && !stdin.tty?
@@ -115,8 +116,14 @@ module ChangeOverride
     false
   end
 
-  # The console client, or nil: a real terminal falls back to the TOTP path,
-  # anything else is refused.
+  # The store bound to the one listed console to ask, or nil once refused.
+  def routed_store(root, authority, approver, stderr)
+    ApprovalConsole::Route.store(root, authority: authority, approver: approver)
+  rescue ApprovalConsole::Route::Refused => e
+    stderr.puts "[change] refusing: #{e.message}; nothing recorded."
+    nil
+  end
+
   # The repo pins a console this machine is not enrolled on: refused before
   # the phone is asked.
   def unenrolled(store, stderr)
@@ -124,6 +131,8 @@ module ChangeOverride
     1
   end
 
+  # The console client, or nil: a real terminal falls back to the TOTP path,
+  # anything else is refused.
   def console_client(console, store, stdin, stderr)
     client = console == :default ? ApprovalConsole::Client.for(store) : console
     return client if client
@@ -192,7 +201,9 @@ module ChangeOverride
     profile = nil
     remote = false
     scope = nil
+    listed_id = nil
     OptionParser.new do |o|
+      o.on('--approver ID') { |value| listed_id = value }
       o.on('--remote') { remote = true }
       o.on('--scope SCOPE', ApprovalConsole::Canonical::SCOPES) { |value| scope = value }
       o.on('--reason REASON') { |value| reason = value }
@@ -201,10 +212,10 @@ module ChangeOverride
     sha = args.first
 
     if sha.to_s.empty? || reason.to_s.empty?
-      stderr.puts 'usage: change_override.rb <sha> --reason "<why>" [--profile NAME] [--remote [--scope merge|tag]]'
+      stderr.puts 'usage: change_override.rb <sha> --reason "<why>" [--profile NAME] [--remote [--scope merge|tag] [--approver ID]]'
       return [ nil, nil, nil, false, nil ]
     end
-    [ sha, reason, profile, remote, scope ]
+    [ sha, reason, profile, remote, scope, listed_id ]
   end
 end
 

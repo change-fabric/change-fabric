@@ -86,6 +86,7 @@ class SecretsReadGuardTest < Minitest::Test
   def test_approval_console_human_verbs_are_denied_to_agents
     cli = "~/.claude/cf/bin/approval_console.rb"
     [ "ruby #{cli} totp-enroll", "ruby #{cli} enroll --url https://x.invalid", "ruby #{cli} unlock", "ruby #{cli} revoke",
+      "ruby #{cli} export-prod-pins --approver a",
       "ruby #{cli} verify abc --write", "cd /tmp && ruby #{cli} totp-enroll", "ruby #{cli} totp-enroll --rotate",
       "ruby #{cli} --quiet unlock", "bash -c 'ruby #{cli} totp-enroll'", "ruby #{cli} 'unterminated" ].each do |cmd|
       assert_equal "deny", decide("Bash", "command" => cmd), cmd

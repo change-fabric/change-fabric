@@ -77,9 +77,10 @@ module ChangeProdRecovery
 
   def refuse(reason) = Result.new(ok: false, reason: reason, required: true)
 
-  # statements: [{sql_sha256, kind, estimated_rows, actual_rows}].
-  def audit_record(request_id:, autopilot_id:, op:, statements:, artifact:, result:)
-    { 'protocol' => AUDIT_PROTOCOL, 'request_id' => request_id, 'autopilot_id' => autopilot_id, 'op' => op,
+  # statements: [{sql_sha256, kind, estimated_rows, actual_rows}]. approver: the
+  # id ChangeProdGate derived (Result#approver).
+  def audit_record(request_id:, autopilot_id:, approver:, op:, statements:, artifact:, result:)
+    { 'protocol' => AUDIT_PROTOCOL, 'request_id' => request_id, 'autopilot_id' => autopilot_id, 'approver' => approver, 'op' => op,
       'statements' => statements.map { |statement| audit_statement(statement) }, 'artifact' => artifact, 'result' => result.to_s }
   end
 

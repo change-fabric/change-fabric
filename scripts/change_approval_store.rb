@@ -38,7 +38,7 @@ class ChangeApprovalStore
   # optional `proof` (see scripts/approval_console) rides on each added entry;
   # ChangeGateCheck verifies it. `policy_sha` is the authoritative policy
   # commit the Recorder checked the proof against.
-  def record(steps:, by:, proof: nil, policy_sha: nil)
+  def record(steps:, by:, approver: nil, proof: nil, policy_sha: nil)
     return if @sha.empty?
 
     now = Time.now.utc.iso8601
@@ -49,6 +49,7 @@ class ChangeApprovalStore
     known = existing.map { |entry| [ entry['step'], normalize(entry['digest']) ] }
     added = steps.reject { |step, digest| known.include?([ step, normalize(digest) ]) }.map do |step, digest|
       entry = { 'step' => step, 'digest' => digest, 'at' => now, 'by' => by.to_s }
+      entry['approver'] = approver if approver
       entry['proof'] = proof if proof
       entry['policy_sha'] = policy_sha if policy_sha
       entry

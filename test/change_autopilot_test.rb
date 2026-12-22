@@ -84,8 +84,8 @@ class ChangeAutopilotTest < Minitest::Test
     assert_empty seen
   end
 
-  def autopilot(at: @now, pins: authoritative_pins, store: @store, autopilots: ChangeAutopilotStore.new)
-    ChangeAutopilot.new(project: @project, store: store, now: at, pins: pins, autopilots: autopilots)
+  def autopilot(at: @now, approvers: approvers_for(authoritative_pins), store: @store, autopilots: ChangeAutopilotStore.new)
+    ChangeAutopilot.new(project: @project, store: store, now: at, approvers: approvers, autopilots: autopilots)
   end
 
   def stored_file = Dir.glob(File.join(@home, ".claude", "cf", "change", "autopilot", "*.json")).first
@@ -147,8 +147,8 @@ class ChangeAutopilotTest < Minitest::Test
 
   def test_bad_or_missing_pins_cover_nothing
     record
-    refute autopilot(pins: authoritative_pins.merge("receipt_key_fingerprint" => "0" * 64)).covers?("review")
-    refute autopilot(pins: nil).covers?("review")
+    refute autopilot(approvers: approvers_for(authoritative_pins.merge("receipt_key_fingerprint" => "0" * 64))).covers?("review")
+    refute autopilot(approvers: nil).covers?("review")
   end
 
   def test_expiry_is_lazy_and_exact
@@ -186,7 +186,7 @@ class ChangeAutopilotTest < Minitest::Test
     assert_equal [ id ], autopilot.unannounced.map { |row| row["id"] }
     assert_equal "pilot", autopilot.unannounced.first["reason"]
     # Another repo does not see it.
-    assert_empty ChangeAutopilot.new(project: File.join(@home, "other"), store: @store, now: @now, pins: authoritative_pins,
+    assert_empty ChangeAutopilot.new(project: File.join(@home, "other"), store: @store, now: @now, approvers: approvers_for(authoritative_pins),
                                      project_id: "repo:github.com/acme/other").unannounced
     autopilot.told!(id)
     assert_empty autopilot.unannounced
@@ -328,6 +328,15 @@ class ChangeAutopilotTest < Minitest::Test
     2.times { autopilot.waive!("review", guard: "review_gate") }
     autopilot.waive!("run_script", guard: "runner")
     id
+  end
+
+  def test_a_window_and_its_waiver_carry_the_derived_approver
+    record
+    window = autopilot.active.fetch(0)
+    assert_equal "default", window.approver
+    autopilot.waive!("review", guard: "review_gate")
+    assert_equal "default", autopilot.ledger(window.id).last["approver"]
+    assert_equal "default", autopilot.report(window.id)["approver"]
   end
 
   def test_report_prints_gates_waivers_chain_and_tap_counts_for_a_fixture_window
@@ -658,7 +667,7 @@ class ChangeAutopilotTest < Minitest::Test
     run = lambda do
       out = StringIO.new
       err = StringIO.new
-      io = { client: client, clock: -> { @now }, authority: authority, autopilot_pins: authoritative_pins }
+      io = { client: client, clock: -> { @now }, authority: authority, autopilot_approvers: approvers_for(authoritative_pins) }
       code = ApprovalConsoleCli.run(argv, stdin: StringIO.new, stdout: out, stderr: err, env: {}, store: @store, now: @now, io: io)
       [ code, out.string, err.string ]
     end
@@ -796,7 +805,7 @@ class ChangeAutopilotTest < Minitest::Test
     FileUtils.mkdir_p(File.dirname(guard))
     File.write(guard, "")
     err = StringIO.new
-    io = { client: client, clock: -> { @now }, autopilot_pins: authoritative_pins, ready_bar: ->(*, **) { [] } }.merge(io)
+    io = { client: client, clock: -> { @now }, autopilot_approvers: approvers_for(authoritative_pins), ready_bar: ->(*, **) { [] } }.merge(io)
     status = ApprovalConsoleCli.run([ "request", "--type", type, "--no-wait", "--sha", sha, "--repo", @project ] + args,
                                     stdin: StringIO.new, stdout: StringIO.new, stderr: err, env: {}, store: @store,
                                     parents: -> { [] }, io: io)

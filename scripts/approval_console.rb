@@ -40,15 +40,17 @@ require_relative 'tap_ledger'
 #   status       enrollment, every console, the console profile, the install version, fence, lockout, sync queue and host health
 #   preflight    the checks `request --type autopilot` runs, one line each, read-only
 #
-# One machine can be enrolled on several consoles. request, wait, record,
-# sync, verify and status use the console the repo's authoritative
-# approval_pins.rp_id names (--repo, default the cwd), or the default (most
-# recently enrolled) one for a repo with no pins; wait and record first use
-# the console the request was sent to.
+# One machine can be enrolled on several consoles. Each verb uses one of the
+# consoles the repo's authoritative approvers (or legacy approval_pins) list
+# (--repo, default the cwd): the default (most recently enrolled) one when it
+# is listed, else the only listed one enrolled here. With several, `request`,
+# `sync`, `status` and `preflight` need --approver ID. A repo that lists none
+# uses the default. wait and record use the console the request was sent to.
 #   migrate      move a single-console enrollment into the per-console layout
 #   unlock       refused: needs a passkey approval not offered yet
+#   export-prod-pins  print this console's approver entry for the prod runner's credentials file
 #
-# `totp-enroll`, `enroll`, `migrate` and `unlock` refuse without a real TTY and inside an
+# `totp-enroll`, `enroll`, `migrate`, `unlock` and `export-prod-pins` refuse without a real TTY and inside an
 # agent harness. The others never print a secret, so agents may run them: an
 # agent asks for an approval with `request`, and the human answers on the
 # phone. As elsewhere in this repo the guards are friction, not a sandbox.
@@ -79,13 +81,14 @@ module ApprovalConsoleCli
     when 'preflight' then preflight(argv.drop(1), ctx)
     when 'migrate' then migrate(ctx)
     when 'unlock' then unlock(store, stdin, stderr, env, parents)
+    when 'export-prod-pins' then ProdPins.run(argv.drop(1), ctx)
     else usage(stderr)
     end
   end
 
   # `repo_pin` and `repo_authority` are what route! read for the repo, kept so
   # every later check uses that same read.
-  Context = Struct.new(:stdin, :stdout, :stderr, :env, :store, :tty_open, :parents, :io, :repo_pin, :repo_authority, keyword_init: true) do
+  Context = Struct.new(:stdin, :stdout, :stderr, :env, :store, :tty_open, :parents, :io, :repo_pin, :repo_authority, :repo_listed, keyword_init: true) do
     def client = io.key?(:client) ? io[:client] : ApprovalConsole::Client.for(store)
     def sleeper = io[:sleeper] || ->(seconds) { sleep(seconds) }
     def clock = io[:clock] || -> { Time.now }
@@ -93,16 +96,27 @@ module ApprovalConsoleCli
   end
 
   # Binds ctx.store to the console a request was sent to, else to the one
-  # the repo at `root` pins. Returns a refusal when that console is not
-  # enrolled here.
-  def route!(ctx, root, request_id: nil, authority: ctx.authority)
+  # Route picks from the approvers of the repo at `root`. Returns a refusal
+  # when there is no such console, or it is not enrolled here.
+  def route!(ctx, root, request_id: nil, authority: ctx.authority, approver: nil)
     rp = request_id && ctx.store.request_console(request_id)
     unless rp
       ctx.repo_authority = resolve_authority(root, authority)
-      rp = ctx.repo_pin = ApprovalConsole::Route.rp_id(root, authority: ctx.repo_authority)
+      ctx.repo_listed = repo_listed(ctx.repo_authority)
+      rp = ApprovalConsole::Route.rp_id(root, authority: ctx.repo_authority, approver: approver, local: ctx.store)
+      ctx.repo_pin = rp
     end
     ctx.store = ctx.store.for_console(rp) if rp
     ctx.store.unenrolled_reason
+  rescue ApprovalConsole::Route::Refused => e
+    e.message
+  end
+
+  # The rpIds the repo's policy lists as approvers, [] when none or unreadable.
+  def repo_listed(authority)
+    authority.respond_to?(:policy) && authority.policy ? authority.policy.approvers.map(&:rp_id) : []
+  rescue ChangePolicy::Unreadable, ChangePolicy::InvalidApprovers
+    []
   end
 
   # The repo's authoritative policy, or nil when it cannot be read (the repo
@@ -113,18 +127,19 @@ module ApprovalConsoleCli
     nil
   end
 
-  # [routed rpId, repo pin, match]: the rpId the routed console's enrolled
-  # record names, and the repo's approval_pins.rp_id. No pin always matches.
+  # [routed rpId, listed rpIds, match]: the rpId the routed console's enrolled
+  # record names, and the rpIds the repo lists. An empty list always matches.
   def console_profile(ctx)
     routed = ctx.store.console_config['rp_id']
-    [ routed, ctx.repo_pin, ctx.repo_pin.nil? || routed == ctx.repo_pin ]
+    listed = ctx.repo_listed || []
+    [ routed, listed, listed.empty? || listed.include?(routed) ]
   end
 
-  # A tap on a console the repo does not pin approves nothing: every gate
-  # checks the receipt against the repo's pins.
+  # A tap on a console the repo does not list approves nothing: every gate
+  # checks the receipt against the repo's approvers.
   def profile_refusal(ctx)
-    routed, pin, match = console_profile(ctx)
-    "this machine routes to #{routed || 'no console'}, the repo pins #{pin}; enroll or route the repo's console first" unless match
+    routed, listed, match = console_profile(ctx)
+    "this machine routes to #{routed || 'no console'}, the repo lists #{listed.join(', ')}; enroll or route the repo's console first" unless match
   end
 
   def repo_opt(args)
@@ -133,12 +148,23 @@ module ApprovalConsoleCli
     root
   end
 
+  # Routes `status` and `sync`: { repo:, approver: } from their options.
+  def route_opts(args)
+    opts = { repo: Dir.pwd }
+    OptionParser.new do |o|
+      o.on('--repo PATH') { |value| opts[:repo] = File.expand_path(value) }
+      o.on('--approver ID') { |value| opts[:approver] = value }
+    end.parse(args)
+    opts
+  end
+
   def usage(stderr)
     stderr.puts 'usage: approval_console.rb totp-enroll | enroll --url URL --profile NAME | ' \
                 'request --type carve-out|release|override|run-script|grant|autopilot [--summary TEXT] [--expires 8h|ISO --scope a,b (grant, autopilot) [--release-tags skills,spec (autopilot with release)] | --renew AUTOPILOT_ID (autopilot)] [--script PATH --title TEXT [--account ID]] [--pr-url URL [--bind-patch]] [--tag TAG] ' \
-                '[--reason TEXT] [--no-ready-check --reason TEXT (carve-out, release)] [--scope merge|tag] [--profile NAME] [--sha SHA] [--no-wait] [-- argv...] | ' \
-                'wait <request_id> [--repo PATH] | record <request_id> [--repo PATH] [--rerequest-once] | sync [--repo PATH] | ' \
-                'verify <sha> [--repo PATH] [--profile NAME] | status [--repo PATH] | preflight --type autopilot --scope LIST [--repo PATH] | migrate | unlock'
+                '[--reason TEXT] [--no-ready-check --reason TEXT (carve-out, release)] [--scope merge|tag] [--profile NAME] [--approver ID] [--sha SHA] [--no-wait] [-- argv...] | ' \
+                'wait <request_id> [--repo PATH] | record <request_id> [--repo PATH] [--rerequest-once] | sync [--repo PATH] [--approver ID] | ' \
+                'verify <sha> [--repo PATH] [--profile NAME] | status [--repo PATH] [--approver ID] | preflight --type autopilot --scope LIST [--repo PATH] [--approver ID] | migrate | unlock | ' \
+                'export-prod-pins --approver ID [--rp-id RP_ID]'
     1
   end
 
@@ -159,7 +185,7 @@ module ApprovalConsoleCli
   def request(args, ctx)
     opts = parse_request(args, ctx.stderr) or return 1
     opts[:now] = ctx.clock.call
-    unrouted = route!(ctx, File.expand_path(opts[:repo] || Dir.pwd))
+    unrouted = route!(ctx, File.expand_path(opts[:repo] || Dir.pwd), approver: opts[:approver])
     return refuse(ctx.stderr, 'request', unrouted) if unrouted
 
     refusal = resolve_renewal(opts, ctx) || request_refusal(opts, ctx)
@@ -268,6 +294,7 @@ module ApprovalConsoleCli
       o.on('--release-tags FAMILIES') { |value| opts[:release_tags] = value }
       o.on('--profile NAME') { |value| opts[:profile] = value }
       o.on('--repo PATH') { |value| opts[:repo] = value }
+      o.on('--approver ID') { |value| opts[:approver] = value }
       o.on('--ttl SECONDS', Integer) { |value| opts[:ttl] = value }
       o.on('--bind-patch') { opts[:bind_patch] = true }
       o.on('--no-wait') { opts[:no_wait] = true }
@@ -361,7 +388,7 @@ module ApprovalConsoleCli
 
     autopilot = opts[:autopilot] || ctx.io[:autopilot] ||
                 ChangeAutopilot.new(project: File.expand_path(opts[:repo] || Dir.pwd), store: ctx.store, now: opts[:now],
-                                    pins: ctx.io.fetch(:autopilot_pins, :authoritative))
+                                    approvers: ctx.io.fetch(:autopilot_approvers, :authoritative))
     window = covering_window(opts, autopilot, ctx) or return
     opts[:covered_by] = window.id
     "already covered by autopilot #{window.id[0, 12]} (#{window.scope_list.join(', ')}) until #{window.expires_at.utc.iso8601}; " \
@@ -545,7 +572,7 @@ module ApprovalConsoleCli
 
     root = File.expand_path(opts[:repo] || Dir.pwd)
     autopilot = ctx.io[:autopilot] ||
-                ChangeAutopilot.new(project: root, store: ctx.store, now: opts[:now], pins: ctx.io.fetch(:autopilot_pins, :authoritative))
+                ChangeAutopilot.new(project: root, store: ctx.store, now: opts[:now], approvers: ctx.io.fetch(:autopilot_approvers, :authoritative))
     renewals = begin
       autopilot.renewals
     rescue StandardError => e
@@ -975,7 +1002,8 @@ module ApprovalConsoleCli
   end
 
   def sync(args, ctx)
-    unrouted = route!(ctx, repo_opt(args.dup))
+    opts = route_opts(args)
+    unrouted = route!(ctx, opts[:repo], approver: opts[:approver])
     return refuse(ctx.stderr, 'sync', unrouted) if unrouted
     return refuse(ctx.stderr, 'sync', 'no console is configured') unless ctx.client
     return refuse(ctx.stderr, 'sync', 'this machine has no TOTP seed') unless ctx.store.enrolled?
@@ -1006,6 +1034,8 @@ module ApprovalConsoleCli
     ctx.stdout.puts "console: #{unrouted}" if unrouted
 
     report_proofs(sha, root, profile, ctx)
+  rescue ChangePolicy::InvalidApprovers => e
+    refuse(ctx.stderr, 'verify', e.message, code: 1)
   end
 
   def git_rev(root, ref)
@@ -1026,9 +1056,9 @@ module ApprovalConsoleCli
     entries = ChangeApprovalStore.new(sha).entries
     override = ChangeOverrideStore.new(sha, profile: profile).read
     failed = false
-    pins = ChangePolicy.for_repo(root)&.approval_pins
+    approvers = ChangePolicy.for_repo(root)&.approvers
     %w[passkey remote local].each do |level|
-      check = ApprovalConsole::ProofCheck.new(level: level, store: ctx.store, pins: pins)
+      check = ApprovalConsole::ProofCheck.new(level: level, store: ctx.store, approvers: approvers)
       problems = [ entries.empty? ? nil : check.approvals_problem(entries, repo: repo, sha: sha),
                    override_report(check, override, repo: repo, sha: sha, profile: profile) ].compact
       ctx.stdout.puts "#{level}: #{problems.empty? ? 'pass' : problems.join('; ')}"
@@ -1097,10 +1127,11 @@ module ApprovalConsoleCli
       o.on('--type TYPE') { |value| opts[:type] = value }
       o.on('--scope LIST') { |value| opts[:scope] = value }
       o.on('--repo PATH') { |value| opts[:repo] = value }
+      o.on('--approver ID') { |value| opts[:approver] = value }
     end.parse!(args.dup)
     return usage(ctx.stderr) unless opts[:type] == 'autopilot'
 
-    unrouted = route!(ctx, File.expand_path(opts[:repo] || Dir.pwd))
+    unrouted = route!(ctx, File.expand_path(opts[:repo] || Dir.pwd), approver: opts[:approver])
     checks = { 'scope' => autopilot_scope_refusal(opts), 'release' => release_scope_refusal(opts, ctx),
                'console profile' => unrouted || profile_refusal(ctx) }
     checks.each { |name, problem| ctx.stdout.puts "#{name}: #{problem ? "refused: #{problem}" : 'ok'}" }
@@ -1110,7 +1141,10 @@ module ApprovalConsoleCli
   end
 
   def status(args, ctx, now)
-    unrouted = route!(ctx, repo_opt(args.dup))
+    opts = route_opts(args)
+    unrouted = route!(ctx, opts[:repo], approver: opts[:approver])
+    return refuse(ctx.stderr, 'status', unrouted) if unrouted && opts[:approver]
+
     store = ctx.store
     stdout = ctx.stdout
     info = store.status(now: now)
@@ -1120,28 +1154,37 @@ module ApprovalConsoleCli
     stdout.puts "last accepted step: #{info[:last_step] || 'none'}"
     stdout.puts "locked until: #{info[:locked_until].iso8601}" if info[:locked_until]
     stdout.puts "console: #{unrouted || (info[:console_configured] ? store.base_url : 'not configured (terminal only)')}"
-    routed, pin, match = console_profile(ctx)
-    stdout.puts "console profile: #{routed || 'none'} (repo pin #{pin || 'none'}) #{match ? 'match' : 'MISMATCH'}"
+    routed, listed, match = console_profile(ctx)
+    stdout.puts "console profile: #{routed || 'none'} (repo pin #{listed.empty? ? 'none' : listed.join(', ')}) #{match ? 'match' : 'MISMATCH'}"
     stdout.puts CfVersionCheck.line(home: Dir.home, now: now, ls_remote: ctx.io.fetch(:ls_remote) { CfVersionCheck.method(:ls_remote) })
     stdout.puts "pending sync: #{info[:pending]}"
     stdout.puts "conflicts: #{info[:conflicts]}" if info[:conflicts].positive?
-    consoles_report(store, info, stdout)
+    consoles_report(store, info, stdout, approver_labels(ctx))
     stdout.puts "host: #{report.degraded? ? "degraded (#{report.reasons.join('; ')}); prod-op, carve-out, money, release and override are refused" : 'ok'}"
     0
   rescue OptionParser::ParseError
     usage(ctx.stderr)
   end
 
-  # One line per enrolled console: rpId, URL and queue, marking the default
-  # and the one this repo uses.
-  def consoles_report(store, info, stdout)
+  # { rpId => approver id } as the repo lists them; display only.
+  def approver_labels(ctx)
+    ctx.repo_authority&.policy&.approvers.to_a.to_h { |entry| [ entry.rp_id, entry.id ] }
+  rescue ChangePolicy::InvalidApprovers
+    {}
+  end
+
+  # One line per enrolled console: rpId, URL and queue, marking the default,
+  # the one this repo uses and the listed approver id.
+  def consoles_report(store, info, stdout, labels = {})
     return if info[:consoles].empty?
 
     stdout.puts "consoles: #{info[:consoles].size}"
     info[:consoles].each do |rp|
       view = store.for_console(rp)
-      marks = [ (rp == info[:default_console] ? 'default' : nil), (rp == store.console_id ? 'this repo' : nil) ].compact
+      marks = [ (rp == info[:default_console] ? 'default' : nil), (rp == store.console_id ? 'this repo' : nil),
+                ([ nil, 'default' ].include?(labels[rp]) ? nil : "approver #{labels[rp]}") ].compact
       stdout.puts "  #{rp} #{view.base_url} pending #{view.unsynced.size}#{marks.empty? ? '' : " (#{marks.join(', ')})"}"
+      stdout.puts "    receipt key #{ApprovalConsole::LocalStore.key_fingerprint(view.pins['receipt_public_key']) || 'unreadable'}"
     end
   end
 
@@ -1218,5 +1261,6 @@ module ApprovalConsoleCli
 end
 
 require_relative 'approval_console/enroll'
+require_relative 'approval_console/prod_pins'
 
 exit(ApprovalConsoleCli.run(ARGV)) if __FILE__ == $PROGRAM_NAME

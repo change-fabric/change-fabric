@@ -10,8 +10,8 @@ require_relative 'change_receipt_store'
 class ChangeGrantStore < ChangeReceiptStore
   DIR = 'grants'
 
-  def record(repo:, grant_id:, proof:, policy_sha:, recorded_by:)
-    write({ repo: repo, grant_id: grant_id }, proof: proof, policy_sha: policy_sha, recorded_by: recorded_by)
+  def record(repo:, grant_id:, proof:, policy_sha:, recorded_by:, approver: nil)
+    write({ repo: repo, grant_id: grant_id }, proof: proof, policy_sha: policy_sha, recorded_by: recorded_by, approver: approver)
   end
 
   def lookup(repo:, grant_id:) = read(repo: repo, grant_id: grant_id)

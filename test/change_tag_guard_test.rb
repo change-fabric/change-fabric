@@ -156,15 +156,28 @@ class ChangeTagGuardTest < Minitest::Test
     assert_nil release_verdict("git push origin refs/tags/skills/v1.0.0")
   end
 
-  # 0.41.0: an approvers-only policy is never read as unpinned.
-  def test_an_approvers_only_policy_denies_a_phone_approved_release
+  # 0.41.0: a listed approver's release tap passes; an unlisted console's does not.
+  def test_an_approvers_policy_accepts_only_a_listed_console
     start_phone_console
-    write_change_md(passkey_policy.sub("approval_pins:\n", "approvers:\n    - id: a\n").gsub("    receipt_key", "      receipt_key")
-                                  .gsub("    rp_id", "      rp_id"))
+    { "evil.example.com" => false, HOST => true }.each do |rp, allowed|
+      write_change_md(passkey_policy.sub("approval_pins:\n", "approvers:\n    - id: a\n").gsub("    receipt_key", "      receipt_key")
+                                    .gsub("    rp_id", "      rp_id").sub("rp_id: #{HOST}", "rp_id: #{rp}"))
+      git("tag", "-f", "skills/v1.0.0")
+      record_pass
+      approve_release
+      verdict = release_verdict
+      assert_equal allowed, verdict.nil?, rp
+      assert_match(/not a listed approver/, verdict) unless allowed
+    end
+  end
+
+  def test_broken_approvers_refuse_protected_tags_only
+    start_phone_console
+    write_change_md(passkey_policy.sub("  promotion:", "  approvers: []\n  promotion:"))
     git("tag", "skills/v1.0.0")
-    record_pass
-    approve_release
-    refute_nil release_verdict
+    git("tag", "notes-1")
+    assert_match(/approvals cannot be checked/, release_verdict)
+    assert_nil release_verdict("git push origin notes-1")
   end
 
   def test_the_release_approval_binds_the_exact_commit

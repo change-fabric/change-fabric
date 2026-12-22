@@ -41,6 +41,13 @@ agent_smoke_test.rb:
   weight_s: 0.1
   covers: []
   note: 'machine_global: home'
+approval_console_approvers_e2e_test.rb:
+  system: approval
+  resources: [machine_global]
+  lane: serial
+  weight_s: 2
+  covers: [scripts/approval_console.rb, scripts/approval_console/route.rb, scripts/approval_console/proof_check.rb, scripts/cf_run_approved.rb, scripts/change_autopilot.rb, scripts/change_merge_guard.rb, scripts/change_tag_guard.rb, scripts/change_prod_gate.rb]
+  note: 'machine_global: home, creds'
 approval_console_bind_patch_test.rb:
   system: approval
   resources: [subprocess, machine_global]
@@ -73,6 +80,13 @@ approval_console_cli_test.rb:
   weight_s: 21.9
   covers: [scripts/approval_console.rb, scripts/approval_console/terminal_prompt.rb, scripts/pulse_grants.rb]
   note: 'machine_global: home, creds'
+approval_console_export_prod_pins_test.rb:
+  system: approval
+  resources: [machine_global]
+  lane: serial
+  weight_s: 0.7
+  covers: [scripts/approval_console.rb, scripts/approval_console/prod_pins.rb, scripts/change_prod_gate.rb]
+  note: 'machine_global: home, creds'
 approval_console_lambda_test.rb:
   system: approval
   resources: [machine_global]
@@ -80,6 +94,13 @@ approval_console_lambda_test.rb:
   weight_s: 0.2
   covers: [scripts/change_pr_facts.rb]
   note: 'machine_global: creds'
+approval_console_multi_approver_test.rb:
+  system: approval
+  resources: [machine_global]
+  lane: serial
+  weight_s: 2
+  covers: [scripts/approval_console/proof_check.rb, scripts/approval_console/local_store.rb, scripts/change_gate_check.rb]
+  note: 'machine_global: home, creds'
 approval_console_multi_console_test.rb:
   system: approval
   resources: [machine_global]

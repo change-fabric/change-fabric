@@ -368,13 +368,13 @@ module ChangeTrust
     policy = authority.policy
     return {} unless policy
 
-    check = ApprovalConsole::ProofCheck.new(level: policy.require_approval_proof, pins: policy.approval_pins,
+    check = ApprovalConsole::ProofCheck.new(level: policy.require_approval_proof, approvers: policy.approvers,
                                             **{ store: proof_store }.compact)
     repo = CfProjectIdentity.for(root).id
     approvals = entries.empty? ? nil : check.approvals_problem(entries, repo: repo, sha: head_sha)
     { approvals: approvals && "#{approvals}; no approval counts (policy #{authority.policy_sha.to_s[0, 12]})",
       override: override && override_problem(check, override, repo, head_sha, profile) }
-  rescue ChangePolicy::ApproversRequireMultiPin, ChangePolicy::InvalidApprovers => e
+  rescue ChangePolicy::InvalidApprovers => e
     { approvals: "#{e.message}; no approval counts", override: override && e.message }
   end
 

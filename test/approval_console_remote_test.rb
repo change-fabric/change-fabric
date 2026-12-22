@@ -305,7 +305,7 @@ class ApprovalConsoleRemoteTest < Minitest::Test
   end
 
   def test_malformed_step_proofs_are_refused_not_skipped
-    check = ApprovalConsole::ProofCheck.new(level: nil, store: @store)
+    check = ApprovalConsole::ProofCheck.new(level: nil, approvers: [], store: @store)
     [ "not an object", { "kind" => "totp-terminal" } ].each do |proof|
       entries = [ { "step" => "boot.up", "digest" => "a" * 64, "proof" => proof } ]
       assert_match(/malformed/, check.approvals_problem(entries, repo: repo_id, sha: SHA), proof.inspect)
@@ -349,7 +349,7 @@ class ApprovalConsoleRemoteTest < Minitest::Test
     result, = remote_approve(step_attrs)
     digest = Canonical.step_digest("run" => "echo hi")
     ChangeApprovalStore.new(SHA).record(steps: [ [ "boot.up", digest ] ], by: "t", proof: result.proof)
-    check = ApprovalConsole::ProofCheck.new(level: "remote", store: @store)
+    check = ApprovalConsole::ProofCheck.new(level: "remote", approvers: [], store: @store)
     assert_nil check.approvals_problem(ChangeApprovalStore.new(SHA).entries, repo: repo_id, sha: SHA)
 
     ChangeApprovalStore.new(SHA).record(steps: [ [ "boot.down", "f" * 64 ] ], by: "t", proof: result.proof)
@@ -365,8 +365,12 @@ class ApprovalConsoleRemoteTest < Minitest::Test
     { "receipt_key_fingerprint" => fingerprint, "rp_id" => rp_id }
   end
 
+  def approvers_for(pins)
+    pins ? [ ChangePolicy::Approver.new(id: "default", **pins.transform_keys(&:to_sym)) ] : []
+  end
+
   def passkey_check(pins: authoritative_pins, at: @now + 60)
-    ApprovalConsole::ProofCheck.new(level: "passkey", store: @store, pins: pins, now: at)
+    ApprovalConsole::ProofCheck.new(level: "passkey", store: @store, approvers: approvers_for(pins), now: at)
   end
 
   def phone_override(reason: LONG_REASON)
@@ -435,7 +439,7 @@ class ApprovalConsoleRemoteTest < Minitest::Test
     record = phone_override
     ChangeOverrideStore.new(SHA).record(reason: record["reason"], recorded_by: "t", proof: record["proof"])
     wrong = ChangeGateCheck.new(sha: SHA, profile: nil, root: @repo, proof_level: "passkey", proof_store: @store,
-                                proof_pins: authoritative_pins(rp_id: "evil.example.com"))
+                                proof_approvers: approvers_for(authoritative_pins(rp_id: "evil.example.com")))
     refute wrong.overridden?
     assert_match(/rpId pin/, wrong.trust_clause)
   end
@@ -447,7 +451,7 @@ class ApprovalConsoleRemoteTest < Minitest::Test
     original = Time.method(:now)
     Time.define_singleton_method(:now) { |*| at }
     gate = ChangeGateCheck.new(sha: SHA, profile: profile, root: @repo, proof_level: "passkey", proof_store: @store,
-                               proof_pins: authoritative_pins, scope: scope)
+                               proof_approvers: approvers_for(authoritative_pins), scope: scope)
     gate.overridden?
     gate
   ensure

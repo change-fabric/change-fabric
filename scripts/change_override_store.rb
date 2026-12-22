@@ -29,7 +29,7 @@ class ChangeOverrideStore < ChangeShaRecord
   # An optional `proof` (see scripts/approval_console) is stored beside the
   # reason; ChangeGateCheck verifies it. `policy_sha` is the authoritative
   # policy commit the Recorder checked the proof against.
-  def record(reason:, recorded_by:, proof: nil, policy_sha: nil)
+  def record(reason:, recorded_by:, approver: nil, proof: nil, policy_sha: nil)
     payload = {
       'sha' => @sha,
       'profile' => @profile,
@@ -37,6 +37,7 @@ class ChangeOverrideStore < ChangeShaRecord
       'recorded_by' => recorded_by.to_s,
       'recorded_at' => Time.now.utc.iso8601
     }
+    payload['approver'] = approver if approver
     payload['scope'] = @scope if @scope
     payload['proof'] = proof if proof
     payload['policy_sha'] = policy_sha if policy_sha

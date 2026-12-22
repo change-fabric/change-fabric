@@ -280,14 +280,26 @@ class ChangeApproveRemoteTest < Minitest::Test
     assert_empty ChangeApprovalStore.new(@sha).approvals
   end
 
-  # 0.41.0: an approvers-only policy is never read as unpinned.
-  def test_remote_refuses_an_approvers_only_policy
-    begin
-      status, = approve([ @sha, "--repo", @repo, "--remote" ], auth: approvers_authority)
-      refute_equal 0, status
-    rescue ChangePolicy::ApproversRequireMultiPin
-      nil
-    end
+  # Route refuses rather than guessing; that is an exit 1, never a crash.
+  def test_remote_refuses_cleanly_when_no_listed_console_can_be_routed_to
+    _status, _out, err = approve([ @sha, "--repo", @repo, "--remote" ], auth: unlisted_authority)
+    assert_match(/refusing: no listed approver console is enrolled on this machine.*nothing recorded/, err)
+    status, _out, err = approve([ @sha, "--repo", @repo, "--remote", "--approver", "nobody" ], auth: approvers_authority)
+    assert_equal 1, status
+    assert_match(/refusing: --approver nobody is not listed.*nothing recorded/, err)
+    assert_empty ChangeApprovalStore.new(@sha).approvals
+  end
+
+  def test_remote_records_through_the_approver_asked_for
+    status, _out, err = approve([ @sha, "--repo", @repo, "--remote", "--approver", "a" ], auth: approvers_authority)
+    assert_equal 0, status, err
+    assert_equal "a", ChangeApprovalStore.new(@sha).entries.first["approver"]
+  end
+
+  # 0.41.0: the phone approval records only for a listed approver.
+  def test_remote_refuses_an_unlisted_console_under_approvers
+    status, = approve([ @sha, "--repo", @repo, "--remote" ], auth: unlisted_authority)
+    refute_equal 0, status
     assert_empty ChangeApprovalStore.new(@sha).approvals
   end
 end

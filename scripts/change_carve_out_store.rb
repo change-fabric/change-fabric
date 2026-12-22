@@ -9,8 +9,8 @@ require_relative 'change_receipt_store'
 class ChangeCarveOutStore < ChangeReceiptStore
   DIR = 'carve_outs'
 
-  def record(repo:, pr:, sha:, proof:, policy_sha:, recorded_by:)
-    write({ repo: repo, pr: pr, sha: sha }, proof: proof, policy_sha: policy_sha, recorded_by: recorded_by)
+  def record(repo:, pr:, sha:, proof:, policy_sha:, recorded_by:, approver: nil)
+    write({ repo: repo, pr: pr, sha: sha }, proof: proof, policy_sha: policy_sha, recorded_by: recorded_by, approver: approver)
   end
 
   def lookup(repo:, pr:, sha:) = read(repo: repo, pr: pr, sha: sha)
@@ -18,8 +18,8 @@ class ChangeCarveOutStore < ChangeReceiptStore
   # The second key shape: repo, PR number and the fingerprint of the approved
   # diff (ChangePrFacts.patch_sha256). The record still carries the approved
   # head's receipt; the guard verifies it against the head being landed.
-  def record_patch(repo:, pr:, patch_sha256:, proof:, policy_sha:, recorded_by:)
-    write({ repo: repo, pr: pr, patch_sha256: patch_sha256 }, proof: proof, policy_sha: policy_sha, recorded_by: recorded_by)
+  def record_patch(repo:, pr:, patch_sha256:, proof:, policy_sha:, recorded_by:, approver: nil)
+    write({ repo: repo, pr: pr, patch_sha256: patch_sha256 }, proof: proof, policy_sha: policy_sha, recorded_by: recorded_by, approver: approver)
   end
 
   def lookup_patch(repo:, pr:, patch_sha256:) = read(repo: repo, pr: pr, patch_sha256: patch_sha256)

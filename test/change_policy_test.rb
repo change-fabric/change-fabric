@@ -67,7 +67,9 @@ class ChangePolicyTest < Minitest::Test
                  errors.call([ approver("Alice", "a.example.com", FP_A) ])
     assert_equal [ "change_policy.approvers[0].id must be a lowercase slug of up to 32 characters" ],
                  errors.call([ approver("a" * 33, "a.example.com", FP_A) ])
-    assert_equal [ "change_policy.approvers[0].rp_id must be a host name" ], errors.call([ approver("a", "A_B", FP_A) ])
+    [ "A_B", ".", "a..b", ".a", "a." ].each do |rp|
+      assert_equal [ "change_policy.approvers[0].rp_id must be a host name" ], errors.call([ approver("a", rp, FP_A) ]), rp
+    end
     assert_equal [ "change_policy.approvers[0].receipt_key_fingerprint must be sha256:<64 hex>" ],
                  errors.call([ approver("a", "a.example.com", "md5:x") ])
   end

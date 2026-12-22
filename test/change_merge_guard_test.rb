@@ -559,16 +559,27 @@ class ChangeMergeGuardCarveOutTest < Minitest::Test
                  JSON.parse(io.string).dig("hookSpecificOutput", "permissionDecisionReason"))
   end
 
-  # 0.41.0: an approvers-only base policy is never read as unpinned; with no
-  # verifier for it yet, even an ordinary merge denies. Both keys set denies.
-  def test_an_approvers_only_or_conflicting_base_policy_denies
+  # 0.41.0: a base policy with both keys denies even an ordinary merge; an
+  # approvers-only one leaves it alone.
+  def test_a_conflicting_base_policy_denies_and_an_approvers_only_one_reads
     entry = authoritative_pins.merge("id" => "a")
     only = ChangePolicy.new({ "approvers" => [ entry ], "promotion" => { "main" => { "require_change_pass" => false } } }, nil)
     both = ChangePolicy.new({ "approvers" => [ entry ], "approval_pins" => authoritative_pins,
                               "promotion" => { "main" => { "require_change_pass" => false } } }, nil)
-    [ only, both ].each do |base_policy|
-      refute_nil unlisted_verdict([ "README.md" ], base_policy: base_policy)
-      refute_nil unlisted_verdict([ "CHANGE.md" ], base_policy: base_policy)
+    assert_nil unlisted_verdict([ "README.md" ], base_policy: only)
+    refute_nil unlisted_verdict([ "README.md" ], base_policy: both)
+    refute_nil unlisted_verdict([ "CHANGE.md" ], base_policy: both)
+  end
+
+  def test_a_carve_out_receipt_from_an_unlisted_console_is_denied
+    approve
+    { "evil.example.com" => false, HOST => true }.each do |rp, allowed|
+      entry = authoritative_pins.merge("id" => "a", "rp_id" => rp)
+      listed = ChangePolicy.new({ "approvers" => [ entry ], "admin_bypass" => { "carve_out_paths" => [ "scripts/*guard*.rb", "CHANGE.md" ] },
+                                  "promotion" => { "main" => { "require_change_pass" => false } } }, nil)
+      reason = unlisted_verdict(CARVE, base_policy: listed)
+      assert_equal allowed, reason.nil?, rp
+      assert_match(/not a listed approver/, reason) unless allowed
     end
   end
 

@@ -139,7 +139,7 @@ class ChangeMergeGuard
     # never reached): it is the phone-approved escape hatch for both.
     return nil if ChangeGateCheck.new(sha: sha, profile: policy.profile_for(base), root: root,
                                       proof_level: policy.require_approval_proof,
-                                      proof_pins: policy.approval_pins, scope: 'merge').overridden?
+                                      proof_approvers: policy.approvers, scope: 'merge').overridden?
 
     gate = admin? ? admin_violation(policy, base, sha) : normal_violation(policy, base, sha)
     gate || ci_violation(base, sha, policy)
@@ -247,7 +247,7 @@ class ChangeMergeGuard
     expected = { 'type' => 'carve-out', 'repo' => repo, 'sha' => sha, 'profile' => signed['profile'], 'summary' => signed['summary'],
                  'pr_url' => url, 'pr_title' => signed['pr_title'], 'base' => base, 'files' => files,
                  'patch_sha256' => patch == :signed ? signed['patch_sha256'] : patch }
-    check = ApprovalConsole::ProofCheck.new(level: 'passkey', store: proof_store, pins: policy.approval_pins, now: Time.now)
+    check = ApprovalConsole::ProofCheck.new(level: 'passkey', store: proof_store, approvers: policy.approvers, now: Time.now)
     problem = check.receipt_problem(proof, expected)
     return "the recorded carve-out receipt is refused: #{problem}." if problem
     return nil if ApprovalConsole::ProofCheck.fresh?(proof, at: Time.now)
@@ -406,7 +406,7 @@ class ChangeMergeGuard
     profile = policy.profile_for(base)
     apps = ChangeGateCheck.required_apps(repo_root, policy.apps_for(base))
     check = ChangeGateCheck.new(sha: sha, profile: profile, apps: apps, root: repo_root, proof_level: policy.require_approval_proof,
-                                      proof_pins: policy.approval_pins, scope: 'merge')
+                                      proof_approvers: policy.approvers, scope: 'merge')
     return check.overridden? ? nil : testcases_violation(base, sha, policy, check, kind: kind) if check.satisfied?
 
     conditions = policy.admin_bypass_conditions

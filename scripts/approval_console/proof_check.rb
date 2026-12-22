@@ -14,8 +14,9 @@ module ApprovalConsole
   # and is reported in `warnings`. `local` accepts any valid proof, terminal
   # included; `remote` requires a console receipt; `passkey` (0.26.0) requires
   # a console receipt for a phone passkey approval (kind webauthn+totp, channel
-  # console), checks the local pins against the authoritative `pins`
-  # (change_policy.approval_pins on the base or default branch), and refuses an
+  # console), checks the local pins against the authoritative
+  # `approvers` (ChangePolicy#approvers on the base or default branch), picking
+  # the one whose console the proof was requested from, and refuses an
   # override whose receipt is 24h old or older when it is used.
   class ProofCheck
     LEVELS = %w[local remote passkey].freeze
@@ -24,7 +25,9 @@ module ApprovalConsole
     MAX_SKEW = 300
     MIN_REASON = 20
 
-    attr_reader :warnings
+    # `approver_id` is the listed approver that signed the last proof that
+    # verified, else nil. Derived on every check; a stored label is never read.
+    attr_reader :warnings, :approver_id
 
     # The receipt's signed accepted_at, or nil when the proof has none that parses.
     def self.accepted_at(proof)
@@ -45,13 +48,15 @@ module ApprovalConsole
       age < [ max_age.to_i, MAX_AGE ].min && age >= -MAX_SKEW
     end
 
-    # `pins` is the authoritative { 'receipt_key_fingerprint', 'rp_id' }; the
-    # passkey level refuses every proof without them. `now` is when the proof
-    # is used, for the override freshness check.
-    def initialize(level:, store: LocalStore.new, pins: nil, now: Time.now)
+    # `approvers` is the authoritative ChangePolicy#approvers list. Empty (or
+    # nil) refuses every proof at the passkey level; below it, the default
+    # console verifies, as for a repo with no pins. Deliberately not a raise:
+    # a crashing guard allows. `now` is when the proof is used, for the
+    # override freshness check.
+    def initialize(level:, approvers:, store: LocalStore.new, now: Time.now)
       @level = LEVELS.include?(level) ? level : nil
       @store = store
-      @pins = pins
+      @approvers = Array(approvers)
       @now = now
       @warnings = []
     end
@@ -105,6 +110,7 @@ module ApprovalConsole
     end
 
     def proof_problem(proof, expected)
+      @approver_id = nil
       return 'the proof is not an object' unless proof.is_a?(Hash)
       return "marked conflict on sync (#{proof['conflict']})" if proof['conflict']
       return wrong_kind(proof['kind']) if passkey? && proof['kind'] != PASSKEY_KIND
@@ -112,8 +118,14 @@ module ApprovalConsole
       machine = @store.machine_id
       return 'this machine has no approval enrollment to verify against' unless machine
 
+      approver, pins = pins_of(proof)
+      verifier = Verifier.new(rp_id: pins['rp_id'], credentials: pins['credentials'] || {},
+                              receipt_public_key: pins['receipt_public_key'])
       result = verifier.verify(proof, expected: expected.merge('machine_id' => machine), require_receipt: %w[remote passkey].include?(@level))
-      result.ok? ? nil : result.reason
+      return result.reason unless result.ok?
+
+      @approver_id = approver&.id
+      nil
     rescue LocalStore::PinMismatch => e
       e.message
     end
@@ -135,18 +147,21 @@ module ApprovalConsole
 
     def passkey? = @level == 'passkey'
 
-    def verifier
-      @verifier ||= build_verifier
+    # [approver, local pins] to verify `proof` against.
+    def pins_of(proof)
+      return @store.pins_for(@approvers, proof_rp_id: recorded_console(proof)) unless @approvers.empty?
+      raise LocalStore::PinMismatch, 'the authoritative policy has no approval_pins or approvers (require_approval_proof: passkey)' if passkey?
+
+      [ nil, @store.pins ]
     end
 
-    def build_verifier
-      raise LocalStore::PinMismatch, 'the authoritative policy has no approval_pins (require_approval_proof: passkey)' if passkey? && !complete_pins?
-
-      pins = @pins ? @store.pins(expect: @pins) : @store.pins
-      Verifier.new(rp_id: pins['rp_id'], credentials: pins['credentials'] || {},
-                   receipt_public_key: pins['receipt_public_key'])
+    # The console the proof's request was sent to (the request sidecar). Below
+    # the passkey level a proof with none (a terminal proof) means the default
+    # console, which must still be a listed approver.
+    def recorded_console(proof)
+      @store.request_console(Canonical.parse(proof['body'])['request_id']) || (@store.default_console unless passkey?)
+    rescue Canonical::Invalid
+      nil
     end
-
-    def complete_pins? = @pins.is_a?(Hash) && !@pins['receipt_key_fingerprint'].to_s.empty? && !@pins['rp_id'].to_s.empty?
   end
 end

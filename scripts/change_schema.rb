@@ -902,7 +902,7 @@ module ChangeSchema
   APPROVER_ID = /\A[a-z0-9][a-z0-9_-]{0,31}\z/
 
   def self.receipt_key_fingerprint?(value) = value.is_a?(String) && value.match?(RECEIPT_KEY_FINGERPRINT)
-  def self.approval_rp_id?(value) = value.is_a?(String) && value.match?(/\A[a-z0-9.-]+\z/)
+  def self.approval_rp_id?(value) = value.is_a?(String) && value.match?(/\A[a-z0-9-]+(\.[a-z0-9-]+)*\z/)
 
   # change_policy.approvers (0.41.0): a non-empty list of { id, rp_id,
   # receipt_key_fingerprint }, each field unique across the list.

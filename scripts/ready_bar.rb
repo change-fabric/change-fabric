@@ -20,7 +20,7 @@ module ReadyBar
   #   pr:          url -> { state:, clean:, unresolved_threads:, head:, base: }
   #   commit_ci:   (root, sha, policy, base, repo) -> 'passed', or what is unmet ('failed: ...', 'pending: ...', 'none', 'unknown')
   #   change_pass: (root, sha, profile, apps, policy) -> true when cf:change passed at sha, judged as the
-  #                guard does: proofs at the policy's level against its approval_pins
+  #                guard does: proofs at the policy's level against its approvers
   #   ancestor:    (root, sha, branch) -> true, false, or nil when unresolvable
   #   base_policy: (url, base, head) -> the ChangePolicy on the PR's base branch, or nil
   Sources = Struct.new(:pr, :commit_ci, :change_pass, :ancestor, :base_policy, keyword_init: true)
@@ -31,7 +31,7 @@ module ReadyBar
     Sources.new(pr: method(:live_pr), commit_ci: method(:live_commit_ci),
                 change_pass: lambda { |root, sha, profile, apps, policy|
                   ChangeGateCheck.new(sha: sha, profile: profile, apps: apps, root: root, proof_level: policy&.require_approval_proof,
-                                      proof_pins: policy&.approval_pins).satisfied?
+                                      proof_approvers: policy&.approvers).satisfied?
                 }, ancestor: method(:trunk_ancestor?), base_policy: method(:live_base_policy))
   end
 

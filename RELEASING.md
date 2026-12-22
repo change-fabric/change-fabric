@@ -236,6 +236,39 @@ The spec is at 0.6.0 with no tag behind it, so the first `site/v*` push will
 fail its spec guard until `spec/v0.6.0` is cut. Cutting it is the intended
 bootstrap step, not a workaround.
 
+## Adding an approver
+
+Every install that works on the repo must first be on a toolkit release with
+spec 0.41.0; an older one refuses every approval once `approvers` is set.
+
+1. The new approver enrolls their own console and machine from a real terminal:
+   `approval_console.rb totp-enroll`, then `enroll --url <console-url> --profile <aws-profile>`.
+2. `approval_console.rb status` prints each console's rpId and receipt key
+   fingerprint.
+3. Open one PR that edits `change_policy` in `CHANGE.md`. To move from
+   `approval_pins`, make the existing pin the first entry of `approvers` (with an
+   `id`) and delete `approval_pins`; setting both refuses everything.
+4. An approver who is already listed taps that PR's carve-out.
+
+A machine enrolled on several listed consoles uses its default console when that
+is listed; otherwise `request`, `status`, `sync`, `preflight` and the `--remote`
+form of `change_approve.rb` and `change_override.rb` need `--approver <id>`.
+
+A repo with a prod runner does two PRs, in this order:
+
+1. Regenerate with `change_prod_runner_gen.rb` and merge. This is required even
+   with no approver change: the workflow now records a digest of the vendored
+   scripts, and older vendored gates refuse the new credentials file.
+2. Switch `.github/cf-prod-approval-credentials.json` to `schema_version: 2`
+   together with the `CHANGE.md` edit. `repo` is written
+   `repo:github.com/owner/name`. Each approver runs
+   `approval_console.rb export-prod-pins --approver <id>` in a real terminal for
+   their entry; the `id`, rpId and receipt key must match `CHANGE.md`, and a
+   machine id may appear under one approver only.
+
+Between the two PRs the runner refuses every request. A listed approver with no
+entry in the credentials file cannot approve prod; the refusal names them.
+
 ## Approved scripts and break-glass
 
 Any script Patrick would otherwise run by hand (a release, a console redeploy,

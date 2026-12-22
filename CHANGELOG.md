@@ -30,9 +30,9 @@ stays valid.
   unique across the list. A receipt from any listed approver satisfies the
   gate. It satisfies `require_approval_proof: passkey` in place of
   `approval_pins`; setting both is a schema error every guard refuses. It
-  requires `require_approval_proof: passkey`. Until
-  the toolkit verifies several approvers, a repo that lists `approvers` has
-  every approval refused, so switch only after installing that release.
+  requires `require_approval_proof: passkey`. A toolkit older than this
+  schema refuses every approval in a repo that lists `approvers`, so update
+  every install before switching.
 
 ## [0.40.0] - 2026-12-09
 

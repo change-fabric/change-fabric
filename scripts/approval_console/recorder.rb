@@ -82,9 +82,12 @@ module ApprovalConsole
     end
 
     def receipt_problem(proof, expected)
-      check = ProofCheck.new(level: 'passkey', store: @store, pins: @authority.policy&.approval_pins, now: @clock.call)
+      check = ProofCheck.new(level: 'passkey', store: @store, approvers: @authority.policy&.approvers, now: @clock.call)
       problem = check.receipt_problem(proof, expected.except('machine_id'))
+      @approver = check.approver_id
       problem && "the receipt is refused: #{problem}"
+    rescue ChangePolicy::InvalidApprovers => e
+      "the receipt is refused: #{e.message}"
     end
 
     def stale(proof)
@@ -141,12 +144,12 @@ module ApprovalConsole
 
     def write_step(proof, expected)
       steps = Array(expected['items']).map { |item| [ item['step'].to_s, item['digest'].to_s ] }
-      approvals(expected['sha']).record(steps: steps, by: @recorded_by, proof: proof, policy_sha: policy_sha)
+      approvals(expected['sha']).record(steps: steps, by: @recorded_by, approver: @approver, proof: proof, policy_sha: policy_sha)
       "#{steps.size} step approval(s) for #{expected['sha'][0, 12]}"
     end
 
     def write_override(proof, expected)
-      overrides(expected['sha'], expected['profile'], expected['scope']).record(reason: expected['reason'], recorded_by: @recorded_by,
+      overrides(expected['sha'], expected['profile'], expected['scope']).record(reason: expected['reason'], recorded_by: @recorded_by, approver: @approver,
                                                              proof: proof, policy_sha: policy_sha)
       "override for #{expected['sha'][0, 12]}#{expected['profile'] ? " (profile: #{expected['profile']})" : ''}#{expected['scope'] ? " (scope: #{expected['scope']})" : ''}"
     end
@@ -154,35 +157,35 @@ module ApprovalConsole
     def write_carve_out(proof, expected)
       pr = PR_URL.match(expected['pr_url'])[4]
       store(:carve_out, ChangeCarveOutStore).record(repo: expected['repo'], pr: pr, sha: expected['sha'], proof: proof,
-                                                    policy_sha: policy_sha, recorded_by: @recorded_by)
+                                                    policy_sha: policy_sha, recorded_by: @recorded_by, approver: @approver)
       if expected['patch_sha256']
         store(:carve_out, ChangeCarveOutStore).record_patch(repo: expected['repo'], pr: pr, patch_sha256: expected['patch_sha256'], proof: proof,
-                                                            policy_sha: policy_sha, recorded_by: @recorded_by)
+                                                            policy_sha: policy_sha, recorded_by: @recorded_by, approver: @approver)
       end
       "carve-out for PR ##{pr} at #{expected['sha'][0, 12]}"
     end
 
     def write_release(proof, expected)
       store(:release, ChangeReleaseStore).record(repo: expected['repo'], tag: expected['tag'], sha: expected['sha'], proof: proof,
-                                                 policy_sha: policy_sha, recorded_by: @recorded_by)
+                                                 policy_sha: policy_sha, recorded_by: @recorded_by, approver: @approver)
       "release #{expected['tag']} at #{expected['sha'][0, 12]}"
     end
 
     def write_run_script(proof, expected)
       store(:run_script, ChangeRunScriptStore).record(repo: expected['repo'], script_sha256: expected['script_sha256'], sha: expected['sha'],
-                                                      proof: proof, policy_sha: policy_sha, recorded_by: @recorded_by)
+                                                      proof: proof, policy_sha: policy_sha, recorded_by: @recorded_by, approver: @approver)
       "run-script #{File.basename(expected['script_path'].to_s)} (#{expected['script_sha256'][0, 12]}) at #{expected['sha'][0, 12]}"
     end
 
     def write_grant(proof, expected)
       store(:grant, ChangeGrantStore).record(repo: expected['repo'], grant_id: Canonical.body_sha256(proof['body']), proof: proof,
-                                             policy_sha: policy_sha, recorded_by: @recorded_by)
+                                             policy_sha: policy_sha, recorded_by: @recorded_by, approver: @approver)
       "grant of #{expected['scope_list'].join(', ')} until #{expected['grant_expires_at']}"
     end
 
     def write_autopilot(proof, expected)
       store(:autopilot, ChangeAutopilotStore).record(repo: expected['repo'], autopilot_id: Canonical.body_sha256(proof['body']), proof: proof,
-                                                     policy_sha: policy_sha, recorded_by: @recorded_by)
+                                                     policy_sha: policy_sha, recorded_by: @recorded_by, approver: @approver)
       note = @autopilot_publisher&.call(proof, expected)
       "autopilot for #{expected['scope_list'].join(', ')}#{autopilot_breadth(expected)} until #{expected['autopilot_expires_at']}#{note ? " (#{note})" : ''}"
     end

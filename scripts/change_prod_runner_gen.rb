@@ -7,6 +7,7 @@ require 'json'
 require 'optparse'
 require_relative 'change_prod_claim'
 require_relative 'change_prod_envelope'
+require_relative 'change_prod_gate'
 
 # Generates .github/workflows/cf-prod.yml, the bounded prod runner.
 #
@@ -35,6 +36,7 @@ module ChangeProdRunnerGen
   VENDORED = %w[
     change_prod_gate.rb change_prod_envelope.rb change_prod_store.rb change_prod_claim.rb change_prod_runner_gen.rb change_backup.rb change_maintenance.rb change_prod_schema.rb change_frontmatter.rb
     change_prod_sql.rb change_prod_recovery.rb change_prod_classes.rb
+    change_policy.rb change_schema.rb figma_url.rb tracker_policy.rb
     approval_console/canonical.rb approval_console/cbor.rb approval_console/verifier.rb
   ].freeze
   CREDENTIALS = '.github/cf-prod-approval-credentials.json'
@@ -76,11 +78,21 @@ module ChangeProdRunnerGen
     raise Refused, 'no environment can be emitted' if jobs.empty?
 
     body = begin
-      render(jobs, runner, config, blockers)
+      "#{scripts_line}\n#{render(jobs, runner, config, blockers)}"
     rescue ChangeProdClaim::Unavailable => e
       raise Refused, e.message
     end
     "#{HEADER}\n# digest: sha256:#{Digest::SHA256.hexdigest(body)}\n#{body}"
+  end
+
+  # Pins the vendored scripts in the workflow. In the consumer's CI the
+  # generator is itself vendored, so comparing files with its own directory
+  # proves nothing; this recorded digest catches a hand edit there.
+  def scripts_line
+    sums = VENDORED.map { |name| "#{Digest::SHA256.file(File.join(source_root, name)).hexdigest} #{name}\n" }
+    "# scripts: sha256:#{Digest::SHA256.hexdigest(sums.join)}"
+  rescue SystemCallError => e
+    raise Refused, "a runner script cannot be read: #{e.message}"
   end
 
   # True when the file's digest line no longer matches its body (everything
@@ -353,6 +365,7 @@ module ChangeProdRunnerGen
     File.write(path, text)
     stdout.puts "wrote #{path}"
     vendor(opts[:root]).each { |file| stdout.puts "wrote #{file}" }
+    credentials_hint(config, opts[:repo]).each { |line| stdout.puts line }
     subject_hints(opts).each { |line| stdout.puts line }
     trust_policy(config, **opts.slice(:sub_prefix, :default_branch)).each { |line| stdout.puts line }
     0
@@ -375,8 +388,22 @@ module ChangeProdRunnerGen
   def stale_vendored(root)
     VENDORED.reject do |name|
       target = File.join(root, SCRIPTS, name)
-      File.exist?(target) && File.read(target) == File.read(File.join(source_root, name))
+      File.file?(target) && File.binread(target) == File.binread(File.join(source_root, name))
     end
+  end
+
+  # The credentials file is never written here: its keys come from each
+  # approver's own machine.
+  def credentials_hint(config, repo)
+    entries = ChangeProdGate.listed_approvers(config).map do |approver|
+      { id: approver.id, rp_id: approver.rp_id, receipt_public_key: '<PEM>', machine_ids: [ '<machine id>' ],
+        credentials: { '<credential id>' => '<COSE key>' } }
+    end
+    template = { schema_version: ChangeProdGate::CREDENTIALS_SCHEMA, repo: "repo:github.com/#{repo || '<o>/<r>'}", approvers: entries }
+    [ "#{CREDENTIALS} must have this shape (each approver runs `approval_console.rb export-prod-pins --approver <id>` for their entry):",
+      JSON.pretty_generate(template) ]
+  rescue ChangeProdGate::Refuse => e
+    [ "warning: the gate will refuse every run: #{e.message}" ]
   end
 
   def subject_hints(opts)
@@ -400,13 +427,13 @@ module ChangeProdRunnerGen
       stderr.puts "[cf-prod] #{WORKFLOW} is missing or was edited by hand; regenerate it"
       return 1
     end
-    if opts[:config] && drifted?(File.read(path), ChangeProdEnvelope.load_config(opts[:config]))
-      stderr.puts "[cf-prod] #{WORKFLOW} drifted from the base config (roles, environments or claim settings changed); regenerate"
-      return 1
-    end
     stale = stale_vendored(opts[:root])
     unless stale.empty?
       stderr.puts "[cf-prod] vendored scripts are missing or differ from this toolkit: #{stale.join(', ')}; regenerate"
+      return 1
+    end
+    if opts[:config] && drifted?(File.read(path), ChangeProdEnvelope.load_config(opts[:config]))
+      stderr.puts "[cf-prod] #{WORKFLOW} drifted from the base config or its vendored scripts (roles, environments, claim settings or script contents changed); regenerate"
       return 1
     end
     stdout.puts "#{WORKFLOW} and its vendored scripts are unchanged since generation"

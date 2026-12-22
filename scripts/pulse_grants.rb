@@ -16,7 +16,7 @@ require_relative 'cf_project_identity'
 # Pulse's standing permissions (C3, decision 5). A grant is a phone-approved
 # console receipt of type `grant`; this reads them and never writes one (the
 # only writer is ApprovalConsole::Recorder, after a phone tap). Every record
-# is re-verified on every read against the repository's authoritative approval_pins
+# is re-verified on every read against the repository's authoritative approvers
 # (the default branch's policy, fetched once per instance; unreadable means no grants), so a hand-edited or hand-made file counts for nothing.
 #
 # A grant stands only when all of these hold:
@@ -33,9 +33,9 @@ class PulseGrants
 
   # `rejected` maps a record's grant id (or its file position) to why it was
   # refused, so a denial can name the reason.
-  def initialize(project: Dir.pwd, store: ApprovalConsole::LocalStore.new, grants: ChangeGrantStore.new, now: Time.now, project_id: nil, pins: :authoritative)
+  def initialize(project: Dir.pwd, store: ApprovalConsole::LocalStore.new, grants: ChangeGrantStore.new, now: Time.now, project_id: nil, approvers: :authoritative)
     @project = project
-    @pins = pins
+    @approvers = approvers
     @project_id = project_id
     @store = store
     @grants = grants
@@ -84,7 +84,7 @@ class PulseGrants
   def window_problem(proof, body) = receipts.time_problem(proof, body, 'grant_expires_at')
 
   def receipts
-    @receipts ||= ApprovalConsole::StandingReceipt.new(project: @project, store: @store, now: @now, pins: @pins)
+    @receipts ||= ApprovalConsole::StandingReceipt.new(project: @project, store: @store, now: @now, approvers: @approvers)
   end
 
   def accepted(record) = ApprovalConsole::ProofCheck.accepted_at(record['proof'])

@@ -427,7 +427,11 @@ class ChangePolicy
 
   # change_policy.require_approval_proof (0.25.0): 'local', 'remote',
   # 'passkey' (0.26.0), or nil (unset or invalid) for the compatibility window.
+  # A policy listing approvers is always passkey: the schema requires it, and
+  # no weaker level may read such a repo as unpinned.
   def require_approval_proof
+    return 'passkey' if @policy.key?('approvers')
+
     value = @policy['require_approval_proof']
     ChangeSchema::APPROVAL_PROOF_LEVELS.include?(value) ? value : nil
   end
@@ -439,7 +443,7 @@ class ChangePolicy
   # can read an approvers-only repo as unpinned.
   def approval_pins
     approvers_conflict!
-    raise ApproversRequireMultiPin, 'this repo lists change_policy.approvers, which this toolkit cannot verify yet; every approval is refused' if @policy.key?('approvers')
+    raise ApproversRequireMultiPin, 'this repo lists change_policy.approvers, so a single approval_pins cannot be read' if @policy.key?('approvers')
 
     pins = @policy['approval_pins']
     return nil unless pins.is_a?(Hash)

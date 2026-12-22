@@ -23,7 +23,7 @@ require_relative 'cf_project_identity'
 # exact script text at the commit this checkout is on:
 #
 #   1. the script's bytes hash to a ChangeRunScriptStore record for this repo
-#      and HEAD, whose passkey receipt verifies against the `approval_pins` of
+#      and HEAD, whose passkey receipt verifies against the `approvers` of
 #      the default branch's CHANGE.md and signs the same hash, path, text,
 #      account and commit;
 #   2. the receipt is under 15 minutes old (it is also single-use);
@@ -159,18 +159,23 @@ class CfRunApproved
                  'script_sha256' => Digest::SHA256.hexdigest(text.b), 'script_path' => path, 'script_text' => text,
                  'title' => signed['title'], 'account' => signed['account'] }
     authority = @authority || ApprovalConsole::Recorder.authority_for(root)
-    # The receipt is consumed on the console the authoritative pins name.
-    @console_rp = authority.policy&.approval_pins&.fetch('rp_id', nil)
-    check = ApprovalConsole::ProofCheck.new(level: 'passkey', store: store, pins: authority.policy&.approval_pins, now: @clock.call)
+    approvers = authority.policy&.approvers
+    check = ApprovalConsole::ProofCheck.new(level: 'passkey', store: store, approvers: approvers, now: @clock.call)
     problem = check.receipt_problem(proof, expected)
     raise Refused, "the recorded receipt is refused: #{problem}" if problem
+
+    # The receipt is consumed on the console of the approver that signed it.
+    # Never re-routed: another console holds no such request to consume.
+    @console_rp = approvers.find { |entry| entry.id == check.approver_id }&.rp_id
+    raise Refused, 'no approver was derived for the recorded receipt' unless @console_rp
+
     raise Refused, 'the receipt is 15 minutes old or older (or dated in the future); request a new approval' unless
       ApprovalConsole::ProofCheck.fresh?(proof, at: @clock.call, max_age: MAX_AGE)
 
     verify_account(signed['account'], signed['profile'])
   rescue ApprovalConsole::Canonical::Invalid => e
     raise Refused, "the recorded receipt is malformed: #{e.message}"
-  rescue ChangePolicy::Unreadable => e
+  rescue ChangePolicy::Unreadable, ChangePolicy::InvalidApprovers => e
     raise Refused, "cannot read the authoritative approval policy (#{e.message})"
   end
 
@@ -216,8 +221,7 @@ class CfRunApproved
   end
 
   def console_consume(id, mark)
-    console = @console_rp.to_s.empty? ? store : store.for_console(@console_rp)
-    client = @client || ApprovalConsole::Client.for(console) or raise Refused, 'no console is configured, so the receipt cannot be consumed'
+    client = @client || ApprovalConsole::Client.for(store.for_console(@console_rp)) or raise Refused, 'no console is configured, so the receipt cannot be consumed'
     client.consume(id)
   rescue ApprovalConsole::Client::Unreachable => e
     FileUtils.rm_f(mark)

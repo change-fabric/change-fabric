@@ -104,8 +104,8 @@ class ChangeAutopilotStore < ChangeReceiptStore
   # The directory the per-type stores share (~/.claude/cf/change).
   def change_dir = File.dirname(@root)
 
-  def record(repo:, autopilot_id:, proof:, policy_sha:, recorded_by:)
-    write({ repo: repo, autopilot_id: autopilot_id }, proof: proof, policy_sha: policy_sha, recorded_by: recorded_by)
+  def record(repo:, autopilot_id:, proof:, policy_sha:, recorded_by:, approver: nil)
+    write({ repo: repo, autopilot_id: autopilot_id }, proof: proof, policy_sha: policy_sha, recorded_by: recorded_by, approver: approver)
   end
 
   def lookup(repo:, autopilot_id:) = read(repo: repo, autopilot_id: autopilot_id)

@@ -120,6 +120,14 @@ module ApprovalConsole
       list.include?(named) ? named : list.last
     end
 
+    # The default_console a `pin!` recorded, only when it is still enrolled;
+    # nil otherwise. Unlike default_console it never falls back to the last
+    # listed one, so routing cannot pick a console by accident.
+    def named_default_console
+      named = read_json(path('console.json'))['default_console']
+      consoles.include?(named) ? named : nil
+    end
+
     # The console this store is bound to: the one asked for, else the default.
     def console_id = @console || default_console
 
@@ -129,7 +137,7 @@ module ApprovalConsole
     def unenrolled_reason
       return nil unless bound? && !console_enrolled?(console_id)
 
-      "this repo's approval_pins.rp_id #{console_id.inspect} is not enrolled on this machine " \
+      "the approval console #{console_id.inspect} is not enrolled on this machine " \
         "(enrolled: #{consoles.empty? ? 'none' : consoles.join(', ')}); run enroll --url https://#{console_id}/ from a real terminal"
     end
 
@@ -221,6 +229,23 @@ module ApprovalConsole
       data = read_pins(pinned_console(expect['rp_id'].to_s))
       check_pins!(data, expect)
       data
+    end
+
+    # [approver, pins] for the listed approver (ChangePolicy::Approver) whose
+    # rp_id is the proof's own recorded console; never "the first enrolled".
+    def pins_for(approvers, proof_rp_id:)
+      rp = proof_rp_id.to_s
+      raise PinMismatch, 'the proof has no recorded console, so no approver rpId pin can be chosen' if rp.empty?
+
+      approver = approvers.find { |entry| entry.rp_id == rp }
+      unless approver
+        raise PinMismatch, "no local rpId pin matches: the proof console #{rp.inspect} is not a listed approver " \
+                           "(listed: #{approvers.map(&:rp_id).join(', ')})"
+      end
+      raise PinMismatch, "the proof console rpId pin #{rp.inspect} is not enrolled on this machine" unless console_enrolled?(rp)
+
+      expect = { 'rp_id' => approver.rp_id, 'receipt_key_fingerprint' => approver.receipt_key_fingerprint }
+      [ approver, for_console(rp).pins(expect: expect) ]
     end
 
     # "sha256:<hex>" of the receipt public key's SubjectPublicKeyInfo DER.

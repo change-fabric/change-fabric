@@ -18,7 +18,7 @@ require_relative 'change_policy'
 # refuses to execute such a step until it is approved here, and the merge and
 # tag guards refuse a gate record that ran one without approval.
 #
-# Usage: change_approve.rb <sha> [--repo PATH] [--remote]
+# Usage: change_approve.rb <sha> [--repo PATH] [--remote [--approver ID]]
 #
 # --remote sends the exact steps to the approval console instead: the phone
 # shows every field, takes the TOTP code and the passkey, and the returned
@@ -50,7 +50,7 @@ module ChangeApprove
   module_function
 
   def run(argv, stdin: $stdin, stdout: $stdout, stderr: $stderr, fetch: true, console: :default, authority: :default, io: {})
-    sha_arg, root, remote = parse_args(argv, stderr)
+    sha_arg, root, remote, listed_id = parse_args(argv, stderr)
     return 1 unless sha_arg
 
     unless remote || stdin.tty?
@@ -79,7 +79,8 @@ module ChangeApprove
     end
 
     describe(pending, sha, base, stdout)
-    store = remote && ApprovalConsole::Route.store(root, authority: authority)
+    store = remote && routed_store(root, authority, listed_id, stderr)
+    return 1 if remote && !store
     return unenrolled(store, stderr) if store && store.unenrolled_reason
     client = remote && console_client(console, store, stdin, stderr)
     return 1 if remote && !client && !stdin.tty?
@@ -118,8 +119,14 @@ module ChangeApprove
     1
   end
 
-  # The console client, or nil (with a note) when none is configured: a real
-  # terminal falls back to the TOTP path, anything else is refused.
+  # The store bound to the one listed console to ask, or nil once refused.
+  def routed_store(root, authority, approver, stderr)
+    ApprovalConsole::Route.store(root, authority: authority, approver: approver)
+  rescue ApprovalConsole::Route::Refused => e
+    stderr.puts "[change] refusing: #{e.message}; nothing recorded."
+    nil
+  end
+
   # The repo pins a console this machine is not enrolled on: refused before
   # the phone is asked.
   def unenrolled(store, stderr)
@@ -127,6 +134,8 @@ module ChangeApprove
     1
   end
 
+  # The console client, or nil (with a note) when none is configured: a real
+  # terminal falls back to the TOTP path, anything else is refused.
   def console_client(console, store, stdin, stderr)
     client = console == :default ? ApprovalConsole::Client.for(store) : console
     return client if client
@@ -179,7 +188,7 @@ module ChangeApprove
   # require_approval_proof. A refused one is offered for approval again.
   def standing_approvals(root, sha)
     policy = ChangePolicy.for_repo(root)
-    check = ApprovalConsole::ProofCheck.new(level: policy&.require_approval_proof, pins: policy&.approval_pins)
+    check = ApprovalConsole::ProofCheck.new(level: policy&.require_approval_proof, approvers: policy&.approvers)
     repo = CfProjectIdentity.for(root).id
     ChangeApprovalStore.new(sha).entries.group_by { |entry| entry['proof'].is_a?(Hash) ? entry['proof']['body'] : entry.object_id }
                        .values.select { |group| check.approvals_problem(group, repo: repo, sha: sha).nil? }
@@ -241,16 +250,18 @@ module ChangeApprove
     args = argv.dup
     root = nil
     remote = false
+    listed_id = nil
     OptionParser.new do |o|
+      o.on('--approver ID') { |value| listed_id = value }
       o.on('--repo PATH') { |value| root = value }
       o.on('--remote') { remote = true }
     end.parse!(args)
     sha = args.first
     if sha.to_s.empty?
-      stderr.puts 'usage: change_approve.rb <sha> [--repo PATH] [--remote]'
+      stderr.puts 'usage: change_approve.rb <sha> [--repo PATH] [--remote [--approver ID]]'
       return [ nil, nil, false ]
     end
-    [ sha, File.expand_path(root || repo_root), remote ]
+    [ sha, File.expand_path(root || repo_root), remote, listed_id ]
   end
 
   def repo_root

@@ -329,15 +329,11 @@ class ReadyBarRepoPinTest < Minitest::Test
     assert_equal true, ReadyBar.sources.change_pass.call(@root, SHA, nil, nil, policy)
   end
 
-  # 0.41.0: an approvers-only policy is never read as unpinned.
-  def test_an_approvers_only_policy_is_never_ready
+  # 0.41.0: the ready bar follows the listed approvers.
+  def test_an_approvers_policy_is_ready_only_for_a_listed_console
     proof = phone_proof({ "type" => "override", "repo" => CfProjectIdentity.for(@root).id, "sha" => SHA, "profile" => nil, "reason" => REASON })
     ChangeOverrideStore.new(SHA).record(reason: REASON, recorded_by: "t", proof: proof)
-    verdict = begin
-      ReadyBar.sources.change_pass.call(@root, SHA, nil, nil, approvers_policy)
-    rescue ChangePolicy::ApproversRequireMultiPin
-      :refused
-    end
-    refute_equal true, verdict
+    assert_equal true, ReadyBar.sources.change_pass.call(@root, SHA, nil, nil, approvers_policy)
+    refute_equal true, ReadyBar.sources.change_pass.call(@root, SHA, nil, nil, unlisted_authority.policy)
   end
 end

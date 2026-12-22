@@ -21,9 +21,10 @@ class ChangeReceiptStore
   def path(**key) = File.join(@root, "#{Digest::SHA256.hexdigest(JSON.generate(normalize(key)))[0, 32]}.json")
 
   # Writes the verified receipt for `key`, replacing any earlier one.
-  def write(key, proof:, policy_sha:, recorded_by:)
+  def write(key, proof:, policy_sha:, recorded_by:, approver: nil)
     record = normalize(key).merge('proof' => proof, 'policy_sha' => policy_sha.to_s,
                                   'recorded_by' => recorded_by.to_s, 'recorded_at' => Time.now.utc.iso8601)
+    record['approver'] = approver if approver
     FileUtils.mkdir_p(@root)
     file = path(**key)
     tmp = "#{file}.#{Process.pid}.tmp"

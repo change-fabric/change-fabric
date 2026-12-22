@@ -83,9 +83,6 @@ class ChangeTagGuard
     return nil if policy.nil?
     return nil if policy.protected_tag_patterns.empty?
 
-    pins = approvers_violation(policy)
-    return pins if pins
-
     @source = source
     @root = root
     reasons = refs.flat_map { |tag, sha| tag_violations(policy, tag, sha, root) }
@@ -200,13 +197,12 @@ class ChangeTagGuard
     :unreadable
   end
 
-  # emit swallows a crash into an allow, so a policy whose approvers this
-  # toolkit cannot verify (0.41.0), or that sets both approvers and
-  # approval_pins, is denied here rather than raised later.
+  # emit swallows a crash into an allow, so a policy with malformed approvers,
+  # or both approvers and approval_pins, is denied here rather than raised later.
   def approvers_violation(policy)
-    policy.approval_pins
+    policy.approvers
     nil
-  rescue ChangePolicy::ApproversRequireMultiPin, ChangePolicy::InvalidApprovers => e
+  rescue StandardError => e
     "publishing this tag is gated and its approvals cannot be checked: #{e.message}. #{ChangeGateCheck.escape_note}"
   end
 
@@ -225,10 +221,18 @@ class ChangeTagGuard
   # ancestor/prior-tag conditions spelled out in the same deny.
   def tag_violations(policy, tag, sha, root)
     rules = policy.tag_rules_for(tag)
+    return [] if rules.empty?
+
+    broken = approvers_violation(policy)
+    return [ broken ] if broken
+
     reasons = rules.filter_map { |_pattern, rule| rule_violation(policy, tag, rule, sha, root) }
-    release = rules.empty? ? nil : release_violation(policy, tag, sha)
+    release = release_violation(policy, tag, sha)
     reasons << release if release
     reasons
+  rescue StandardError => e
+    # A protected tag whose check crashes is denied: emit would allow it.
+    [ "publishing tag '#{tag}' is gated and could not be checked (#{e.message}); the guard fails closed. #{ChangeGateCheck.escape_note}" ]
   end
 
   # Under `require_approval_proof: passkey`, publishing a protected tag needs
@@ -277,7 +281,7 @@ class ChangeTagGuard
 
     proof = record['proof']
     expected = { 'type' => 'release', 'repo' => repo, 'sha' => sha, 'profile' => nil, 'tag' => tag, 'commit' => sha }
-    check = ApprovalConsole::ProofCheck.new(level: 'passkey', store: proof_store, pins: policy.approval_pins, now: Time.now)
+    check = ApprovalConsole::ProofCheck.new(level: 'passkey', store: proof_store, approvers: policy.approvers, now: Time.now)
     problem = check.receipt_problem(proof, expected)
     return "the recorded release receipt is refused: #{problem}." if problem
     return nil if ApprovalConsole::ProofCheck.fresh?(proof, at: Time.now)
@@ -311,7 +315,7 @@ class ChangeTagGuard
     profile = policy.profile_for_rule(rule)
     apps = ChangeGateCheck.required_apps(root, policy.apps_for_rule(rule))
     check = ChangeGateCheck.new(sha: sha, profile: profile, apps: apps, root: root, proof_level: policy.require_approval_proof,
-                                      proof_pins: policy.approval_pins, scope: 'tag')
+                                      proof_approvers: policy.approvers, scope: 'tag')
     return nil if check.satisfied?
 
     conditions = policy.admin_bypass_conditions
