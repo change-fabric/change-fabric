@@ -60,7 +60,7 @@ class InboxPromptHookTest < Minitest::Test
 
   def test_prints_bound_roles_pending_items
     init_roster(%w[PLAN BUILD])
-    InboxStore::CLI.run([ "append", "BUILD", "--from", "PLAN", "--subject", "wire it" ], out: StringIO.new)
+    InboxStore::CLI.run([ "append", "BUILD", "--from", "PLAN", "--subject", "wire it", "--no-body" ], out: StringIO.new)
     bind_role("sess-1", "BUILD")
 
     event = { "session_id" => "sess-1", "cwd" => "/x", "transcript_path" => "" }
@@ -74,7 +74,7 @@ class InboxPromptHookTest < Minitest::Test
 
   def test_falls_back_to_transcript_title_when_no_bind_exists
     init_roster(%w[PLAN BUILD])
-    InboxStore::CLI.run([ "append", "BUILD", "--from", "PLAN", "--subject", "wire it" ], out: StringIO.new)
+    InboxStore::CLI.run([ "append", "BUILD", "--from", "PLAN", "--subject", "wire it", "--no-body" ], out: StringIO.new)
     transcript = transcript_with_title("sess-2", "Session for BUILD work")
 
     event = { "session_id" => "sess-2", "cwd" => "/x", "transcript_path" => transcript }
@@ -86,7 +86,7 @@ class InboxPromptHookTest < Minitest::Test
 
   def test_transcript_title_prefers_the_longest_matching_role
     init_roster(%w[BUILD BUILD-API])
-    InboxStore::CLI.run([ "append", "BUILD-API", "--from", "BUILD", "--subject", "ship the api" ], out: StringIO.new)
+    InboxStore::CLI.run([ "append", "BUILD-API", "--from", "BUILD", "--subject", "ship the api", "--no-body" ], out: StringIO.new)
     transcript = transcript_with_title("sess-9", "Session for BUILD-API work")
 
     event = { "session_id" => "sess-9", "cwd" => "/x", "transcript_path" => transcript }
@@ -96,7 +96,7 @@ class InboxPromptHookTest < Minitest::Test
 
   def test_bind_wins_over_a_conflicting_transcript_title
     init_roster(%w[PLAN BUILD])
-    InboxStore::CLI.run([ "append", "PLAN", "--from", "BUILD", "--subject", "review it" ], out: StringIO.new)
+    InboxStore::CLI.run([ "append", "PLAN", "--from", "BUILD", "--subject", "review it", "--no-body" ], out: StringIO.new)
     bind_role("sess-3", "PLAN")
     transcript = transcript_with_title("sess-3", "Session for BUILD work")
 
@@ -148,7 +148,7 @@ class InboxPromptHookTest < Minitest::Test
 
   def test_prints_nothing_the_second_time_the_same_body_would_be_produced
     init_roster(%w[PLAN BUILD])
-    InboxStore::CLI.run([ "append", "BUILD", "--from", "PLAN", "--subject", "wire it" ], out: StringIO.new)
+    InboxStore::CLI.run([ "append", "BUILD", "--from", "PLAN", "--subject", "wire it", "--no-body" ], out: StringIO.new)
     bind_role("sess-4", "BUILD")
 
     event = { "session_id" => "sess-4", "cwd" => "/x", "transcript_path" => "" }

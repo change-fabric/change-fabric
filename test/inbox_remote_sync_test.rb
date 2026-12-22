@@ -24,6 +24,9 @@ class FakeRemote
     @seq = 0
   end
 
+  # Wire roles this party may not read, as with scoped reads.
+  def refused = @refused ||= []
+
   def deliver(role, from:, subject:, body: "")
     @seq += 1
     # Like the server's sort key: nanosecond time, then 8 hex characters.
@@ -40,6 +43,8 @@ class FakeRemote
 
   def poll(role, since: nil, limit: nil)
     @polls << { role: role, since: since, limit: limit }
+    raise InboxRemote::Forbidden, "forbidden by the inbox policy" if refused.include?(role)
+
     after = @messages[role].select { |m| since.nil? || m["cursor"] > since }.first(limit || 50)
     { "messages" => after, "cursor" => after.empty? ? since.to_s : after.last["cursor"] }
   end
@@ -277,7 +282,7 @@ class InboxRemoteSyncTest < Minitest::Test
   def test_announce_remote_posts_are_not_reimported
     roster("remote_project" => "proj")
     RemoteInbox::CLI.client_factory = -> { @remote }
-    InboxStore::CLI.run(%w[announce --from PLAN --subject news --remote], out: StringIO.new)
+    InboxStore::CLI.run(%w[announce --from PLAN --subject news --no-body --remote], out: StringIO.new)
     synced = cli(%w[remote sync])
     assert(synced["roles"].all? { |r| r["written"].empty? })
   end
@@ -300,7 +305,7 @@ class InboxRemoteSyncTest < Minitest::Test
 
   def test_cli_send_sync_and_list
     roster("remote_project" => "proj")
-    sent = cli(%w[remote send QA --subject hello])
+    sent = cli(%w[remote send QA --subject hello --no-body])
     assert_equal [ true, "proj.QA" ], sent.values_at("sent", "wire_role")
     @remote.deliver("proj.QA", from: "beta", subject: "reply")
     synced = cli(%w[remote sync])
@@ -492,7 +497,7 @@ class InboxRemoteSyncTest < Minitest::Test
     roster("remote_project" => "proj")
     RemoteInbox::CLI.client_factory = -> { @remote }
     out = StringIO.new
-    InboxStore::CLI.run(%w[announce --from PLAN --subject news --remote], out: out)
+    InboxStore::CLI.run(%w[announce --from PLAN --subject news --no-body --remote], out: out)
     result = JSON.parse(out.string)
     assert_equal %w[proj.PLAN proj.QA], @remote.posts.map { |p| p[:role] }
     assert(result["remote"].all? { |r| r["sent"] })
@@ -500,7 +505,7 @@ class InboxRemoteSyncTest < Minitest::Test
 
   def test_announce_without_remote_posts_nothing
     RemoteInbox::CLI.client_factory = -> { @remote }
-    InboxStore::CLI.run(%w[announce --from PLAN --subject news], out: StringIO.new)
+    InboxStore::CLI.run(%w[announce --from PLAN --subject news --no-body], out: StringIO.new)
     assert_empty @remote.posts
   end
 
@@ -564,10 +569,10 @@ class InboxRemoteSyncTest < Minitest::Test
 
   def test_send_accepts_a_party_address
     roster("remote_project" => "proj")
-    result = cli(%w[remote send beta/other.QA --subject hi])
+    result = cli(%w[remote send beta/other.QA --subject hi --no-body])
     assert_equal [ true, "other.QA", "beta/other.QA" ], result.values_at("sent", "wire_role", "address")
     assert_equal "other.QA", @remote.posts.last[:role]
-    assert_equal "bad_address", cli(%w[remote send beta/QA --subject hi])["error"]
+    assert_equal "bad_address", cli(%w[remote send beta/QA --subject hi --no-body])["error"]
     assert_equal "bad_address", cli(%w[remote send ../x/y.QA --subject hi])["error"]
   end
 
@@ -609,6 +614,82 @@ class InboxRemoteSyncTest < Minitest::Test
     InboxStore::CLI.run(%w[remote watch --print --interval 60 --ttl 120], out: out)
     lines = out.string.lines.map { |l| JSON.parse(l) }
     assert_equal %w[inbox_items inbox_items inbox_items timeout], lines.map { |l| l["event"] }
+  end
+
+  # A roster shared by two people, on an inbox where each reads only their own.
+  def test_sync_skips_a_role_it_may_not_read_and_names_it
+    roster("remote_project" => "proj")
+    @remote.refused << "proj.PLAN"
+    @remote.deliver("proj.QA", from: "beta", subject: "mine")
+    peeked = cli(%w[remote sync --peek])
+    assert_equal [ [ "PLAN" ], [ 1 ] ], [ peeked["refused"], peeked["roles"].map { |row| row["waiting"] } ]
+    result = cli(%w[remote sync])
+    refute result.key?("error")
+    assert_equal [ [ "PLAN" ], [ "QA" ] ], [ result["refused"], result["roles"].map { |row| row["role"] } ]
+    assert_includes result["refused_note"], "legacy may not read PLAN"
+    assert_equal 1, items("QA").size
+  end
+
+  def test_a_refused_role_is_not_claimed_by_sync_or_watch
+    roster("remote_project" => "proj")
+    @remote.refused << "proj.PLAN"
+    cli(%w[remote sync])
+    watch_lines("--ttl", "60")
+    assert_equal [ "proj.QA.binding" ], @remote.docs.keys
+  end
+
+  def test_a_refused_claim_is_not_taken_for_a_refused_role
+    roster("remote_project" => "proj")
+    def @remote.put_doc(*) = raise(InboxRemote::Forbidden, "forbidden by the inbox policy")
+    assert_equal "claim_refused", cli(%w[remote sync])["error"]
+  end
+
+  def test_sync_fails_when_the_role_asked_for_or_every_role_is_refused
+    roster("remote_project" => "proj")
+    @remote.refused << "proj.PLAN"
+    assert_equal "remote_forbidden", cli(%w[remote sync PLAN])["error"]
+    @remote.refused << "proj.QA"
+    result = cli(%w[remote sync])
+    assert_equal [ "every_role_refused", %w[PLAN QA] ], result.values_at("error", "refused")
+  end
+
+  def test_a_failure_that_is_no_refusal_still_fails_the_sync
+    roster("remote_project" => "proj")
+    @remote.refused << "proj.PLAN"
+    def @remote.poll(role, **) = role == "proj.QA" ? raise(InboxRemote::ServerError, "down") : super
+    assert_equal "remote_server_error", cli(%w[remote sync])["error"]
+  end
+
+  def watch_lines(*args, ticks: 6)
+    RemoteInbox::CLI.client_factory = -> { @remote }
+    now = Time.utc(2026, 12, 8)
+    count = 0
+    RemoteInbox::CLI.watch_seams = { clock: -> { now }, sleeper: lambda { |s|
+      now += s
+      count += 1
+      yield(count) if block_given?
+      raise "runaway watch" if count > ticks
+    } }
+    out = StringIO.new
+    InboxStore::CLI.run([ "remote", "watch", *args ], out: out)
+    out.string.lines.map { |line| JSON.parse(line) }
+  end
+
+  def test_watch_says_once_which_role_it_may_not_read_and_keeps_watching
+    roster("remote_project" => "proj")
+    @remote.refused << "proj.PLAN"
+    lines = watch_lines { |n| @remote.deliver("proj.QA", from: "beta", subject: "late") if n == 5 }
+    assert_equal %w[role_refused inbox_items], lines.map { |line| line["event"] }
+    assert_equal [ "PLAN" ], lines.first["roles"]
+    assert_equal [ [ "QA" ], 0 ], lines.last.values_at("roles", "exit_code")
+    assert_equal 1, @remote.polls.count { |poll| poll[:role] == "proj.PLAN" }
+  end
+
+  def test_watch_fails_at_once_when_every_role_is_refused
+    roster("remote_project" => "proj")
+    @remote.refused.push("proj.PLAN", "proj.QA")
+    lines = watch_lines
+    assert_equal [ "every_role_refused", 2, %w[PLAN QA] ], lines.last.values_at("error", "exit_code", "refused")
   end
 
   def test_watch_exits_remote_down_after_three_failures_and_pushes_to_pulse
@@ -731,7 +812,7 @@ class InboxRemoteSyncTest < Minitest::Test
 
   def test_send_to_an_address_works_before_any_roster_exists
     FileUtils.rm_f(File.join(@root, "roster.json"))
-    result = cli([ "remote", "send", "alpha/proj.PLAN", "--subject", "blocked on human: 9" ])
+    result = cli([ "remote", "send", "alpha/proj.PLAN", "--subject", "blocked on human: 9", "--no-body" ])
     assert_equal [ true, "alpha/proj.PLAN" ], result.values_at("sent", "address")
     assert_equal "no_roster", cli(%w[remote send QA --subject x])["error"]
   end

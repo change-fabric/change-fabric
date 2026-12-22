@@ -4,6 +4,7 @@
 require 'json'
 require 'time'
 require 'fileutils'
+require 'io/wait'
 require_relative 'inbox_paths'
 require_relative 'inbox_roster'
 
@@ -242,10 +243,107 @@ module InboxStore
     { 'committed' => false, 'reason' => e.class.name }
   end
 
+  # The text of a message, or a refusal before anything is written or sent. An
+  # empty body is refused unless --no-body says so: it used to be sent as if all
+  # were well.
+  class Body
+    class Refused < StandardError
+      attr_reader :code
+
+      def initialize(code, message)
+        super(message)
+        @code = code
+      end
+    end
+
+    STDIN_NAMES = %w[- /dev/stdin /dev/fd/0].freeze
+    MAX_BYTES = 1024 * 1024
+    HOW = 'Give the text with --body-file FILE, or pipe it in (--body-file - waits longer for it). To send only a subject, add --no-body.'
+
+    SILENT = 'If a message is coming, add --body-file -; if not, add --no-body.'
+
+    # Agents often run these with a stdin that is open and never written to, so
+    # each wait for data ends: for the first byte (longer when asked for with
+    # `-`) and between two reads.
+    WAITS = { piped: 2, asked: 30, idle: 10 }.freeze
+
+    class << self
+      attr_writer :waits
+
+      def waits = @waits || WAITS
+    end
+
+    def initialize(opts, input: $stdin)
+      @opts = opts
+      @input = input
+    end
+
+    # `optional`: a file send, whose message may be left out.
+    def read(optional: false)
+      raise Refused.new('bad_flag', "There is no --body. #{HOW}") if @opts.key?('body')
+
+      named = @opts.key?('body-file')
+      raise Refused.new('bad_flag', '--no-body and --body-file exclude each other') if named && @opts['no-body']
+      return '' if @opts['no-body']
+
+      text = (named ? from_name(@opts['body-file'].to_s) : piped).dup.force_encoding(Encoding::UTF_8)
+      raise Refused.new('bad_encoding', 'Nothing was sent: the text is not valid UTF-8') unless text.valid_encoding?
+      return text unless text.strip.empty?
+      raise Refused.new('stdin_silent', "Nothing was sent: stdin is open but gave no text in time. #{SILENT}") if optional && @silent && !named
+      return '' if optional && !named
+
+      raise Refused.new('empty_body', "Nothing was sent: the message has no text. #{HOW}")
+    end
+
+    private
+
+    def from_name(name)
+      return from_stdin(:asked) if STDIN_NAMES.include?(name)
+      raise Refused.new('no_such_file', "Nothing was sent: no such body file: #{name}") if !File.exist?(name) || File.directory?(name)
+
+      return File.read(name) if File.file?(name)
+
+      # A pipe such as <(cmd): NONBLOCK, or one with no writer never opens.
+      File.open(name, File::RDONLY | File::NONBLOCK) { |pipe| drain(pipe, :asked) }
+    rescue SystemCallError => e
+      raise Refused.new('unreadable_body_file', "Nothing was sent: cannot read the body file (#{e.class.name})")
+    end
+
+    # Text that came in this way is marked, so a printed retry command says so.
+    def piped
+      from_stdin(:piped).tap { |text| @opts['body-file'] = '-' unless text.strip.empty? }
+    end
+
+    def from_stdin(first)
+      return '' if @input.nil? || @input.closed? || @input.tty?
+
+      drain(@input, first)
+    end
+
+    def drain(input, first)
+      text = String.new(encoding: Encoding::BINARY)
+      wait = self.class.waits.fetch(first)
+      loop do
+        unless input.wait_readable(wait)
+          @silent = true
+          return text if text.empty?
+
+          raise Refused.new('body_cut_off', 'Nothing was sent: the piped text stopped before its end')
+        end
+        text << input.readpartial(64 * 1024)
+        raise Refused.new('body_too_large', "Nothing was sent: the piped text is over #{MAX_BYTES / 1024} KB") if text.bytesize > MAX_BYTES
+
+        wait = self.class.waits.fetch(:idle)
+      end
+    rescue EOFError
+      text
+    end
+  end
+
   class CLI
     USAGE = 'inbox_store.rb init --roles A,B,C | root | ' \
-            'append <TO> --from <FROM> --subject S [--refs R] [--body-file F] | ' \
-            'announce --from <ROLE> --subject S [--body-file F] [--refs R] | ' \
+            'append <TO> --from <FROM> --subject S [--refs R] --body-file F|-|--no-body | ' \
+            'announce --from <ROLE> --subject S --body-file F|-|--no-body [--refs R] | ' \
             'bind <ROLE> [--session-name NAME] [--session ID] | ' \
             'list [--role R] [--json] | pick <path> | done <path> [--clause C] [--note N] [--blocked] | ' \
             'unblock <path> | ' \
@@ -279,6 +377,8 @@ module InboxStore
       when 'remote' then remote(rest, out)
       else emit(out, 'error' => 'usage', 'usage' => USAGE)
       end
+    rescue Body::Refused => e
+      fail(out, e.code, 'message' => e.message)
     end
 
     def self.emit(out, hash)
@@ -316,7 +416,7 @@ module InboxStore
       emit(out, 'root' => InboxStore.root, 'source' => InboxStore.root_source)
     end
 
-    BOOLEAN_FLAGS = %w[blocked json no-wait peek print remote take team].freeze
+    BOOLEAN_FLAGS = %w[blocked json no-body no-wait peek print remote take team].freeze
 
     def self.parse(argv)
       positional = []
@@ -343,10 +443,6 @@ module InboxStore
       emit(out, { 'error' => error }.merge(extra))
     end
 
-    def self.read_body_file(opts)
-      opts['body-file'] && File.exist?(opts['body-file']) ? File.read(opts['body-file']) : ''
-    end
-
     def self.append(positional, opts, out)
       return fail(out, 'no_roster') if InboxStore.no_roster?
 
@@ -357,7 +453,7 @@ module InboxStore
       return fail(out, 'bad_actor', 'from' => from, 'actors' => InboxStore.actors) unless InboxStore.actors.include?(from)
       return fail(out, 'missing_subject', 'usage' => USAGE) if subject.empty?
 
-      body = read_body_file(opts)
+      body = Body.new(opts).read
       slug = InboxStore.slugify(opts['slug'] || subject)
       name = "#{InboxStore.file_stamp}-#{from}-#{slug}.md"
       path = unique_destination(InboxStore.inbox_dir(to), name)
@@ -382,7 +478,7 @@ module InboxStore
       return fail(out, 'bad_actor', 'from' => from, 'actors' => InboxStore.actors) unless InboxStore.actors.include?(from)
       return fail(out, 'missing_subject', 'usage' => USAGE) if subject.empty?
 
-      body = read_body_file(opts)
+      body = Body.new(opts).read
       slug = InboxStore.slugify(opts['slug'] || subject)
       refs = opts['refs'].to_s
       roles = InboxStore.roles

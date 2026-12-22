@@ -21,15 +21,17 @@ class InboxTeamHoldTest < Minitest::Test
     super
     TeamHomes::AGENTS.each { |agent| join(agent) }
     @phone = as(OWNER) { TeamPhone.new(File.join(@base, "proj"), @now) }
+    @other = as(OWNER) { SecondPhone.new(@phone) }
     @aws = []
     @aws_answer = AWS_OK
-    @grants = -> { @phone.grants }
+    @grants = ->(approvers) { @phone.grants(approvers) }
+    @approvers = -> { @phone.policy.policy.approvers }
     owner_file
   end
 
   def owner_file(mode: 0o600, **changes)
     path = as(OWNER) { File.join(InboxRemote::Config.profile_dir("demo"), "owner.json") }
-    File.write(path, JSON.generate({ "aws_profile" => "ops", "table" => "cf-inbox-agent-inbox", "region" => "us-east-1" }.merge(changes.transform_keys(&:to_s))))
+    File.write(path, JSON.generate({ "aws_profile" => "ops", "table" => "cf-inbox-agent-inbox", "region" => "us-east-1", "console" => PhoneConsole::HOST }.merge(changes.transform_keys(&:to_s)).compact))
     File.chmod(mode, path)
   end
 
@@ -38,7 +40,7 @@ class InboxTeamHoldTest < Minitest::Test
       @aws << command
       @aws_answer
     }
-    RemoteInbox::CLI.hold_seams = { console: ->(argv_) { @console_argv = argv_; @phone.cli(argv_) }, aws: aws, grants: @grants, records: -> { ChangeGrantStore.new.all }, clock: -> { @now }, status: ->(id) { @phone_down ? nil : InboxTeam::HoldRequests.status(id, store: @phone.store, client: @phone.client) } }
+    RemoteInbox::CLI.hold_seams = { console: ->(argv_) { @console_argv = argv_; @phone.cli(argv_) }, aws: aws, grants: @grants, approvers: @approvers, records: -> { ChangeGrantStore.new.all }, clock: -> { @now }, status: ->(id) { @phone_down ? nil : InboxTeam::HoldRequests.status(id, store: @phone.store, client: @phone.client) } }
     cli(by, *argv)
   end
 
@@ -50,7 +52,11 @@ class InboxTeamHoldTest < Minitest::Test
 
   def summary(hold, size: 200_000) = "Inbox demo: let bob.desk upload #{size} bytes (#{size} bytes, hold #{hold})"
 
-  def tap(hold, text = summary(hold), scope: "inbox_transfer_#{hold[0, 16]}", **) = as(OWNER) { @phone.tap(scope, text, **) }
+  # A real tap, on the owner's phone unless `on` names the other one.
+  def tap(hold, text = summary(hold), scope: "inbox_transfer_#{hold[0, 16]}", on: @phone, **)
+    on.now = [ @phone.now, @other.now ].max
+    as(OWNER) { on.tap(scope, text, **) }
+  end
 
   # The whole path.
 
@@ -79,7 +85,7 @@ class InboxTeamHoldTest < Minitest::Test
     hold = held
     remote("hold", "request", hold)
     options = @console_argv.drop(2)
-    assert_equal [ "request", "--type", "grant", "--scope", "inbox_transfer_#{hold}", "--summary", summary(hold), "--ttl", "3600", "--expires", "2h", "--no-wait" ], options
+    assert_equal [ "request", "--type", "grant", "--scope", "inbox_transfer_#{hold}", "--summary", summary(hold), "--ttl", "3600", "--expires", "2h", "--approver", "default", "--no-wait" ], options
   end
 
   # What does not open a hold.
@@ -134,7 +140,7 @@ class InboxTeamHoldTest < Minitest::Test
     tap(hold)
     other = SimpleDelegator.new(@phone.store)
     other.define_singleton_method(:machine_id) { "00000000-0000-4000-8000-000000000000" }
-    @grants = -> { @phone.grants(store: other) }
+    @grants = ->(approvers) { @phone.grants(approvers, store: other) }
     assert_refused("no_tap", hold)
   end
 
@@ -178,6 +184,163 @@ class InboxTeamHoldTest < Minitest::Test
     end
     assert_empty @aws
     assert_equal false, remote("transfers", by: "carol.mbp")["owner"]
+  end
+
+  # Who may tap. The owner pays, so only a tap on the owner's own console opens
+  # a hold. Approver ids are unique within one repo only, and the command runs
+  # in whatever repo the owner's session is in, so ids decide nothing.
+
+  def entry(id, phone) = phone.authoritative_pins.merge("id" => id)
+
+  def assert_not_asked(code, hold)
+    @console_argv = nil
+    result = remote("hold", "request", hold)
+    assert_equal code, result["error"], result.inspect
+    assert_nil @console_argv, "refused before the owner spends a tap"
+    result
+  end
+
+  # What the repo at hand lists => [ the owner's tap, another person's tap ].
+  def repos
+    own, other = @phone, @other
+    { "both" => [ -> { own.list(entry("alice", own), entry("bob", other)) }, "released", "wrong_approver" ],
+      "both, ids swapped" => [ -> { own.list(entry("bob", own), entry("alice", other)) }, "released", "wrong_approver" ],
+      "only the owner" => [ -> { own.list(entry("alice", own)) }, "released", "no_tap" ],
+      "only the owner, under another id" => [ -> { own.list(entry("zed", own)) }, "released", "no_tap" ],
+      "only another" => [ -> { own.list(entry("bob", other)) }, "console_not_listed", "console_not_listed" ],
+      "another under the owner's id" => [ -> { own.list(entry("alice", other)) }, "console_not_listed", "console_not_listed" ],
+      "legacy pins for the owner" => [ -> { own.list }, "released", "no_tap" ],
+      "legacy pins for another" => [ -> { own.list(pins: other.authoritative_pins) }, "console_not_listed", "console_not_listed" ],
+      "the owner's host with another key" => [ -> { own.list(entry("alice", own).merge("receipt_key_fingerprint" => entry("bob", other)["receipt_key_fingerprint"])) }, "no_tap", "no_tap" ] }
+  end
+
+  def test_only_the_owners_console_opens_a_hold_whatever_the_repo_lists
+    repos.each_with_index do |(name, (list, own, other)), index|
+      { @phone => own, @other => other }.each_with_index do |(phone, want), turn|
+        hold = held(id: format("%032x", (index * 2) + turn + 1))
+        @phone.list(entry("alice", @phone), entry("bob", @other))
+        tap(hold, on: phone)
+        list.call
+        @aws.clear
+        result = remote("hold", "release", hold)
+        assert_equal want, result["error"] || (result["released"] && "released"), "#{name}, tap on #{phone.host}"
+        assert_equal want == "released" ? 1 : 0, @aws.size, name
+      end
+    end
+  end
+
+  # The sidecar beside a request says which console it went to. It only picks a
+  # pin; the signature decides.
+  def test_an_edited_sidecar_does_not_turn_anothers_tap_into_the_owners
+    hold = held
+    @phone.list(entry("alice", @phone), entry("bob", @other))
+    tap(hold, on: @other)
+    sidecars = Dir.glob(File.join(home(OWNER), "**", "*"), File::FNM_DOTMATCH).select { |path| File.file?(path) && File.binread(path).strip == @other.host.b }
+    refute_empty sidecars
+    sidecars.each { |path| File.write(path, @phone.host) }
+    assert_refused("no_tap", hold)
+    sidecars.each { |path| File.delete(path) }
+    assert_refused("wrong_approver", hold)
+  end
+
+  def test_the_request_goes_to_the_owners_console_whatever_the_repo_lists
+    repos.each_with_index do |(name, (list, own, _other)), index|
+      hold = held(id: format("%032x", index + 1))
+      list.call
+      next assert_not_asked("console_not_listed", hold) if own == "console_not_listed"
+
+      asked = remote("hold", "request", hold)
+      assert_equal @phone.host, URI(asked["url"].to_s).host, "#{name}: #{asked}"
+      @phone.take_pending
+      assert_empty @other.db.items.values.select { |item| item["sk"].to_s.start_with?("REQ#") }, name
+    end
+  end
+
+  # The console command reads the policy again, so its answer is checked too.
+  def test_a_request_that_went_to_another_console_is_refused
+    hold = held
+    phone = @phone
+    @phone.define_singleton_method(:cli) { |argv|
+      phone.list(entry_for_race)
+      super(argv)
+    }
+    @phone.define_singleton_method(:entry_for_race) { peer.authoritative_pins.merge("id" => "alice") }
+    @phone.list(entry("alice", @phone))
+    result = remote("hold", "request", hold)
+    assert_equal "wrong_console", result["error"], result.inspect
+    assert_empty as(OWNER) { InboxTeam::HoldRequests.new(box(OWNER), clock: -> { @now }).open(hold).to_a }
+  end
+
+  def test_the_refusals_say_what_to_do
+    hold = held
+    @phone.list(entry("alice", @phone), entry("bob", @other))
+    tap(hold, on: @other)
+    assert_match(/approved by bob \(#{Regexp.escape(@other.host)}\).*#{Regexp.escape(@phone.host)}/, remote("hold", "release", hold)["message"])
+    @phone.list(entry("bob", @other))
+    assert_includes assert_not_asked("console_not_listed", hold)["message"], "this repo does not list the owner's console; run it from one that does"
+  end
+
+  def test_the_owner_file_must_name_a_console
+    hold = held
+    tap(hold)
+    [ nil, "", "alice", "https://#{@phone.host}/", @phone.host.upcase, "#{@phone.host}\n", "#{@phone.host} ", 7, [ @phone.host ], { "a" => @phone.host } ].each do |value|
+      owner_file(console: value)
+      result = assert_not_asked("bad_owner_config", hold)
+      assert_match(/`console`.*approval_console\.rb status/, result["message"])
+      assert_equal 1, result["message"].lines.size
+      assert_refused("bad_owner_config", hold)
+    end
+    owner_file(console: nil, approver: "alice")
+    assert_refused("bad_owner_config", hold)
+  end
+
+  def test_a_policy_that_cannot_be_read
+    hold = held
+    tap(hold)
+    @approvers = -> { [] }
+    assert_not_asked("no_approvers", hold)
+    assert_refused("no_approvers", hold)
+    assert_equal [], InboxTeam::Holds.listed_approvers(@phone.project), "no origin to read a policy from"
+  end
+
+  def test_a_request_needs_a_usable_owner_file
+    hold = held
+    owner_file(mode: 0o644)
+    assert_not_asked("bad_owner_config", hold)
+  end
+
+  def test_release_uses_the_policy_of_that_moment
+    hold = held
+    @phone.list(entry("alice", @phone))
+    remote("hold", "request", hold)
+    @phone.take_pending
+    tap(hold)
+    @phone.list(entry("alice", @other))
+    assert_refused("console_not_listed", hold)
+    @phone.list(entry("bob", @other), entry("zed", @phone))
+    assert_equal true, remote("hold", "release", hold)["released"]
+  end
+
+  def test_the_policy_is_read_once_per_release
+    hold = held
+    tap(hold)
+    reads = 0
+    listed = @approvers
+    @approvers = -> { reads += 1; listed.call }
+    assert_equal true, remote("hold", "release", hold)["released"]
+    assert_equal 1, reads
+  end
+
+  # An open request went to another console, so it is not reused.
+  def test_a_changed_console_gets_a_new_request
+    hold = held
+    @phone.list(entry("alice", @phone), entry("bob", @other))
+    first = remote("hold", "request", hold)["request_id"]
+    assert_equal first, remote("hold", "request", hold)["request_id"]
+    owner_file(console: @other.host)
+    second = remote("hold", "request", hold)
+    assert_nil second["already_asked"]
+    assert_equal @other.host, URI(second["url"]).host
   end
 
   # AWS.
@@ -265,7 +428,7 @@ class InboxTeamHoldTest < Minitest::Test
     hold = held
     @server.messages.clear
     @server.deliver("demo.alice", from: "bob.desk", subject: "transfer #{hold}", body: JSON.generate(transfer: hold))
-    cli("bob.desk", "send", "--to", "alice", "--subject", "transfer #{hold}")
+    cli("bob.desk", "send", "--to", "alice", "--subject", "transfer #{hold}", "--no-body")
     cli(OWNER, "sync")
     as(OWNER) do
       lines = InboxStore.pending("PERSON").map { |item| InboxPromptHook.remote_line(item) }
@@ -328,6 +491,64 @@ class InboxTeamHoldTest < Minitest::Test
       refute_includes ids, again["request_id"]
       ids << again["request_id"]
     end
+  end
+
+  # Only a 404 means the console no longer knows the request.
+  def test_only_a_missing_request_is_gone
+    status = lambda do |answer|
+      transport = ->(*) { answer.is_a?(Integer) ? [ answer, "{}" ] : raise(answer) }
+      as(OWNER) { InboxTeam::HoldRequests.status("r" * 36, store: @phone.store, client: ApprovalConsole::Client.for(@phone.store, transport: transport)) }
+    end
+    assert_equal "gone", status.call(404)
+    [ 400, 401, 403, 409, 410, 429, 500, 503, Net::HTTPBadResponse, Net::ProtocolError, Timeout::Error ].each { |answer| assert_nil status.call(answer), answer.to_s }
+  end
+
+  def owner_watch(checks, answers)
+    status = lambda { |id|
+      checks << id
+      answers[id]
+    }
+    as(OWNER) { InboxTeam::OwnerWatch.new(box(OWNER), "watch", clock: -> { @now }, status: status) }
+  end
+
+  def test_the_watch_reminds_soon_after_a_denial
+    hold = held
+    checks, answers = [], Hash.new("pending")
+    watch = owner_watch(checks, answers)
+    assert_equal [ hold ], as(OWNER) { watch.due }
+    id = remote("hold", "request", hold)["request_id"]
+    assert_empty as(OWNER) { watch.due }
+    assert_empty checks, "just asked"
+    @now += 300
+    assert_empty as(OWNER) { watch.due }
+    answers[id] = "denied"
+    @now += 299
+    assert_empty as(OWNER) { watch.due }
+    assert_equal [ id ], checks
+    @now += 1
+    assert_equal [ [ hold ], [] ], as(OWNER) { [ watch.due, watch.due ] }
+    assert_equal [ id, id ], checks
+  end
+
+  def test_a_silent_console_costs_the_watch_one_check_in_five_minutes
+    holds = %w[a b].map { |letter| held(id: letter * 32) }
+    ids = holds.map { |hold| remote("hold", "request", hold)["request_id"].tap { @phone.take_pending } }
+    checks = []
+    @now += 300
+    30.times do
+      assert_empty as(OWNER) { owner_watch(checks, {}).due }, "unknown is not an answer"
+      @now += 60
+    end
+    assert_equal 6, checks.size, "also across restarts of the watch"
+    assert_equal ids.sort, checks.uniq.sort, "and each request gets its turn"
+  end
+
+  def test_the_list_stops_asking_a_console_that_does_not_answer
+    3.times { |n| remote("hold", "request", held(id: n.to_s * 32)) && @phone.take_pending }
+    checks = 0
+    RemoteInbox::CLI.hold_seams = { clock: -> { @now }, status: ->(_) { checks += 1; nil } }
+    rows = cli(OWNER, "transfers")["transfers"]
+    assert_equal [ 3, 1 ], [ rows.count { |row| row.key?("approval_requested") }, checks ]
   end
 
   def test_a_console_that_does_not_answer_keeps_the_open_request

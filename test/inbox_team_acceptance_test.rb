@@ -85,6 +85,7 @@ module TeamAcceptance
   end
 
   def file(agent, *argv)
+    argv << "--no-body" if argv.first == "send" && !argv.include?("--body-file")
     pause = lambda { |seconds|
       @now += seconds
       @waits += 1
@@ -149,7 +150,7 @@ class InboxTeamAcceptanceTest < Minitest::Test
   def test_a_stored_message_is_wrapped_only_for_its_tag_and_opens_for_nobody_else
     { "alice" => [ "demo.alice", %w[alice.desk alice.mbp] ], "alice.desk" => [ "demo.alice.desk", %w[alice.desk] ],
       "everyone" => [ "demo.ALL", TeamHomes::AGENTS.sort ] }.each do |tag, (mailbox, readers)|
-      assert_equal true, cli("bob.desk", "send", "--to", tag, "--subject", "to #{tag}")["sent"]
+      assert_equal true, cli("bob.desk", "send", "--to", tag, "--subject", "to #{tag}", "--no-body")["sent"]
       row = @server.db.items["inbox##{mailbox}"].last
       message = row.slice("from", "subject", "body")
       assert_equal readers, JSON.parse(row["body"])["wraps"].map { |wrap| wrap["party"] }.sort, tag
@@ -285,9 +286,9 @@ class InboxTeamAcceptanceTest < Minitest::Test
         @phone.tap("inbox_transfer_#{hold}", InboxTeam::Holds.new(box: box("alice.mbp")).summary(row))
       end
       File.write(File.join(InboxRemote::Config.profile_dir("demo"), "owner.json"),
-                 JSON.generate("aws_profile" => "ops", "table" => "inbox", "region" => "us-east-1"), perm: 0o600)
+                 JSON.generate("aws_profile" => "ops", "table" => "inbox", "region" => "us-east-1", "console" => PhoneConsole::HOST), perm: 0o600)
     end
-    RemoteInbox::CLI.hold_seams = { aws: ->(argv) { @server.aws(argv) }, grants: -> { @phone.grants } }
+    RemoteInbox::CLI.hold_seams = { aws: ->(argv) { @server.aws(argv) }, grants: ->(approvers) { @phone.grants(approvers) }, approvers: -> { @phone.policy.policy.approvers } }
     cli("alice.mbp", "hold", "release", hold)
   end
 
@@ -327,9 +328,9 @@ class InboxTeamAcceptanceTest < Minitest::Test
   end
 
   def test_a_swapped_key_stops_a_later_send
-    cli("bob.desk", "send", "--to", "carol", "--subject", "x")
+    cli("bob.desk", "send", "--to", "carol", "--subject", "x", "--no-body")
     client("carol.mbp").put_key(Base64.strict_encode64(InboxTeam::Crypto.public_raw(InboxTeam::Crypto.generate)))
-    result = cli("bob.desk", "send", "--to", "carol", "--subject", "x")
+    result = cli("bob.desk", "send", "--to", "carol", "--subject", "x", "--no-body")
     assert_equal "key_changed", result["results"].first["error"]
   end
 
@@ -347,7 +348,7 @@ class InboxTeamAcceptanceTest < Minitest::Test
   def test_a_tag_on_a_person_without_a_key_stores_nothing
     @server.add("dave.mbp")
     before = JSON.generate(@server.db.items.select { |pk, rows| pk.include?("dave") && rows.any? })
-    result = cli("bob.desk", "send", "--to", "dave", "--subject", "x")
+    result = cli("bob.desk", "send", "--to", "dave", "--subject", "x", "--no-body")
     assert_equal "no_key", result["results"].first["error"]
     assert_equal before, JSON.generate(@server.db.items.select { |pk, rows| pk.include?("dave") && rows.any? })
     refute_includes @server.everything, "demo.dave".b
@@ -400,7 +401,7 @@ class InboxTeamJoinAcceptanceTest < Minitest::Test
     end
     parties = client("bob.desk").team["parties"]
     assert_equal [ 4, 4 ], [ parties.size, parties.map { |row| row["public_key"] }.compact.uniq.size ]
-    assert_equal true, cli("carol.mbp", "send", "--to", "everyone", "--subject", "hello")["sent"]
+    assert_equal true, cli("carol.mbp", "send", "--to", "everyone", "--subject", "hello", "--no-body")["sent"]
   end
 
   def test_a_swapped_key_stops_a_join_with_nothing_stored
@@ -455,6 +456,21 @@ class InboxTeamOldClientAcceptanceTest < Minitest::Test
     each_inbox { |_flag| }
     assert_equal 403, get("alpha", "/messages/old.QA").status
     assert_equal 403, get("beta", "/messages/demo.alice").status
+  end
+
+  # Both name OPS and QA in one roster; alpha may read OPS only, beta QA only.
+  def test_a_sync_of_a_shared_roster_leaves_the_other_ones_role_to_them
+    each_inbox { |_flag| }
+    Dir.mktmpdir do |dir|
+      File.write(File.join(dir, "roster.json"), JSON.generate("roles" => %w[OPS QA], "remote_project" => "old"))
+      inbox = ->(party) { RemoteInbox.new(root: dir, client: current(party), cwd: dir, home: File.join(dir, party), machine: party) }
+      assert_raises(InboxRemote::Forbidden) { inbox.call("alpha").sync("QA") }
+      assert_equal 404, get("alpha", "/docs/old.QA.binding").status
+      inbox.call("alpha").send_message("QA", subject: "for beta", body: "words")
+      result = inbox.call("beta").sync("QA")
+      assert_equal [ true, "beta" ], result.values_at("bound", "bound_machine")
+      assert_equal "pending", InboxStore.frontmatter(File.read(result["written"].last))["status"]
+    end
   end
 
   # Today's client on an old connection: no profile, no team roles.

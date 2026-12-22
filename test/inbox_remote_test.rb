@@ -202,6 +202,7 @@ class InboxRemoteClientTest < Minitest::Test
       [ 400, { "error" => "bad_message", "hint" => "JSON" } ] => InboxRemote::BadRequest,
       [ 401, { "error" => "unauthorized" } ] => InboxRemote::Unauthorized,
       [ 403, { "error" => "forbidden" } ] => InboxRemote::Forbidden,
+      [ 403, { "Message" => "Forbidden" } ] => InboxRemote::ServerError,
       [ 404, { "error" => "not_found" } ] => InboxRemote::NotFound,
       [ 409, { "error" => "replay" } ] => InboxRemote::Replayed,
       [ 413, { "error" => "too_large", "max_bytes" => 65_536 } ] => InboxRemote::TooLarge,

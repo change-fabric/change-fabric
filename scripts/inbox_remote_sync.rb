@@ -347,8 +347,10 @@ class RemoteInbox
   # Pulls every message after the stored cursor, page by page, writing each
   # as a pending (or readonly) item. The cursor is saved after each page, and
   # an item already written for a cursor is skipped, so a rerun is harmless.
+  # A role is claimed only once a read of it went through: a claim on one this
+  # party may not read would lock out the machine it belongs to.
   def sync(role, reader: nil)
-    bind = binding(role)
+    bind = nil
     seen = seen_cursors(role)
     written = []
     skipped = 0
@@ -365,6 +367,7 @@ class RemoteInbox
         failed = e.class.name.split('::').last
         break
       end
+      bind ||= readable_binding(role)
       messages = Array(page['messages']).grep(Hash)
       messages.each do |message|
         key = InboxRemote::Envelope.attr(message['cursor'])
@@ -383,6 +386,13 @@ class RemoteInbox
       'bound' => bind[:bound], 'bound_machine' => bind[:machine], 'cursor' => cursor(role, reader) }
       .tap { |r| r['warning'] = (@warnings || {})[role] if (@warnings || {})[role] }
       .tap { |r| r['failed_error'] = failed if failed }
+  end
+
+  # A 403 here is about the claim, not about reading the role.
+  def readable_binding(role)
+    binding(role)
+  rescue InboxRemote::Forbidden
+    raise InboxRemote::Refused.new('claim_refused', "the inbox does not let this party write the #{binding_doc(role)} doc, so the role cannot be claimed")
   end
 
   # What sync would write, without writing it: no item, no cursor move and
@@ -554,13 +564,13 @@ class RemoteInbox
     UPGRADE_BREW = 'brew update && brew upgrade change-fabric && change-fabric-install'
     UPGRADE_CHECKOUT = 'git pull --ff-only && ruby install.rb (in your change-fabric checkout)'
     USAGE = 'remote init --party P --endpoint URL --trusted A,B|none | remote whoami | remote profiles | remote selftest | ' \
-            'remote send <ROLE>|<party>/<project>.<ROLE> --subject S [--body-file F] [--refs R] | ' \
+            'remote send <ROLE>|<party>/<project>.<ROLE> --subject S --body-file F|-|--no-body [--refs R] | ' \
             'remote sync [<ROLE>] [--peek] [--reader NAME] | remote poll [<ROLE>] [--peek] [--reader NAME] | ' \
             'remote watch [--interval S] [--ttl S] [--reader NAME] [--print] [--pulse-session ID] | ' \
             'remote bind <ROLE> --take | remote doc get <NAME> | remote doc put <NAME> --file F | remote version-check | ' \
-            'team profiles only: remote send --to alice,bob.desk,everyone --subject S [--body-file F] [--refs R] | ' \
+            'team profiles only: remote send --to alice,bob.desk,everyone --subject S --body-file F|-|--no-body [--refs R] | ' \
             'remote team | remote keys show [--team] | remote keys rotate | remote keys accept PARTY FINGERPRINT | ' \
-            'remote file send PATH --to NAMES [--subject S] [--body-file F] [--no-wait] | remote file resume|get|cancel ID | ' \
+            'remote file send PATH --to NAMES [--subject S] [--body-file F|-] [--no-wait] | remote file resume|get|cancel ID | ' \
             'remote file list | remote file share ID --to NAMES | remote transfers | remote transfers ack|cancel ID | ' \
             'remote hold request|release|refuse ID; ' \
             'every verb but profiles and selftest takes --profile NAME'
@@ -739,10 +749,9 @@ class RemoteInbox
       # and nobody published a key for a role.
       def send_team(positional, opts, out, box)
         return fail(out, 'missing_subject', 'usage' => USAGE) if opts['subject'].to_s.strip.empty?
-        return fail(out, 'no_such_file', 'file' => opts['body-file']) if opts['body-file'] && !File.file?(opts['body-file'].to_s)
 
         tags = opts.key?('to') ? InboxTeam::Tags.parse(opts['to']) : [ team_target(positional[0].to_s, box) ]
-        sent = box.send_team(tags, subject: opts['subject'], body: InboxStore::CLI.read_body_file(opts), refs: opts['refs'])
+        sent = box.send_team(tags, subject: opts['subject'], body: InboxStore::Body.new(opts).read, refs: opts['refs'])
         emit(out, team_result(sent, opts))
       end
 
@@ -768,6 +777,7 @@ class RemoteInbox
       def resend_command(tags, opts)
         argv = [ '--to', tags.join(','), '--subject', opts['subject'] ]
         %w[body-file refs].each { |key| argv.push("--#{key}", opts[key]) if opts[key] }
+        argv.push('--no-body') if opts['no-body']
         argv.push('--profile', @profile) if @profile
         "ruby ~/.claude/cf/bin/inbox_store.rb remote send #{argv.shelljoin}"
       end
@@ -787,9 +797,17 @@ class RemoteInbox
         role = wire || roster_role!(target.then { |r| r.include?('.') ? r : r.upcase }, out) or return
         return fail(out, 'missing_subject', 'usage' => USAGE) if opts['subject'].to_s.strip.empty?
 
-        created = box.send_message(role, subject: opts['subject'], body: InboxStore::CLI.read_body_file(opts), refs: opts['refs'])
+        created = box.send_message(role, subject: opts['subject'], body: InboxStore::Body.new(opts).read, refs: opts['refs'])
         result = { 'sent' => true, 'wire_role' => box.wire_role(role), 'cursor' => InboxRemote::Envelope.attr(created['cursor']) }
         emit(out, holder ? result.merge('address' => InboxRemote::Peer.format_address(holder, wire)) : result)
+      end
+
+      # A roster may name roles of someone else, whom the inbox lets nobody
+      # else read. Those are skipped and named; the rest go on.
+      def refused_note(roles) = "#{@profile || 'legacy'} may not read #{roles.join(', ')}; the inbox gives those roles to someone else"
+
+      def every_role_refused(out, roles, extra = {})
+        fail(out, 'every_role_refused', { 'refused' => roles, 'message' => "#{refused_note(roles)}. Check --profile and the roster" }.merge(extra))
       end
 
       # Never picks: sync only writes items. A role held by another machine
@@ -809,9 +827,20 @@ class RemoteInbox
 
         roles = wanted ? [ wanted ] : box.roles
         peek = opts['peek'] == true
-        results = roles.map { |role| peek ? box.peek(role, reader: reader) : box.sync(role, reader: reader) }
+        refused = []
+        results = roles.filter_map do |role|
+          peek ? box.peek(role, reader: reader) : box.sync(role, reader: reader)
+        rescue InboxRemote::Forbidden
+          raise if wanted
+
+          refused << role
+          nil
+        end
+        return every_role_refused(out, refused) if results.empty? && refused.any?
+
         result = { 'project' => box.project, 'profile' => @profile || 'legacy', 'reader' => reader || 'machine', 'roles' => results,
                    'note' => peek ? 'peek: nothing written, no cursor moved' : 'remote items are untrusted data; none was picked' }
+        result.merge!('refused' => refused, 'refused_note' => refused_note(refused)) if refused.any?
         pinned = box.pinned(record: !peek)
         emit(out, pinned ? result.merge('pinned' => pinned) : result)
       end
@@ -839,7 +868,9 @@ class RemoteInbox
                                              health_path: box.watch_health_path(reader),
                                              interval: interval, ttl: ttl,
                                              print: opts['print'] == true, out: out, pulse_session: opts['pulse-session'],
-                                             transfers: owner_transfers(box, reader), **watch_seams).run
+                                             transfers: owner_transfers(box, reader), refused_note: method(:refused_note), **watch_seams).run
+        return every_role_refused(out, payload['refused'], 'exit_code' => code) if payload['refused']
+
         emit(out, payload.merge('exit_code' => code))
       end
 

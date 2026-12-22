@@ -15,7 +15,10 @@ class InboxTeamClientTest < Minitest::Test
 
   def join_all(*agents) = (agents.empty? ? TeamHomes::AGENTS : agents).each { |agent| join(agent) }
 
-  def send_to(from, tags, *more, subject: "plan", **options) = cli(from, "send", "--to", tags, "--subject", subject, *more, **options)
+  def send_to(from, tags, *more, subject: "plan", **options)
+    more << "--no-body" unless more.include?("--body-file")
+    cli(from, "send", "--to", tags, "--subject", subject, *more, **options)
+  end
 
   def body_file(text) = File.join(@base, "body.txt").tap { |path| File.write(path, text) }
 
@@ -82,7 +85,7 @@ class InboxTeamClientTest < Minitest::Test
 
   def test_a_role_of_the_old_kind_is_refused_on_a_team_profile
     join_all
-    result = cli("bob.desk", "send", "demo.QA", "--subject", "x")
+    result = cli("bob.desk", "send", "demo.QA", "--subject", "x", "--no-body")
     assert_equal "legacy_role", result["error"]
     assert_empty @server.messages
   end
@@ -94,7 +97,7 @@ class InboxTeamClientTest < Minitest::Test
     assert_equal [ false, "not_all_sent" ], result.values_at("sent", "error")
     assert_equal [ true, false ], result["results"].map { |row| row["sent"] }
     argv = Shellwords.split(result["retry"])
-    assert_equal [ "send", "--to", "carol", "--subject", "it's on", "--profile", "demo" ], argv.drop(3)
+    assert_equal [ "send", "--to", "carol", "--subject", "it's on", "--no-body", "--profile", "demo" ], argv.drop(3)
   end
 
   def test_a_lost_answer_is_unknown_and_never_offered_for_retry
@@ -401,11 +404,11 @@ class InboxTeamClientTest < Minitest::Test
     join_all
     old_connection("bob.desk")
     %w[demo.alice.mbp alice.mbp/demo.alice.mbp demo.alice demo.ALL alice/demo.ALL PERSON].each do |target|
-      result = cli("bob.desk", "send", target, "--subject", SECRET_TEXT, profile: "old")
+      result = cli("bob.desk", "send", target, "--subject", SECRET_TEXT, "--no-body", profile: "old")
       assert_equal "team_mailbox", result["error"], target
     end
     assert_empty @server.messages
-    assert_equal true, cli("bob.desk", "send", "demo.QA", "--subject", "old role", profile: "old")["sent"]
+    assert_equal true, cli("bob.desk", "send", "demo.QA", "--subject", "old role", "--no-body", profile: "old")["sent"]
   end
 
   def test_a_reply_to_a_team_address_uses_the_team_profile_by_itself
@@ -417,7 +420,7 @@ class InboxTeamClientTest < Minitest::Test
       used = []
       RemoteInbox::CLI.client_factory = ->(name) { used << name; client("bob.desk") }
       out = StringIO.new
-      InboxStore::CLI.run([ "remote", "send", "alice.mbp/demo.alice.mbp", "--subject", SECRET_TEXT ], out: out)
+      InboxStore::CLI.run([ "remote", "send", "alice.mbp/demo.alice.mbp", "--subject", SECRET_TEXT, "--no-body" ], out: out)
       assert_equal true, JSON.parse(out.string)["sent"], out.string
       assert_equal [ "demo" ], used.uniq
     end

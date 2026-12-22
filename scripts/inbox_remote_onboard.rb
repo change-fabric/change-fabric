@@ -263,7 +263,7 @@ module InboxRemoteOnboard
       "AGENT (party #{party}): ruby #{bin}/secret_intake.rb push CF_INBOX_SECRET --to inbox-remote:#{party}@#{inbox_profile} " \
       "(it prints whoami: party #{party}).",
       "If party #{party} is stuck on a human step from here on, its agent posts: ruby #{bin}/inbox_store.rb remote send " \
-      "#{notify} --profile #{inbox_profile} --subject 'blocked on human: <step number>' (works once the secret is stored, before any roster setup)."
+      "#{notify} --profile #{inbox_profile} --subject 'blocked on human: <step number>' --no-body (works once the secret is stored, before any roster setup)."
     ].each_with_index.map { |step, i| "#{i + 1}. #{step}" }
   end
 

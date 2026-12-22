@@ -47,6 +47,7 @@ class InboxTeamStorageTest < Minitest::Test
 
   def file(agent, *argv, rule: ->(uri) { uri.host == "localhost" && uri.port == @web.port })
     RemoteInbox::CLI.transfer_seams = { sleeper: ->(_) { }, log: StringIO.new, url_rule: rule }.compact
+    argv << "--no-body" if argv.first == "send"
     cli(agent, "file", *argv)
   end
 

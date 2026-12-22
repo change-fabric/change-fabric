@@ -3326,6 +3326,13 @@ inbox_files_server_test.rb:
   lane: parallel
   weight_s: 1
   covers: [scripts/inbox_remote/dynamo_store.rb, scripts/inbox_remote/file_store.rb, scripts/inbox_remote/files.rb, scripts/inbox_remote/memory_files.rb, scripts/inbox_remote/owner_notice.rb, scripts/inbox_remote/server.rb]
+inbox_body_test.rb:
+  system: compute
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 2
+  covers: [scripts/inbox_remote_sync.rb, scripts/inbox_store.rb]
+  note: 'machine_global: home, stdin'
 inbox_team_client_test.rb:
   system: compute
   resources: [machine_global]
@@ -3358,7 +3365,7 @@ inbox_team_hold_test.rb:
   system: compute
   resources: [machine_global]
   lane: serial
-  weight_s: 2
+  weight_s: 5
   covers: [scripts/inbox_team_hold.rb, scripts/approval_console/client.rb, scripts/approval_console/local_store.rb, scripts/inbox_prompt_hook.rb, scripts/inbox_remote_watch.rb]
   note: 'machine_global: home'
 inbox_team_acceptance_test.rb:

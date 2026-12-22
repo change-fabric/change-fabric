@@ -520,7 +520,11 @@ module InboxRemote
       case code
       when 400 then raise BadRequest.new(error.empty? ? 'bad_request' : error, data['hint'])
       when 401 then raise Unauthorized, 'unauthorized: check the party secret and that this clock is within 5 minutes of real time'
-      when 403 then raise Forbidden, 'forbidden by the inbox policy'
+      when 403
+        # Only the inbox's own answer is its policy; a gateway's 403 is a fault.
+        raise ServerError, 'refused with 403 before the inbox answered' unless error == 'forbidden'
+
+        raise Forbidden, 'forbidden by the inbox policy'
       when 404 then raise NotFound, 'not_found'
       when 409
         raise Replayed, 'replay: this signature was already used' if error.empty? || error == 'replay'

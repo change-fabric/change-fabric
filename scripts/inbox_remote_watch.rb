@@ -23,12 +23,15 @@ require_relative 'pulse_watch'
 class InboxRemoteWatch
   ITEMS = 0
   REMOTE_DOWN = PulseWatch::DISPATCH_DOWN
+  REFUSED = 2
   MAX_FAILURES = 3
 
   def initialize(box:, roles:, reader: 'watch', interval: 60, ttl: 14_400, print: false, out: $stdout,
-                 pulse_session: nil, health_path: nil, transfers: nil, clock: -> { Time.now }, sleeper: method(:sleep))
+                 pulse_session: nil, health_path: nil, transfers: nil, refused_note: ->(roles) { roles.join(', ') }, clock: -> { Time.now }, sleeper: method(:sleep))
     @box, @roles, @reader, @print, @out, @health_path = box, roles, reader, print, out, health_path
     @transfers = transfers
+    @refused_note = refused_note
+    @refused = []
     @interval, @ttl, @pulse_session, @clock, @sleeper = interval.to_f, ttl.to_f, pulse_session, clock, sleeper
   end
 
@@ -39,6 +42,8 @@ class InboxRemoteWatch
     loop do
       beat
       landed, error = tick
+      return [ REFUSED, { 'refused' => @refused } ] if @roles.empty? && @refused.any?
+
       failures = error ? failures + 1 : 0
       count = landed['items'] + Array(landed['transfers']).size
       if count.positive?
@@ -69,18 +74,33 @@ class InboxRemoteWatch
     File.rename(tmp, @health_path)
   end
 
+  def drop(refused)
+    @roles -= refused
+    @refused += refused
+    return if @roles.empty?
+
+    @out.puts(JSON.generate('event' => 'role_refused', 'roles' => refused, 'note' => @refused_note.call(refused)))
+    @out.flush
+  end
+
   # Each role syncs on its own: a role that fails does not discard what the
   # roles before it already wrote (and moved their cursors past). Returns
   # [landed, last error name or nil]; any error counts toward MAX_FAILURES.
-  # A role that failed on a later page still returns what it wrote.
+  # A role that failed on a later page still returns what it wrote. A role this
+  # party may not read is no outage: it is dropped, and named once.
   def tick
     error = nil
+    refused = []
     results = @roles.filter_map do |role|
       @box.sync(role, reader: @reader).tap { |r| error = r['failed_error'] if r['failed_error'] }
+    rescue InboxRemote::Forbidden
+      refused << role
+      nil
     rescue InboxRemote::Error => e
       error = e.class.name.split('::').last
       nil
     end
+    drop(refused) if refused.any?
     waiting = begin
       @transfers ? @transfers.call : []
     rescue InboxRemote::Error => e

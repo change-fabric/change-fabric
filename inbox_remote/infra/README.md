@@ -221,6 +221,16 @@ Switch them on in this order:
    longer part, a wrong checksum and a different range. Only then set
    `files_enabled`.
 
+On the owner's machine, releasing a held transfer needs
+`~/.claude/cf/secrets/inbox_remote/profiles/<name>/owner.json`, mode 0600:
+
+| Field | Value |
+|---|---|
+| `aws_profile` | the owner's AWS profile |
+| `table` | `<prefix>-agent-inbox` |
+| `region` | the inbox's region |
+| `console` | the host of the owner's approval console, from the consoles `approval_console.rb status` lists. Only a tap there opens a hold. Run the hold commands in a repo whose CHANGE.md lists it |
+
 About 40 agents fit: their names and secret names share the function's 4 KB
 of environment.
 

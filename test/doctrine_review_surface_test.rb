@@ -71,7 +71,7 @@ class DoctrineReviewSurfaceTest < Minitest::Test
     dir = File.join(@home, ".claude", "cf", "sessions", "s1")
     FileUtils.mkdir_p(dir)
     File.write(File.join(dir, "inbox-role"), "WORKER")
-    InboxStore::CLI.run([ "announce", "--from", "lead", "--subject", "Pulse P0: integrity breach" ], out: StringIO.new)
+    InboxStore::CLI.run([ "announce", "--from", "lead", "--subject", "Pulse P0: integrity breach", "--no-body" ], out: StringIO.new)
     msg = surface["systemMessage"]
     assert_includes msg, "[announce] Pulse P0: integrity breach"
     assert_nil surface
@@ -79,7 +79,7 @@ class DoctrineReviewSurfaceTest < Minitest::Test
 
   def test_announce_without_a_bound_role_is_ignored
     InboxStore::CLI.run([ "init", "--roles", "lead,worker" ], out: StringIO.new)
-    InboxStore::CLI.run([ "announce", "--from", "lead", "--subject", "hello" ], out: StringIO.new)
+    InboxStore::CLI.run([ "announce", "--from", "lead", "--subject", "hello", "--no-body" ], out: StringIO.new)
     assert_nil surface
   end
 
@@ -111,6 +111,6 @@ class DoctrineReviewSurfaceTest < Minitest::Test
     dir = File.join(@home, ".claude", "cf", "sessions", "s1")
     FileUtils.mkdir_p(dir)
     File.write(File.join(dir, "inbox-role"), "WORKER")
-    InboxStore::CLI.run([ "announce", "--from", "lead", "--subject", subject ], out: StringIO.new)
+    InboxStore::CLI.run([ "announce", "--from", "lead", "--subject", subject, "--no-body" ], out: StringIO.new)
   end
 end

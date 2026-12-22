@@ -24,20 +24,32 @@ module InboxTeam
   # so an inbox secret alone never opens a hold, and no autopilot covers the
   # `grant` request type.
   #
+  # The owner pays, so the tap has to come from the owner's own console, whose
+  # host is in owner.json. The repo's policy cannot say who the owner is: it is
+  # whichever repo the command runs in, and approver ids mean something only
+  # within one.
+  #
   # Everything here is read back from GET /transfers. A message about a
   # transfer, from whoever, is only a reason to look.
   class Holds
     CONSOLE = File.join(__dir__, 'approval_console.rb')
     OWNER_FIELDS = { 'aws_profile' => /\A[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}\z/, 'table' => /\A[A-Za-z0-9_][A-Za-z0-9_.-]{2,254}\z/,
                      'region' => /\A[a-z]{2}(-[a-z]+)+-\d\z/ }.freeze
+    NO_CONSOLE = "owner.json needs `console`, the host of the owner's approval console: copy it from the consoles that approval_console.rb status lists"
     TAP_SECONDS = 3600
     GRANT_LIFE = '2h'
     RUN = ->(argv) { Open3.capture3(*argv).then { |out, err, status| [ out, err, status.success? ] } }
 
-    def initialize(box:, console: RUN, aws: RUN, grants: -> { PulseGrants.new }, records: -> { ChangeGrantStore.new.all }, clock: -> { Time.now },
-                   status: HoldRequests.method(:status))
-      @box, @console, @aws, @grants, @records = box, console, aws, grants, records
+    def initialize(box:, console: RUN, aws: RUN, grants: ->(approvers) { PulseGrants.new(approvers: approvers) }, records: -> { ChangeGrantStore.new.all }, clock: -> { Time.now },
+                   status: HoldRequests.method(:status), approvers: -> { Holds.listed_approvers })
+      @box, @console, @aws, @grants, @records, @approvers = box, console, aws, grants, records, approvers
       @asked = HoldRequests.new(box, clock: clock, status: status)
+    end
+
+    # The approvers the default branch's policy lists now, [] when it cannot be
+    # read. The same resolver every standing receipt is checked with.
+    def self.listed_approvers(project = Dir.pwd)
+      ApprovalConsole::StandingReceipt.new(project: project, store: ApprovalConsole::LocalStore.new, now: Time.now).approvers
     end
 
     # Rows that read as transfers; anything else the server sends is dropped.
@@ -95,22 +107,27 @@ module InboxTeam
     # Starts the console request. Nothing is approved here. The row is not
     # acknowledged: while the request waits nobody is reminded, and once it
     # has ended without an approval the reminders start again. Asking again
-    # meanwhile returns the same request, so the phone shows one.
+    # meanwhile returns the same request, so the phone shows one. Settings that
+    # would make `release` refuse the tap are reported here, before it is spent.
     def request(id)
       owner!
       row = held!(id)
+      owner = owner_approver(owner_config, @approvers.call)
       open = @asked.waiting(id)
-      return asked(row, open).merge('already_asked' => true) if open
+      return asked(row, open).merge('already_asked' => true) if open && open['console'] == owner.rp_id
 
       argv = [ RbConfig.ruby, CONSOLE, 'request', '--type', 'grant', '--scope', scope(id), '--summary', summary(row),
-               '--ttl', TAP_SECONDS.to_s, '--expires', GRANT_LIFE, '--no-wait' ]
+               '--ttl', TAP_SECONDS.to_s, '--expires', GRANT_LIFE, '--approver', owner.id, '--no-wait' ]
       out, err, ok = @console.call(argv)
       answer = ok ? parse(out) : nil
       unless answer && answer['request_id'].to_s.match?(/\A[A-Za-z0-9-]{8,128}\z/) && answer['url'].to_s.start_with?('https://')
         raise Refused.new('request_failed', "the approval request did not start: #{InboxRemote::Envelope.clean(err).lines.last.to_s.strip[0, 300]}")
       end
 
-      @asked.record(id, answer.slice('request_id', 'url'), TAP_SECONDS)
+      # The command read the policy again, so an id could have moved since.
+      raise Refused.new('wrong_console', "the request went to another console than #{owner.rp_id}; leave it unanswered and ask again") unless host_of(answer['url']) == owner.rp_id
+
+      @asked.record(id, answer.slice('request_id', 'url').merge('console' => owner.rp_id), TAP_SECONDS)
       asked(row, answer)
     end
 
@@ -122,11 +139,14 @@ module InboxTeam
     end
 
     # Marks the row approved, only with a verified tap for exactly this hold.
+    # The policy is read here, once, whatever it said at the request.
     def release(id)
       owner!
       row = held!(id)
-      check_tap!(row)
-      approve(row, owner_config)
+      config = owner_config
+      listed = @approvers.call
+      check_tap!(row, owner_approver(config, listed), listed)
+      approve(row, config)
       { 'hold' => id, 'released' => true, 'message' => 'the waiting client starts within a minute' }
     end
 
@@ -166,14 +186,29 @@ module InboxTeam
       nil
     end
 
+    # The listed approver on the console owner.json names. Everything else about
+    # the entry comes from whatever repo this runs in: its id is for display and
+    # for routing only, and its key counts only if it is also the key this
+    # machine pinned for that host when the owner enrolled.
+    def owner_approver(config, listed)
+      raise Refused.new('no_approvers', "the repo's approvers cannot be read from its default branch, or it lists none; nothing can be approved") if listed.empty?
+
+      listed.find { |approver| approver.rp_id == config['console'] } ||
+        raise(Refused.new('console_not_listed', "this repo does not list the owner's console; run it from one that does (owner.json names #{config['console']})"))
+    end
+
     # PulseGrants re-verifies the passkey receipt, repo, machine and expiry of
     # every record. The summary is then read from the very body it verified,
-    # found by its hash.
-    def check_tap!(row)
-      grants = @grants.call
+    # found by its hash. Only the owner's approver is passed on, so nobody
+    # else's receipt verifies; the others are tried just to say whose it was.
+    def check_tap!(row, owner, listed)
+      grants = @grants.call([ owner ])
       wanted = scope(row['id'])
-      matching = grants.active.select { |grant| grant.scope_list == [ wanted ] }
+      matching = taps(grants, wanted)
       if matching.empty?
+        other = (listed - [ owner ]).find { |approver| taps(@grants.call([ approver ]), wanted).any? }
+        raise Refused.new('wrong_approver', "this hold was approved by #{other.id} (#{other.rp_id}), but the inbox owner pays: it needs a tap on #{owner.rp_id}; run remote hold request #{row['id']}") if other
+
         reason = grants.refusal_for(wanted)
         raise Refused.new('no_tap', "no phone approval stands for this hold#{" (#{reason})" if reason}; run remote hold request #{row['id']}")
       end
@@ -181,6 +216,8 @@ module InboxTeam
 
       raise Refused.new('tap_mismatch', 'the phone approved something else than this transfer is now; ask for a new approval', { 'transfer_now' => summary(row) })
     end
+
+    def taps(grants, wanted) = grants.active.select { |grant| grant.scope_list == [ wanted ] }
 
     def signed_summary(grant_id)
       record = @records.call.find do |entry|
@@ -191,17 +228,19 @@ module InboxTeam
     end
 
     # Written by whoever deployed the inbox. It names an AWS profile, the
-    # table and the region, and holds no secret.
+    # table and the region, and holds no secret. `console` is the
+    # host of the owner's approval console.
     def owner_config
       path = File.join(InboxRemote::Config.profile_dir(@box.profile), 'owner.json')
       data = JSON.parse(File.read(path))
       stat = File.stat(path)
       raise Refused.new('bad_owner_config', "#{path} must belong to you with mode 0600") unless stat.owned? && (stat.mode & 0o077).zero?
       raise Refused.new('bad_owner_config', "#{path} needs #{OWNER_FIELDS.keys.join(', ')}") unless data.is_a?(Hash) && OWNER_FIELDS.all? { |name, shape| data[name].to_s.match?(shape) }
+      raise Refused.new('bad_owner_config', NO_CONSOLE) unless ApprovalConsole::LocalStore.rp_id?(data['console'])
 
       data
     rescue Errno::ENOENT
-      raise Refused.new('no_owner_config', "#{path} is missing; the deploy step writes it (#{OWNER_FIELDS.keys.join(', ')})")
+      raise Refused.new('no_owner_config', "#{path} is missing; the deploy step writes it (#{OWNER_FIELDS.keys.join(', ')}, console)")
     rescue JSON::ParserError
       raise Refused.new('bad_owner_config', "#{path} is not JSON")
     end
@@ -229,6 +268,12 @@ module InboxTeam
       end
 
       Refused.new('aws_failed', "AWS refused the change (#{err[/\((\w+)\)/, 1] || 'unknown error'})")
+    end
+
+    def host_of(url)
+      URI(url.to_s).host
+    rescue URI::InvalidURIError
+      nil
     end
 
     def parse(text)
@@ -265,20 +310,23 @@ module InboxTeam
 
   # The console requests this machine started and has no answer to yet.
   class HoldRequests
-    # What the console says about a request. nil when it does not answer, and
-    # `gone` when it no longer knows the request. Only reads: an approval
+    # How often the watch asks the console. A check can take 17 seconds.
+    CHECK_EVERY = 300
+
+    # What the console says about a request. `gone` when it no longer knows it,
+    # and nil for any other failure: unknown, so the request is kept. Only reads: an approval
     # still counts through `record` and the checks in `release` alone.
     def self.status(request_id, store: ApprovalConsole::LocalStore.new, client: nil)
       rp = store.request_console(request_id)
       client ||= ApprovalConsole::Client.for(rp ? store.for_console(rp) : store)
       client&.proof(request_id)&.fetch('status', nil)
-    rescue ApprovalConsole::Client::Unreachable
+    rescue ApprovalConsole::Client::Refused => e
+      'gone' if e.status == 404
+    rescue StandardError
       nil
-    rescue ApprovalConsole::Client::Refused
-      'gone'
     end
 
-    def initialize(box, clock:, status: nil)
+    def initialize(box, clock:, status: HoldRequests.method(:status))
       @clock, @status = clock, status
       @path = File.join(box.state_dir, "#{box.project}.hold-requests.json")
     end
@@ -288,18 +336,43 @@ module InboxTeam
 
     # The same, but forgotten once the console says it was denied, expired or
     # is gone, so the owner can ask again at once. A console that does not
-    # answer changes nothing.
+    # answer changes nothing, and is not asked about the next one.
     def waiting(id)
       row = open(id) or return
-      return row if [ nil, 'pending', 'approved' ].include?(@status.call(row['request_id']))
-
-      save(live.except(id))
-      nil
+      row if @silent || !ended?(id, row)
     end
 
-    def record(id, answer, seconds) = save(live.merge(id => answer.merge('until' => @clock.call.to_i + seconds)))
+    # For the watch: asks about one of these holds, the one checked longest
+    # ago, and about none within CHECK_EVERY of the last check. The time is on
+    # disk, so restarting the watch does not ask sooner. Returns the hold whose
+    # request has ended, or nil.
+    def check_one(ids)
+      rows = live
+      now = @clock.call.to_i
+      return if rows.values.any? { |row| row['checked'].to_i > now - CHECK_EVERY }
+
+      id = rows.keys.intersection(ids).min_by { |key| rows[key]['checked'].to_i } or return
+      save(rows.merge(id => rows[id].merge('checked' => now)))
+      id if ended?(id, rows[id])
+    end
+
+    def record(id, answer, seconds)
+      now = @clock.call.to_i
+      save(live.merge(id => answer.merge('until' => now + seconds, 'checked' => now)))
+    end
 
     private
+
+    # Forgets the request when it has, unless a new one took its place while
+    # the console was answering.
+    def ended?(id, row)
+      status = @status.call(row['request_id'])
+      @silent = status.nil?
+      return false if [ nil, 'pending', 'approved' ].include?(status)
+
+      save(live.reject { |key, now| key == id && now['request_id'] == row['request_id'] })
+      true
+    end
 
     def save(rows)
       FileUtils.mkdir_p(File.dirname(@path))
@@ -316,13 +389,17 @@ module InboxTeam
 
   # What `remote watch` looks at each round in the owner's profile, so an
   # alert reaches a session even when its message never arrived. A row is
-  # named once, then again each hour until it is answered.
+  # named once, then again each hour until it is answered. While a phone
+  # request is open it is not named; once that is denied, it is named again
+  # within a few minutes (one console check per CHECK_EVERY, for all holds).
+  # With two watches at once, only the one that made the check names it early;
+  # the other does at its next hourly reminder.
   class OwnerWatch
     REMIND = 3600
 
-    def initialize(box, reader, clock: -> { Time.now })
+    def initialize(box, reader, clock: -> { Time.now }, status: HoldRequests.method(:status))
       @box, @clock = box, clock
-      @asked = HoldRequests.new(box, clock: clock)
+      @asked = HoldRequests.new(box, clock: clock, status: status)
       @path = File.join(box.state_dir, "#{box.project}.#{reader}.transfers.json")
     end
 
@@ -332,7 +409,8 @@ module InboxTeam
       now = @clock.call.to_i
       seen = load
       ids = Holds.waiting(@box.client).map { |row| row['id'] }
-      due = ids.select { |id| seen[id].to_i <= now - REMIND && !@asked.open(id) }
+      ended = @asked.check_one(ids)
+      due = ids.select { |id| id == ended || (seen[id].to_i <= now - REMIND && !@asked.open(id)) }
       save(seen.slice(*ids).merge(due.to_h { |id| [ id, now ] })) unless due.empty?
       due
     end

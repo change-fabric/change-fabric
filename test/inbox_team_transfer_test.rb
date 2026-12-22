@@ -45,6 +45,7 @@ class InboxTeamTransferTest < Minitest::Test
 
   def file(verb, *argv, by: "bob.desk", log: StringIO.new)
     RemoteInbox::CLI.transfer_seams = { storage: @wire, sleeper: ->(seconds) { pause(seconds) }, log: log, free_bytes: ->(_dir) { @free } }
+    argv << "--no-body" if verb == "send" && !argv.include?("--body-file")
     cli(by, "file", verb, *argv)
   end
 

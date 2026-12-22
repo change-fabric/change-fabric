@@ -722,7 +722,7 @@ module InboxTeam
 
   # `remote file <verb>`.
   module TransferCLI
-    USAGE = 'remote file send PATH --to NAMES [--subject S] [--body-file F] [--no-wait] | remote file resume ID | remote file get ID | ' \
+    USAGE = 'remote file send PATH --to NAMES [--subject S] [--body-file F|-] [--no-wait] | remote file resume ID | remote file get ID | ' \
             'remote file list | remote file cancel ID | remote file share ID --to NAMES'
 
     module_function
@@ -747,9 +747,8 @@ module InboxTeam
 
     def start(upload, path, opts, wait)
       raise Refused.new('no_such_file', 'no such file', { 'file' => path }) unless File.exist?(path)
-      raise Refused.new('no_such_file', 'no such body file', { 'file' => opts['body-file'] }) if opts['body-file'] && !File.file?(opts['body-file'])
 
-      upload.start(path, Tags.parse(opts['to']), subject: opts['subject'], body: InboxStore::CLI.read_body_file(opts), wait: wait)
+      upload.start(path, Tags.parse(opts['to']), subject: opts['subject'], body: InboxStore::Body.new(opts).read(optional: true), wait: wait)
     end
 
     def cancel(box, id)

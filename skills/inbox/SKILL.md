@@ -52,8 +52,8 @@ directory for files a `done` item's body points at.
 |---|---|
 | `init --roles A,B,C` | One-time: write `roster.json` and the directory tree. Refuses if a roster already exists. |
 | `bind <ROLE> [--session-name N]` | Bind this session to a role for the hooks below. Writes the session's role to its per-session store; `--session-name` also records this role's cross-session `SendMessage` name in the roster. |
-| `append <ROLE> --from <ROLE> --subject S [--refs R] [--body-file F]` | File a new pending item in `<ROLE>`'s inbox and log one ledger line. Prints the doorbell (see below). |
-| `announce --from <ROLE> --subject S [--body-file F]` | Broadcast a read-only FYI item into every role's inbox at once (`status: fyi`), one ledger line total. Never shows up in `pending`/`list`; exists so N roles never independently react to the same news and file duplicate work. |
+| `append <ROLE> --from <ROLE> --subject S [--refs R] --body-file F` | File a new pending item in `<ROLE>`'s inbox and log one ledger line. Prints the doorbell (see below). |
+| `announce --from <ROLE> --subject S --body-file F` | Broadcast a read-only FYI item into every role's inbox at once (`status: fyi`), one ledger line total. Never shows up in `pending`/`list`; exists so N roles never independently react to the same news and file duplicate work. |
 | `list --role <ROLE>` | Show that role's pending (and blocked) items. |
 | `pick <path>` | Claim an item: `pending` -> `in-progress`. Does not touch `blocked`. |
 | `done <path> [--blocked] [--clause C]` | Move an item to `done/` (numbered suffix on a same-stamp collision, never overwritten), or flip it to `blocked` with `--blocked`. Logs a ledger clause. |
@@ -64,8 +64,14 @@ directory for files a `done` item's body points at.
 | `commit` | Commit the inbox root if it is a git repo and dirty; silent no-op otherwise. |
 | `root` | Print the resolved root and which resolution rule fired. |
 
-Every verb prints one JSON line and exits non-zero whenever that line carries
-an `"error"` key -- scriptable and honest, never a silent no-op dressed as
+A body is a file (`--body-file F`), piped text, or `--body-file -`, which waits
+30 seconds for the pipe instead of 2. `append`, `announce` and `remote send`
+refuse a missing or empty body and send nothing; `--no-body` sends only the
+subject. `remote file send` may go without one, but if stdin is open and
+silent it asks for `--body-file -` or `--no-body`.
+
+Every verb prints one JSON line (`remote watch` may print a few; the last is the
+result) and exits non-zero whenever that line carries an `"error"` key -- scriptable and honest, never a silent no-op dressed as
 success.
 
 ## The handoff ritual
@@ -177,10 +183,10 @@ handoff steps. The script runs only through the approval path
 |---|---|
 | `remote whoami` | Ask the remote which party this machine signs as. |
 | `remote profiles` | List this machine's remote connections: profile, endpoint, party, secret set or not. Never prints a secret. |
-| `remote watch [--interval S] [--ttl S] [--print] [--pulse-session ID]` | Run with `run_in_background`: syncs under its own `watch` reader and exits 0 when items land (7 timeout, default 4h, at most 24h; 13 remote down; interval at least 10s), so the session wakes. `--print` keeps going, one line per landing; `--pulse-session` also pushes an `inbox_items` pulse event. |
+| `remote watch [--interval S] [--ttl S] [--print] [--pulse-session ID]` | Run with `run_in_background`: syncs under its own `watch` reader and exits 0 when items land (7 timeout, default 4h, at most 24h; 13 remote down; interval at least 10s), so the session wakes. `--print` keeps going, one line per landing; `--pulse-session` also pushes an `inbox_items` pulse event. A role it may not read is named once in a `role_refused` line and dropped; when all are refused it exits 2. |
 | `remote selftest` | Two-party round trip (whoami, send, sync, doc, replay and wrong secret rejected) against the in-process handler. No network. |
-| `remote send <ROLE>\|<party>/<project>.<ROLE> --subject S [--body-file F] [--refs R]` | Post to `<project>.<ROLE>`, or to the role an address names. A role with a dot is a full remote role, used as given. Refs travel on a `refs:` line in the body. Never retried. |
-| `remote sync [<ROLE>]` (alias `remote poll`) | Pull new messages for one role, or every roster role, into `inbox/<ROLE>/` as ordinary items. Never picks one. `--peek` lists what is waiting without writing or moving the cursor; `--reader NAME` uses that reader's own cursor (default: this machine). |
+| `remote send <ROLE>\|<party>/<project>.<ROLE> --subject S --body-file F [--refs R]` | Post to `<project>.<ROLE>`, or to the role an address names. A role with a dot is a full remote role, used as given. Refs travel on a `refs:` line in the body. Never retried. |
+| `remote sync [<ROLE>]` (alias `remote poll`) | Pull new messages for one role, or every roster role, into `inbox/<ROLE>/` as ordinary items. Never picks one. A role this connection may not read is skipped and listed under `refused`; it is an error only when every role is refused, or you named that one. `--peek` lists what is waiting without writing or moving the cursor; `--reader NAME` uses that reader's own cursor (default: this machine). |
 | `remote bind <ROLE> --take` | Move a role to this machine. |
 | `remote doc get <NAME>` / `remote doc put <NAME> --file F` | Read or write a shared document (every put is a new version). |
 | `remote version-check` | Compare this install with the `cf-min-version` doc and print upgrade advice. It never runs the upgrade. The local version comes from installation.json, else Homebrew, else the git tag; `source` names which. |
@@ -256,7 +262,7 @@ A team mailbox takes encrypted messages only: any other profile refuses it with
 `team_mailbox`, and a reply to its address goes through the team profile.
 
 **Tags.** `--to` takes people, agents and `everyone`, comma separated:
-`remote send --to alice,bob.desk,everyone --subject S`. An unknown name sends
+`remote send --to alice,bob.desk,everyone --subject S --body-file F`. An unknown name sends
 nothing. If one mailbox fails, the result names it and `retry` holds the command
 that sends only the rest. `maybe_sent` names one whose answer was lost: ask
 before sending it again.
@@ -295,10 +301,15 @@ only a hint), and ask with exactly these options:
   `remote hold request <id>`; "Refuse it" runs `remote hold refuse <id>`.
 
 While that request waits, nobody is reminded. Once it is denied or lapses
-(after an hour), `hold request` makes a new one. After `hold request`, post the link it prints, run the printed record command in
-the background, and when that exits 0 run `remote hold release <id>`. Release
-needs the phone's approval of this hold, party, direction and exact size, and the
-owner's AWS sign-in. An answer in chat does not count, and no autopilot covers it.
+(after an hour), the reminder returns within a few minutes (with two
+watches at once, early in only one of them) and `hold request` makes a new one. After `hold request`, post the link it
+prints, run the printed record command in the background, and when that exits 0
+run `remote hold release <id>`. Release needs the owner's phone approval of this
+hold, party, direction and exact size, and the owner's AWS sign-in. `owner.json`
+in the profile directory (mode 0600) holds `aws_profile`, `table`, `region` and
+`console`, the host of the owner's approval console as `approval_console.rb status`
+lists it. Only a tap there opens a hold, and both commands must run in a repo
+whose CHANGE.md lists that console. An answer in chat does not count, and no autopilot covers it.
 
 **What the encryption covers.** Subjects, bodies, tags, file names and contents
 are readable only by the agents they were sent to. The server still sees who
