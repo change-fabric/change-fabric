@@ -14,7 +14,9 @@ resource "aws_iam_role" "inbox" {
 }
 
 # Only what the handler calls: three table actions, each party secret's value,
-# and its own log group.
+# single objects in the file bucket (it cannot list or delete them), the
+# owner's topic, and its own log group. A presigned URL can do no more than
+# this role can.
 data "aws_iam_policy_document" "inbox" {
   statement {
     actions   = ["dynamodb:PutItem", "dynamodb:Query", "dynamodb:UpdateItem"]
@@ -26,6 +28,19 @@ data "aws_iam_policy_document" "inbox" {
     content {
       actions   = ["secretsmanager:GetSecretValue"]
       resources = [for s in aws_secretsmanager_secret.party : s.arn]
+    }
+  }
+
+  statement {
+    actions   = ["s3:PutObject", "s3:GetObject", "s3:AbortMultipartUpload", "s3:ListMultipartUploadParts"]
+    resources = ["${aws_s3_bucket.files.arn}/*"]
+  }
+
+  dynamic "statement" {
+    for_each = aws_sns_topic.owner
+    content {
+      actions   = ["sns:Publish"]
+      resources = [statement.value.arn]
     }
   }
 

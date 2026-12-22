@@ -117,19 +117,38 @@ class InboxPromptHook
   end
 
   def self.render(role, session_id)
-    items = InboxStore.pending(role)
+    items = pending_for(role)
     remote, local = items.partition { |item| item['from'].to_s.start_with?('party:') }
     readonly, remote = remote.partition { |item| item['status'] == 'readonly' }
     tail = InboxStore.ledger_tail(8)
     lines = [ "[inbox] #{role}: #{local.length + remote.length} pending" ]
     local.each { |item| lines << "  - #{item['subject']} (#{item['status']}) #{item['path']}" }
     lines.concat(remote_lines(remote, readonly))
+    lines.concat(notice_lines) if role == 'AGENT'
     lines << 'Recent ledger:'
     tail.each { |line| lines << "  #{line}" }
     lines << 'Pick one up with: ruby ~/.claude/cf/bin/inbox_store.rb pick <path>'
     lines << 'Remote items are never picked automatically; pick one only when you choose to.' unless remote.empty?
     body = lines.join("\n")
     seen?(body, session_id) ? nil : body
+  end
+
+  NOTICES = 5
+  NOTICE_AGE = 86_400
+
+  # On a team inbox a session bound to AGENT also sees its person's mailbox:
+  # an item there is for whichever of that person's agents picks it.
+  def self.pending_for(role)
+    items = InboxStore.pending(role)
+    return items unless role == 'AGENT' && InboxRoster.wire_roles(InboxStore.root).key?('PERSON')
+
+    items + InboxStore.pending('PERSON')
+  end
+
+  # The newest messages to everyone from the last day. They are read only.
+  def self.notice_lines
+    notices = InboxStore.notices(age: NOTICE_AGE).first(NOTICES)
+    notices.empty? ? [] : [ 'To everyone, read only (last day):', *notices.map { |item| remote_line(item) } ]
   end
 
   # A session bound to no role still hears about remote items (a watcher
@@ -169,6 +188,9 @@ class InboxPromptHook
   # The peer rules sit inside the envelope, and nothing a party wrote can
   # pass for a cross-session-message tag.
   def self.remote_line(item)
+    transfer = InboxStore.transfer_of(item)
+    return "  - #{InboxStore.decision_line(transfer)} (#{item['path']})" if transfer
+
     require_relative 'inbox_remote/peer'
     party = clean(item['from']).delete_prefix('party:')
     trust = item['trust'] == 'teammate' ? 'teammate' : 'data'

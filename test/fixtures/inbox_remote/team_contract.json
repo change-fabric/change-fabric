@@ -1,0 +1,307 @@
+{
+  "comment": "One request and response per new team route. Shared by server and client tests. Generic names only.",
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/team",
+      "who": "any party",
+      "request": null,
+      "status": 200,
+      "response": {
+        "project": "demo",
+        "owner": "carol",
+        "scoped": true,
+        "files": true,
+        "limits": {
+          "alert_bytes": 50000000000,
+          "hold_bytes": 250000000000
+        },
+        "parties": [
+          {
+            "party": "alice.mbp",
+            "person": "alice",
+            "public_key": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+            "key_created": "2026-12-22T12:00:00Z"
+          }
+        ]
+      }
+    },
+    {
+      "method": "PUT",
+      "path": "/keys",
+      "who": "any party",
+      "request": {
+        "public_key": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+      },
+      "status": 200,
+      "response": {
+        "party": "alice.mbp",
+        "key_created": "2026-12-22T12:00:00Z"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/files",
+      "who": "any party",
+      "request": {
+        "id": "0123456789abcdef0123456789abcdef",
+        "size": 33554432,
+        "recipients": [
+          {
+            "party": "bob.mbp",
+            "key": "aaaa-bbbb-cccc-dddd-eeee-ffff-0000-1111",
+            "eph": "QUJD",
+            "box": "REVG"
+          }
+        ]
+      },
+      "status": 201,
+      "response": {
+        "part_bytes": 16777216,
+        "parts": 3,
+        "object_bytes": 33554588,
+        "id": "0123456789abcdef0123456789abcdef",
+        "state": "open",
+        "upload_until": "2026-12-23T12:00:00Z"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/files/0123456789abcdef0123456789abcdef",
+      "who": "sender or recipient",
+      "request": null,
+      "status": 200,
+      "response": {
+        "part_bytes": 16777216,
+        "parts": 3,
+        "object_bytes": 33554588,
+        "id": "0123456789abcdef0123456789abcdef",
+        "state": "complete",
+        "size": 33554432,
+        "expires_at": "2026-12-30T12:00:00Z",
+        "wrap": {
+          "party": "bob.mbp",
+          "key": "aaaa-bbbb-cccc-dddd-eeee-ffff-0000-1111",
+          "eph": "QUJD",
+          "box": "REVG"
+        },
+        "manifest": "QUJD"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/files/0123456789abcdef0123456789abcdef/parts",
+      "who": "sender",
+      "request": {
+        "parts": [
+          {
+            "n": 1,
+            "sha256": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+          }
+        ]
+      },
+      "status": 200,
+      "response": {
+        "parts": [
+          {
+            "n": 1,
+            "url": "https://bucket.s3.amazonaws.com/s/0123456789abcdef0123456789abcdef?X-Amz-Signature=x",
+            "headers": {
+              "content-length": "16777244",
+              "x-amz-checksum-sha256": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+            }
+          }
+        ]
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/files/0123456789abcdef0123456789abcdef/parts?after=0",
+      "who": "sender",
+      "request": null,
+      "status": 200,
+      "response": {
+        "parts": [
+          {
+            "n": 1,
+            "size": 16777244,
+            "sha256": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+          }
+        ]
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/files/0123456789abcdef0123456789abcdef/complete",
+      "who": "sender",
+      "request": {
+        "manifest": "QUJD"
+      },
+      "status": 200,
+      "response": {
+        "id": "0123456789abcdef0123456789abcdef",
+        "state": "complete",
+        "expires_at": "2026-12-30T12:00:00Z"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/files/0123456789abcdef0123456789abcdef/wraps",
+      "who": "sender",
+      "request": {
+        "recipients": [
+          {
+            "party": "bob.mbp",
+            "key": "aaaa-bbbb-cccc-dddd-eeee-ffff-0000-1111",
+            "eph": "QUJD",
+            "box": "REVG"
+          }
+        ]
+      },
+      "status": 200,
+      "response": {
+        "id": "0123456789abcdef0123456789abcdef",
+        "added": [
+          "bob.mbp"
+        ]
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/files/0123456789abcdef0123456789abcdef/downloads",
+      "who": "recipient or sender",
+      "request": {
+        "id": "fedcba9876543210fedcba9876543210",
+        "parts": 3
+      },
+      "status": 201,
+      "response": {
+        "id": "fedcba9876543210fedcba9876543210",
+        "state": "open",
+        "parts": 3
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/downloads/fedcba9876543210fedcba9876543210/parts",
+      "who": "the grant's party",
+      "request": {
+        "parts": [
+          1
+        ]
+      },
+      "status": 200,
+      "response": {
+        "parts": [
+          {
+            "n": 1,
+            "url": "https://bucket.s3.amazonaws.com/s/0123456789abcdef0123456789abcdef?X-Amz-Signature=x",
+            "headers": {
+              "range": "bytes=0-16777243"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/files/0123456789abcdef0123456789abcdef/cancel",
+      "who": "the party that started it, or the inbox owner",
+      "request": null,
+      "status": 200,
+      "response": {
+        "id": "0123456789abcdef0123456789abcdef",
+        "state": "cancelled"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/downloads/fedcba9876543210fedcba9876543210/cancel",
+      "who": "the party that started it, or the inbox owner",
+      "request": null,
+      "status": 200,
+      "response": {
+        "id": "fedcba9876543210fedcba9876543210",
+        "state": "cancelled"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/transfers",
+      "who": "inbox owner sees all, others their own",
+      "request": null,
+      "status": 200,
+      "response": {
+        "transfers": [
+          {
+            "id": "1111111111111111",
+            "kind": "hold",
+            "state": "held",
+            "direction": "up",
+            "party": "bob.mbp",
+            "bytes": 312400000000,
+            "total": 312400000000,
+            "created": "2026-12-22T12:00:00Z",
+            "acknowledged": false,
+            "file": "0123456789abcdef0123456789abcdef"
+          }
+        ]
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/transfers/1111111111111111/ack",
+      "who": "inbox owner",
+      "request": null,
+      "status": 200,
+      "response": {
+        "id": "1111111111111111",
+        "acknowledged": true
+      }
+    }
+  ],
+  "errors": [
+    {
+      "code": "no_files",
+      "status": 404
+    },
+    {
+      "code": "not_recipient",
+      "status": 403
+    },
+    {
+      "code": "expired",
+      "status": 410
+    },
+    {
+      "code": "held",
+      "status": 423
+    },
+    {
+      "code": "size_mismatch",
+      "status": 409
+    },
+    {
+      "code": "grant_used",
+      "status": 409
+    },
+    {
+      "code": "too_big",
+      "status": 413
+    },
+    {
+      "code": "upload_closed",
+      "status": 410
+    },
+    {
+      "code": "busy",
+      "status": 503
+    }
+  ],
+  "system_message": {
+    "role": "demo.carol",
+    "from": "inbox-system",
+    "subject": "transfer 1111111111111111",
+    "body": "{\"transfer\":\"1111111111111111\",\"kind\":\"hold\",\"bytes\":312400000000}"
+  }
+}

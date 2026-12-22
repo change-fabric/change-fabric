@@ -1,5 +1,8 @@
 # Copy to backend.tf (gitignored) and fill in your own state bucket. Without a
 # backend block, state stays in a local terraform.tfstate file.
+#
+# With CF_INBOX_BACKEND_CONFIG (see redeploy.sh), leave the block empty,
+# `backend "s3" {}`, and put these settings in one file per stack.
 terraform {
   backend "s3" {
     bucket = "<your-state-bucket>"

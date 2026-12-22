@@ -20,16 +20,25 @@ resource "aws_lambda_function" "inbox" {
   handler          = "handler.handler"
   filename         = data.archive_file.inbox.output_path
   source_code_hash = data.archive_file.inbox.output_base64sha256
-  memory_size      = 256
-  timeout          = 10
+  memory_size      = 512
+  timeout          = 60 # completing a large upload is one slow S3 call
 
   reserved_concurrent_executions = var.reserved_concurrency
 
   environment {
     variables = {
-      INBOX_TABLE         = aws_dynamodb_table.inbox.name
-      INBOX_POLICY        = jsonencode(var.allow_lists)
-      INBOX_TOKEN_SECRETS = join(",", [for p, s in aws_secretsmanager_secret.party : "${p}=${s.arn}"])
+      INBOX_TABLE  = aws_dynamodb_table.inbox.name
+      INBOX_POLICY = jsonencode(var.allow_lists)
+      # Names, not ARNs: the whole environment is limited to 4 KB.
+      INBOX_TOKEN_SECRETS = join(",", [for p, s in aws_secretsmanager_secret.party : "${p}=${s.name}"])
+      INBOX_PROJECT       = var.project
+      INBOX_OWNER         = var.owner
+      INBOX_SCOPED_READS  = tostring(var.scoped_reads)
+      INBOX_FILES         = tostring(var.files_enabled)
+      INBOX_BUCKET        = aws_s3_bucket.files.bucket
+      INBOX_TOPIC_ARN     = join("", aws_sns_topic.owner[*].arn)
+      INBOX_ALERT_BYTES   = format("%.0f", var.alert_gb * 1000000000)
+      INBOX_HOLD_BYTES    = format("%.0f", var.hold_gb * 1000000000)
     }
   }
 

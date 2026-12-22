@@ -131,9 +131,47 @@ module InboxStore
                'status' => meta['status'] || 'pending' }
       # Remote items carry their trust level and, when another machine holds
       # the role, the machine that does.
-      %w[trust bound_machine address].each { |key| item[key] = meta[key] if meta[key] }
+      TEAM_FIELDS.each { |key| item[key] = meta[key] if meta[key] }
       item
     end
+  rescue StandardError
+    []
+  end
+
+  # What a remote item may carry beyond a local one. All of it is written by
+  # RemoteInbox from checked names and ids, never free sender text.
+  TEAM_FIELDS = %w[trust bound_machine address sealed unreadable tagged file file_size transfer].freeze
+  # Messages can be read for 7 days, so a team notice is listed that long.
+  NOTICE_AGE = 7 * 86_400
+
+  # Set on the server's own notice about a large transfer, and only there: the
+  # party name is one no signer can hold, and RemoteInbox writes `sealed` and
+  # `transfer` for team items alone.
+  def self.transfer_of(item)
+    return nil unless item['from'] == 'party:inbox-system' && item['sealed'] == 'false'
+
+    item['transfer'].to_s[/\A[0-9a-f]{16,64}\z/]
+  end
+
+  # The one line shown for such a notice, in place of its text.
+  def self.decision_line(id) = "transfer #{id} needs your decision: run remote transfers, then ask with AskUserQuestion"
+
+  # The everyone mailbox: read-only items `pending` leaves out, newest first,
+  # none older than `age` seconds. Empty without the team role.
+  def self.notices(age: NOTICE_AGE)
+    return [] unless InboxRoster.wire_roles(root).key?('EVERYONE')
+
+    Dir.glob(File.join(inbox_dir('EVERYONE'), '*.md')).filter_map do |path|
+      meta = frontmatter(File.read(path))
+      next unless meta['status'] == 'fyi' && meta['remote_cursor']
+
+      sent = meta['remote_cursor'][/\A\d{20}/].to_i / 1_000_000_000
+      next if sent < now.to_i - age
+
+      item = { 'path' => path, 'from' => meta['from'], 'to' => meta['to'], 'subject' => meta['subject'], 'refs' => meta['refs'], 'status' => 'fyi' }
+      TEAM_FIELDS.each { |key| item[key] = meta[key] if meta[key] }
+      [ meta['remote_cursor'], item ]
+    end.sort_by(&:first).reverse.map(&:last)
   rescue StandardError
     []
   end
@@ -278,7 +316,7 @@ module InboxStore
       emit(out, 'root' => InboxStore.root, 'source' => InboxStore.root_source)
     end
 
-    BOOLEAN_FLAGS = %w[blocked json peek print remote take].freeze
+    BOOLEAN_FLAGS = %w[blocked json no-wait peek print remote take team].freeze
 
     def self.parse(argv)
       positional = []
@@ -357,13 +395,13 @@ module InboxStore
       line = InboxStore.append_ledger(InboxStore.ledger_line(from, 'all', 'note', slug, subject))
       result = { 'paths' => paths, 'roles' => roles, 'slug' => slug, 'ledger' => line,
                  'doorbell' => "Inbox announce: #{subject} - notify #{roles.join(', ')}" }
-      result['remote'] = announce_remote(roles, subject, body, refs, opts['profile']) if opts['remote']
+      result['remote'] = announce_remote(subject, body, refs, opts['profile']) if opts['remote']
       emit(out, result)
     end
 
     # One remote post per roster role. Each is sent once and never retried;
     # a failure is reported for that role and the rest still go.
-    def self.announce_remote(roles, subject, body, refs, profile_flag)
+    def self.announce_remote(subject, body, refs, profile_flag)
       require_relative 'inbox_remote_sync'
       begin
         profile = RemoteInbox::CLI.resolve_profile(profile_flag)
@@ -373,12 +411,24 @@ module InboxStore
         return { 'sent' => false, 'error' => 'remote_config_missing', 'message' => e.message }
       end
       box = RemoteInbox.new(root: InboxStore.root, client: client, profile: profile)
-      roles.map do |role|
+      return announce_team(box, subject, body, refs) if box.team?
+
+      box.roles.map do |role|
         box.send_message(role, subject: subject, body: body, refs: refs)
         { 'wire_role' => box.wire_role(role), 'sent' => true }
       rescue InboxRemote::Error => e
         { 'wire_role' => box.wire_role(role), 'sent' => false, 'error' => e.class.name.split('::').last }
       end
+    end
+
+    # A team inbox has one mailbox for this, so it is one encrypted post.
+    def self.announce_team(box, subject, body, refs)
+      sent = box.send_team([ 'everyone' ], subject: subject, body: body, refs: refs)
+      sent['new_keys'].empty? ? sent['results'] : sent['results'].map { |row| row.merge('new_keys' => sent['new_keys']) }
+    rescue InboxRemote::Refused => e
+      [ { 'to' => 'everyone', 'sent' => false, 'error' => e.code, 'message' => e.message } ]
+    rescue InboxRemote::Error => e
+      [ { 'to' => 'everyone', 'sent' => false, 'error' => e.class.name.split('::').last } ]
     end
 
     # Resolves the calling session's id: an explicit --session, then
@@ -419,6 +469,9 @@ module InboxStore
       return item unless item['from'].to_s.start_with?('party:')
 
       require_relative 'inbox_remote_sync'
+      transfer = InboxStore.transfer_of(item)
+      return item.except('subject', 'refs').merge('decision' => InboxStore.decision_line(transfer)) if transfer
+
       text = "subject: #{item['subject']}\nrefs: #{item['refs']}"
       envelope = RemoteInbox.surface('item', item['from'].delete_prefix('party:'), text,
                                      trusted: InboxRoster.trusted_parties(InboxStore.root), **{ address: item['address'] }.compact)
@@ -436,7 +489,9 @@ module InboxStore
       else
         roles = InboxStore.roles
       end
-      items = roles.flat_map { |role| InboxStore.pending(role) }.map { |item| enveloped(item) }
+      items = roles.flat_map { |role| InboxStore.pending(role) }
+      items += InboxStore.notices if roles.include?('EVERYONE')
+      items = items.map { |item| enveloped(item) }
       emit(out, 'items' => items, 'count' => items.length,
                 'ledger_tail' => InboxStore.ledger_tail)
     end

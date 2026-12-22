@@ -471,7 +471,7 @@ class InboxRemoteSyncTest < Minitest::Test
   def test_selftest_runs_a_two_party_round_trip_in_process
     result = with_machine_state_trapped { cli(%w[remote selftest]) }
     assert result["ok"], result.inspect
-    assert_equal [ "whoami", "send", "sync", "doc put and get", "replay rejected", "wrong secret rejected" ],
+    assert_equal [ "whoami", "send", "sync", "doc put and get", "replay rejected", "wrong secret rejected", "encrypted file round trip" ],
                  result["checks"].map { |c| c["check"] }
     refute File.exist?(File.join(@home, ".claude", "cf", "state", "inbox-remote")), "this machine's state is untouched"
   end

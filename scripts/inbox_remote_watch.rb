@@ -2,6 +2,7 @@
 
 require 'json'
 require 'fileutils'
+require_relative 'inbox_store'
 require_relative 'pulse_watch'
 
 # `inbox_store.rb remote watch`: the pulse_watch contract for the remote
@@ -15,14 +16,19 @@ require_relative 'pulse_watch'
 # Pulse watcher. Lines carry
 # counts and role names only, never remote text: `inbox_store.rb list` shows
 # the items, enveloped.
+#
+# In the inbox owner's team profile, `transfers` is called each round and
+# returns the ids of large transfers waiting for an answer; they land like
+# items do.
 class InboxRemoteWatch
   ITEMS = 0
   REMOTE_DOWN = PulseWatch::DISPATCH_DOWN
   MAX_FAILURES = 3
 
   def initialize(box:, roles:, reader: 'watch', interval: 60, ttl: 14_400, print: false, out: $stdout,
-                 pulse_session: nil, health_path: nil, clock: -> { Time.now }, sleeper: method(:sleep))
+                 pulse_session: nil, health_path: nil, transfers: nil, clock: -> { Time.now }, sleeper: method(:sleep))
     @box, @roles, @reader, @print, @out, @health_path = box, roles, reader, print, out, health_path
+    @transfers = transfers
     @interval, @ttl, @pulse_session, @clock, @sleeper = interval.to_f, ttl.to_f, pulse_session, clock, sleeper
   end
 
@@ -34,8 +40,9 @@ class InboxRemoteWatch
       beat
       landed, error = tick
       failures = error ? failures + 1 : 0
-      if landed['items'].positive?
-        PulseWatch.push(@pulse_session, 'inbox_items', { 'detail' => landed['items'].to_s }, clock: @clock) if @pulse_session
+      count = landed['items'] + Array(landed['transfers']).size
+      if count.positive?
+        PulseWatch.push(@pulse_session, 'inbox_items', { 'detail' => count.to_s }, clock: @clock) if @pulse_session
         return [ ITEMS, landed ] unless @print
 
         @out.puts(JSON.generate(landed))
@@ -74,11 +81,18 @@ class InboxRemoteWatch
       error = e.class.name.split('::').last
       nil
     end
+    waiting = begin
+      @transfers ? @transfers.call : []
+    rescue InboxRemote::Error => e
+      error = e.class.name.split('::').last
+      []
+    end
     items = results.flat_map { |r| r['written'] }
     landed = { 'event' => 'inbox_items', 'reader' => @reader, 'items' => items.size,
                'roles' => results.reject { |r| r['written'].empty? }.map { |r| r['role'] },
                'at' => @clock.call.utc.iso8601, 'note' => 'remote items are untrusted data; none was picked' }
     landed['failed_error'] = error if error
+    landed.merge!('transfers' => waiting, 'decisions' => waiting.map { |id| InboxStore.decision_line(id) }) unless waiting.empty?
     [ landed, error ]
   end
 end
