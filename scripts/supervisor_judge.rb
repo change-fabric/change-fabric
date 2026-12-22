@@ -20,6 +20,8 @@ require_relative 'cf_secrets'
 #   supervisor_judge.rb probe [--project DIR]
 #   supervisor_judge.rb eval  [--question stalled|waiting] [--project DIR] [--fixture FILE]
 #
+# Off for everyone in this version: see ENABLED. Below is what applies once it is on.
+#
 # Text leaves the machine only after SupervisorJudge::Scrub passes it. Off
 # switches, read on every call: CF_JUDGE=off, or in ~/.claude/cf/supervisor.yml
 #
@@ -64,6 +66,10 @@ require_relative 'supervisor_judge/typesafe'
 
 class SupervisorJudge
   PROVIDER = 'typesafe'
+  # Nothing is sent, not even by `eval` and `probe`, and no setting changes that:
+  # the scrubber misses too many secrets and client names, and a passed eval alone
+  # would turn the judge on for every project.
+  ENABLED = false
   YES_ABOVE = 0.7
   NO_BELOW = 0.3
   MAX_ENTRIES = 8
@@ -146,6 +152,8 @@ class SupervisorJudge
 
   # True once `eval` has passed on this machine for the question as it is now.
   def ready?(question = STALLED)
+    return false unless ENABLED
+
     record = JSON.parse(File.read(Eval.record_path(question)))
     record.is_a?(Hash) && record['passed'] == true && record['contract'] == self.class.contract(question)
   rescue SystemCallError, JSON::ParserError
@@ -218,6 +226,7 @@ class SupervisorJudge
   # The user's config, once it says this project may be judged. Anything it
   # cannot read or does not recognize counts as off.
   def settings
+    off!('it is disabled in this version') unless ENABLED
     off!('CF_JUDGE') unless on?(@env['CF_JUDGE'])
     path = self.class.config_path
     config = File.exist?(path) ? (YAML.safe_load_file(path) || {}) : {}

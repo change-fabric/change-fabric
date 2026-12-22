@@ -204,7 +204,8 @@ class InstallerTest < Minitest::Test
     [ paths.bin, paths.runtime_bin ].each do |bin|
       assert_equal File.read(File.join(@repo, "scripts", cases)), File.read(File.join(bin, cases))
       out, = Open3.capture2e({ "HOME" => @home }, RbConfig.ruby, File.join(bin, "supervisor_judge.rb"), "eval", "--project", @home)
-      assert_includes out, '{"cf_enroll":', "eval must get as far as looking for a key"
+      assert_includes out, "c01 kind=loop", "eval must read the installed cases"
+      assert_includes out, "disabled in this version", "and send none of them"
     end
   end
 

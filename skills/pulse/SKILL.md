@@ -163,7 +163,8 @@ What is sent: where the rule is sure, nothing. Where it is not, TypeSafe decides
 once, when the first reminder of a step would be due. It gets the user's last
 message and what the agent wrote since (the newest 7 messages, 6 KB in all),
 redacted as under TypeSafe key; they are kept in that file, not redacted, until then. No answer,
-or an unsure one, means no reminder. This is on by default, but only on a machine
+or an unsure one, means no reminder. In this version TypeSafe is off for everyone
+(TypeSafe key), so an unclear step gets no reminder. Once enabled, it is on only on a machine
 where `supervisor_judge.rb eval --question waiting` has a current pass; until then
 nothing is sent. To turn it off, set `judge_waiting: off` at the top level of
 `~/.claude/cf/supervisor.yml`. `judge: off`, there or for one project, does too.
@@ -279,7 +280,9 @@ unknown`, never `ok`.
 ## TypeSafe key
 
 The `typesafe` provider (cf:enroll) is for the stall judge and the waiting judge
-(Waiting on the user). When the supervisor
+(Waiting on the user). Both are off for everyone in this version: nothing is sent,
+and no setting or passed eval turns them on, so do not ask the user for a key. The
+rest of this section applies once `SupervisorJudge::ENABLED` is true. When the supervisor
 scan confirms a new stall, the judge sends TypeSafe at most 8 recent transcript
 entries (8 KB, tool output dropped), with enrolled keys and secret patterns
 redacted; a sensitive term blocks the call. A "no" delays the alert by one scan
@@ -321,8 +324,9 @@ alerts on an agent with no progress for 15 minutes (45 with a tool call in
 flight), after checking its transcript, and on session state it cannot read.
 The session's waiter speaks the alert. With no waiter, or one that may not speak
 (a question or permission prompt is open, or its 5 wakes are used up), and once
-for a hung call of the main agent, it sends an email that names only
-the project, the problem kind and the time: one per problem, and at most one per
+for a hung call of the main agent, it sends an email that says what happened, in
+which project, on which Mac, at what local time and what to do, and holds nothing
+from the session: one per problem, and at most one per
 session and kind every 55 minutes. An agent or call stopped with Esc is not a
 stall. After the machine slept, quiet time counts from the
 first scan. The stall judge gets 30 seconds in all per scan and is not asked again
@@ -348,4 +352,5 @@ for up to 5 minutes after sleep or install. The user runs:
 5. `ruby ~/.claude/cf/bin/supervisor_launchd.rb status --setup --profile <admin
    profile>`. It names each missing piece; tell the user which, and do not call
    setup done until it prints `setup complete`. The profile is needed because a
-   publish-only key cannot list subscriptions.
+   publish-only key cannot list subscriptions. Run it in Terminal on that Mac: over
+   SSH it reports the Keychain key as missing even when the job can read it.

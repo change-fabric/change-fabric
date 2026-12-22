@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'json'
+require 'socket'
 require 'time'
 require 'yaml'
 require_relative 'pulse_store'
@@ -9,7 +10,7 @@ require_relative 'supervisor_alerts'
 require_relative 'supervisor_core'
 
 # The supervisor's email: its words, its config file and its rate limit. The
-# mail names a project, a problem kind and a time, never session content.
+# mail names a project, this Mac, a problem and a time, never session content.
 #
 # Config is ~/.claude/cf/supervisor.yml:
 #   sns:
@@ -18,6 +19,23 @@ require_relative 'supervisor_core'
 #     keychain_service: cf-supervisor-sns   # optional
 class SupervisorNotify
   KEYCHAIN_SERVICE = 'cf-supervisor-sns'
+  SUBJECT_MAX = 99
+  PROJECT_MAX = 60
+  # A folder name that is an id, an address or a key, or that a host gave an
+  # agent's worktree.
+  UNFIT = /@|\h{8}-\h{4}-|\A(?:agent|wf)[-_](?=[\w-]*\d)|\A(?:gh[a-z]_|github_pat_|sk-|xox|hf_|A[KS]IA)|\d+(?:\.\d+){3}|\d{3}-\d{3}-\d{4}|(?<![A-Za-z0-9])(?=[A-Za-z]*\d)(?=\d*[A-Za-z])[A-Za-z0-9]{10,}|\d{6,}|[A-Za-z0-9]{24,}/i
+  # [subject, what happened, what to do] for each problem.
+  WORDS = {
+    'stall' => [ 'An agent may be stuck in %<project>s',
+                 '%<who>s in %<project>s on %<mac>s has stopped making progress.',
+                 'Open that session to see whether it is waiting for you, and send it a message to get it going again.' ],
+    'unreadable' => [ 'Cannot check an agent in %<project>s',
+                      "The supervisor on %<mac>s could not read an agent's activity in %<project>s, so it cannot tell whether that agent is working or stuck.",
+                      'Open the session on that Mac to check. If it is working, you can ignore this email.' ]
+  }.freeze
+  OTHER = [ 'A problem in %<project>s',
+            'The supervisor on %<mac>s found a problem in %<project>s.',
+            'Open the sessions of that project on that Mac to check them.' ].freeze
 
   def self.config_path = File.join(Pulse.root, 'supervisor.yml')
 
@@ -36,8 +54,9 @@ class SupervisorNotify
                      keychain_service: sns['keychain_service'] || KEYCHAIN_SERVICE, **)
   end
 
-  def initialize(publisher: self.class.publisher, now: Time.now)
+  def initialize(publisher: self.class.publisher, now: Time.now, mac: Socket.gethostname)
     @publisher = publisher
+    @mac = plain(mac.sub(/\.local\z/, ''), 'this Mac')
     @now = now
   end
 
@@ -50,7 +69,7 @@ class SupervisorNotify
       sent.select! { |_, at| @now - Time.parse(at) < min_gap }
       next 'rate_limited' if sent.key?(slot)
 
-      result = @publisher.publish(subject: "cf supervisor: #{entry['project']} #{entry['kind']}", body: body(entry), timeout_s: timeout_s)
+      result = @publisher.publish(**words(entry), timeout_s: timeout_s)
       sent[slot] = @now.utc.iso8601 if result.sent?
       result.sent? ? 'sent' : "#{result.status} (#{result.reason})"
     end
@@ -61,7 +80,29 @@ class SupervisorNotify
   # One mail per session and problem kind in each longest backoff step (55 minutes).
   def min_gap = SupervisorCore.next_delay(99)
 
-  def body(entry) = "Project: #{entry['project']}\nProblem: #{entry['kind']}\nTime: #{@now.utc.iso8601}\n"
+  def words(entry)
+    facts = { project: project(entry['project']), mac: @mac, who: entry['subject'] == 'main' ? 'The main agent' : 'A background agent' }
+    subject, happened, action = WORDS.fetch(entry['kind'], OTHER).map { |text| format(text, facts) }
+    { subject: subject[0, SUBJECT_MAX], body: "#{happened}\n\n#{action}\n\nSeen at #{local_time}.\n" }
+  end
+
+  def project(name)
+    clean = plain(name, 'unknown')
+    return 'an unknown project' if clean == 'unknown'
+
+    clean.match?(UNFIT) ? 'a project with a private name' : clean[0, PROJECT_MAX]
+  end
+
+  # SNS takes a subject of printable ASCII on one line.
+  def plain(text, missing)
+    clean = text.to_s.dup.force_encoding('UTF-8').scrub('?').gsub(/[^\x20-\x7E]/, '?').strip
+    clean.empty? ? missing : clean
+  end
+
+  def local_time
+    at = @now.getlocal
+    at.strftime("%-I:%M %p #{at.zone || at.strftime('%:z')} on %A, %B %-d, %Y")
+  end
 
   def sent_path = File.join(SupervisorAlerts.root, 'emails.json')
 end
