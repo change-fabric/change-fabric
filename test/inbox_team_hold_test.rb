@@ -154,7 +154,7 @@ class InboxTeamHoldTest < Minitest::Test
     hold = held
     as(OWNER) { @phone.tap("run_script", "pilot", type: "autopilot") }
     pilot = as(OWNER) do
-      ChangeAutopilot.new(project: @phone.project, store: @phone.store, now: @phone.now, pins: @phone.authoritative_pins, autopilots: ChangeAutopilotStore.new)
+      ChangeAutopilot.new(project: @phone.project, store: @phone.store, now: @phone.now, approvers: @phone.approvers_for(@phone.authoritative_pins), autopilots: ChangeAutopilotStore.new)
     end
     assert as(OWNER) { pilot.covers?("run_script") }
     assert_refused("no_tap", hold)

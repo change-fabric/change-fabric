@@ -42,7 +42,7 @@ class TeamPhone
     body
   end
 
-  def grants(at: now, store: self.store) = PulseGrants.new(project: project, store: store, now: at, pins: authoritative_pins)
+  def grants(at: now, store: self.store) = PulseGrants.new(project: project, store: store, now: at, approvers: approvers_for(authoritative_pins))
 
   # Runs what `remote hold request` would run, against the in-process console.
   def cli(argv)
