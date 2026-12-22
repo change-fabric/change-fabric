@@ -11,7 +11,7 @@ module ApprovalConsole
   # 1280x800, light and dark, taken in browserless-cf against the preview
   # renderer, then the preview is stopped. It also runs the first-load check
   # from the approval-console-design plan: at 390x844 the what-changes line and
-  # the fixed action bar are both inside the first viewport, on the carve-out
+  # the code input are both inside the first viewport, on the carve-out
   # fixture that carries 12 files. No pixel baselines; the PNGs are for people.
   #
   #   ruby scripts/approval_console/preview_capture.rb [--out DIR]
@@ -68,7 +68,7 @@ module ApprovalConsole
               if (route === #{JSON.generate(FIRST_LOAD_ROUTE)} && !state) {
                 entry.first_load = await page.evaluate(() => {
                   const changes = document.querySelector(".changes");
-                  const bar = document.getElementById("approve");
+                  const bar = document.getElementById("totp");
                   const box = (el) => (el ? el.getBoundingClientRect() : null);
                   return { changes: box(changes) && { top: box(changes).top, bottom: box(changes).bottom },
                            bar: box(bar) && { top: box(bar).top, bottom: box(bar).bottom },
@@ -95,7 +95,7 @@ module ApprovalConsole
 
     # The first-load verdict for one narrow-viewport result, or nil when the
     # entry carries no measurement. The what-changes line must end inside the
-    # first viewport with the page at the top, and the bar must sit inside it.
+    # first viewport with the page at the top, and the code input must sit inside it.
     def self.first_load_problem(entry, viewport)
       return nil unless viewport == "390x844" && entry["first_load"]
 
@@ -104,8 +104,8 @@ module ApprovalConsole
       return "the page did not open at the top (scrollY #{m['scroll_y']})" unless m["scroll_y"].to_f.zero?
       return "the what-changes line is missing" unless m["changes"]
       return "the what-changes line ends at #{m['changes']['bottom'].round}px, below the first viewport (#{height}px)" if m["changes"]["bottom"] > height
-      return "the action bar is missing" unless m["bar"]
-      return "the action bar is outside the first viewport" if m["bar"]["top"] >= height || m["bar"]["bottom"] > height + 1
+      return "the code input is missing" unless m["bar"]
+      return "the code input is outside the first viewport" if m["bar"]["top"] >= height || m["bar"]["bottom"] > height + 1
 
       nil
     end
