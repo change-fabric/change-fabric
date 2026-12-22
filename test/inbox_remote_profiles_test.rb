@@ -122,7 +122,7 @@ class InboxRemoteProfilesTest < Minitest::Test
   def test_send_goes_through_the_chosen_profile_only
     connect("one")
     connect("two")
-    cli("remote", "send", "PLAN", "--profile", "two", "--subject", "hello")
+    cli("remote", "send", "PLAN", "--profile", "two", "--subject", "hello", "--no-body")
     assert_empty @servers["one"].as("alpha").poll("proj.PLAN")["messages"]
     assert_equal [ "hello" ], @servers["two"].as("alpha").poll("proj.PLAN")["messages"].map { |m| m["subject"] }
   end

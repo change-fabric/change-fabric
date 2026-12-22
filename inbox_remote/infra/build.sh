@@ -18,7 +18,7 @@ image="${CF_LAMBDA_BUILD_IMAGE:-public.ecr.aws/sam/build-ruby3.4@sha256:6d7c6222
 rm -rf "$out"
 mkdir -p "$out/shared"
 cp "$here"/lambda/*.rb "$out/"
-for name in signer server dynamo_store; do
+for name in signer server dynamo_store team usage_window file_store files owner_notice; do
   cp "$repo/scripts/inbox_remote/$name.rb" "$out/shared/$name.rb"
 done
 

@@ -71,6 +71,42 @@ module InboxRoster
 
   def self.trusted_parties(root) = Array(load(root)['trusted_parties']).map(&:to_s).select { |p| p.match?(PARTY_NAME) }
 
+  # Whether `trusted` covers a party. A name without a dot is a person, so it
+  # also covers that person's agents (`alice` covers `alice.mbp`); a name with
+  # one covers that agent only.
+  def self.covers?(trusted, party) = trusted.include?(party.to_s) || trusted.include?(party.to_s.split('.', 2).first)
+
+  # The three fixed local roles of a team inbox agent. Local roles cannot hold
+  # a dot, so roster.json `wire_roles` maps each to its mailbox name.
+  TEAM_ROLES = %w[EVERYONE PERSON AGENT].freeze
+
+  def self.wire_roles(root)
+    data = load(root)['wire_roles']
+    data.is_a?(Hash) ? data.select { |role, wire| safe_name?(role) && wire.to_s.match?(PARTY_NAME) } : {}
+  end
+
+  # Adds the team roles to a roster, or creates one with just them. No role,
+  # session or other key already there is dropped. Refused when the roster
+  # already names another project, since its other roles would move with it,
+  # or uses one of the three names for something else.
+  def self.set_team(root, project:, person:, agent:, profile: nil)
+    data = load(root)
+    taken = Array(data['roles']).map(&:to_s) & TEAM_ROLES
+    raise ArgumentError, "roster.json already uses the role #{taken.first} for something else" unless taken.empty? || data['wire_roles'].is_a?(Hash)
+    if remote_project(root) && remote_project(root) != project
+      raise ArgumentError, "roster.json is set to the project #{remote_project(root)}; use another inbox root for #{project}"
+    end
+
+    data['roles'] = Array(data['roles']) | TEAM_ROLES
+    data['sessions'] = TEAM_ROLES.to_h { |role| [ role, '' ] }.merge(sessions(root))
+    data['humans'] ||= []
+    data['remote_project'] = project
+    data['remote_profile'] = profile if profile
+    data['wire_roles'] = { 'EVERYONE' => 'ALL', 'PERSON' => person, 'AGENT' => "#{person}.#{agent}" }
+    InboxPaths.write_atomically(path(root), JSON.pretty_generate(data))
+    true
+  end
+
   # The project name on the remote wire, when the roster sets one; nil lets
   # the caller derive it.
   def self.remote_project(root)

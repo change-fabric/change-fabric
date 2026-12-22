@@ -92,7 +92,7 @@ class InboxRemoteLambdaTest < Minitest::Test
     refute versions[1].key?("ttl"), "the latest version has no ttl"
   end
 
-  def test_messages_expire_after_30_days
+  def test_messages_expire_after_7_days
     run_signed("POST", "/messages/QA", PATRICK, '{"subject":"hi"}')
     item = @db.items["inbox#QA"].first
     assert_in_delta Time.utc(2026, 12, 8).to_i + InboxDynamoStore::MESSAGE_TTL, item["ttl"], 1
@@ -336,7 +336,11 @@ class InboxRemoteLambdaTest < Minitest::Test
       change.call("aws_lambda_permission", "url_invoke", "update"),
       change.call("aws_iam_role", "inbox", "delete"),
       change.call("aws_iam_role_policy", "inbox", "delete", "create"),
-      change.call("aws_secretsmanager_secret", "party[\"bob\"]", "no-op")
+      change.call("aws_secretsmanager_secret", "party[\"bob\"]", "no-op"),
+      change.call("aws_s3_bucket", "files", "delete", "create"),
+      change.call("aws_s3_bucket_lifecycle_configuration", "files", "delete", "create"),
+      change.call("aws_sns_topic", "owner[0]", "delete"),
+      change.call("aws_sns_topic_subscription", "owner_email[0]", "delete", "create")
     ] }
     out = IO.popen([ "jq", "-r", filter ], "r+") do |io|
       io.write(JSON.generate(plan))
@@ -345,9 +349,123 @@ class InboxRemoteLambdaTest < Minitest::Test
     end
     expected = [
       "aws_secretsmanager_secret.party[\"alice\"]", "aws_dynamodb_table.inbox", "aws_lambda_function.inbox",
-      "aws_lambda_permission.url", "aws_iam_role.inbox"
+      "aws_lambda_permission.url", "aws_iam_role.inbox", "aws_s3_bucket.files", "aws_sns_topic.owner[0]",
+      "aws_sns_topic_subscription.owner_email[0]"
     ]
     assert_equal expected, out.split("\n")
+  end
+
+  SHA = "a" * 40
+
+  # Runs a copy of redeploy.sh with git, aws and terraform replaced by stubs
+  # that record what they were asked. Returns [output, ok, terraform calls].
+  def redeploy(env, backend: true, account: "000000000000", plan: { "resource_changes" => [] })
+    Dir.mktmpdir do |dir|
+      infra = File.join(dir, "repo/inbox_remote/infra")
+      bin = File.join(dir, "bin")
+      FileUtils.mkdir_p([ infra, bin ])
+      FileUtils.cp(File.expand_path("../inbox_remote/infra/redeploy.sh", __dir__), infra)
+      File.write(File.join(infra, "backend.tf"), %(terraform {\n  backend "s3" {}\n}\n)) if backend
+      File.write(File.join(dir, "plan.json"), JSON.generate(plan))
+      %w[a b].each { |n| File.write(File.join(dir, "#{n}.tfvars"), "") }
+      stubs = {
+        File.join(infra, "build.sh") => "exit 0",
+        File.join(bin, "git") => %([ "$1" = rev-parse ] && echo #{SHA}; exit 0),
+        File.join(bin, "aws") => "echo #{account}",
+        File.join(bin, "terraform") => %([ "$1" = show ] && exec cat "#{dir}/plan.json"\necho "$TF_DATA_DIR|$*" >> "#{dir}/calls")
+      }
+      stubs.each do |path, body|
+        File.write(path, "#!/bin/bash\n#{body}\n")
+        File.chmod(0o755, path)
+      end
+      base = { "CF_AWS_PROFILE" => "p", "CF_EXPECTED_ACCOUNT" => "000000000000", "CF_INBOX_PREFIX" => "demo", "CF_INBOX_PARTIES" => nil,
+               "CF_INBOX_VAR_FILE" => nil, "CF_INBOX_BACKEND_CONFIG" => nil, "PATH" => "#{bin}:#{ENV.fetch('PATH')}" }
+      env = base.merge(env).transform_values { |v| v&.gsub("DIR", dir) }
+      out, status = Open3.capture2e(env, "/bin/bash", File.join(infra, "redeploy.sh"), SHA)
+      calls = File.exist?(File.join(dir, "calls")) ? File.read(File.join(dir, "calls")).gsub(File.realpath(dir), "DIR").gsub(dir, "DIR").lines(chomp: true) : []
+      [ out, status.success?, calls ]
+    end
+  end
+
+  def test_redeploy_with_a_party_list_as_before
+    out, ok, calls = redeploy({ "CF_INBOX_PARTIES" => "alice,bob" }, backend: false)
+    assert ok, out
+    data = "DIR/repo/inbox_remote/infra/.terraform/stacks/demo"
+    assert_equal [ "#{data}|init -input=false",
+                   %(#{data}|plan -input=false -var aws_profile=p -var prefix=demo -var parties=["alice","bob"] -out=tfplan),
+                   "#{data}|apply -input=false tfplan" ], calls
+  end
+
+  def test_redeploy_keeps_two_stacks_apart
+    out, ok, calls = redeploy({ "CF_INBOX_VAR_FILE" => "DIR/a.tfvars", "CF_INBOX_BACKEND_CONFIG" => "DIR/b.tfvars", "CF_INBOX_PREFIX" => "other" })
+    assert ok, out
+    data = "DIR/repo/inbox_remote/infra/.terraform/stacks/other"
+    assert_equal [ "#{data}|init -input=false -reconfigure -backend-config=DIR/b.tfvars",
+                   "#{data}|plan -input=false -var-file DIR/a.tfvars -var aws_profile=p -var prefix=other -out=tfplan" ], calls.first(2)
+  end
+
+  def test_redeploy_refuses_before_it_plans
+    file = "DIR/a.tfvars"
+    cases = {
+      "not both" => { "CF_INBOX_VAR_FILE" => file, "CF_INBOX_PARTIES" => "alice" },
+      "set CF_INBOX_PARTIES" => {},
+      "CF_INBOX_VAR_FILE must be" => { "CF_INBOX_VAR_FILE" => "a.tfvars" },
+      "CF_INBOX_BACKEND_CONFIG must be" => { "CF_INBOX_VAR_FILE" => file, "CF_INBOX_BACKEND_CONFIG" => "DIR/none" },
+      "CF_INBOX_PREFIX must be" => { "CF_INBOX_VAR_FILE" => file, "CF_INBOX_PREFIX" => "../x" }
+    }
+    cases.each do |text, env|
+      out, ok, calls = redeploy(env)
+      assert_equal [ false, [] ], [ ok, calls ], text
+      assert_includes out, text
+    end
+    out, ok, calls = redeploy({ "CF_INBOX_VAR_FILE" => file, "CF_INBOX_BACKEND_CONFIG" => file }, backend: false)
+    assert_equal [ false, [] ], [ ok, calls ]
+    assert_includes out, "needs a backend block"
+    out, ok, calls = redeploy({ "CF_INBOX_VAR_FILE" => file }, account: "111111111111")
+    assert_equal [ false, [] ], [ ok, calls ]
+    assert_includes out, "AWS account is 111111111111"
+  end
+
+  def test_redeploy_does_not_apply_a_plan_that_deletes_the_bucket
+    plan = { "resource_changes" => [ { "type" => "aws_s3_bucket", "address" => "aws_s3_bucket.files", "change" => { "actions" => [ "delete" ] } } ] }
+    out, ok, calls = redeploy({ "CF_INBOX_VAR_FILE" => "DIR/a.tfvars" }, plan: plan)
+    refute ok
+    assert_includes out, "would replace or destroy: aws_s3_bucket.files"
+    refute(calls.any? { |c| c.include?("|apply") })
+  end
+
+  # The bucket keeps a file at least as long as the server lets it be read.
+  def test_the_bucket_outlives_every_upload_window
+    rules = File.read(File.expand_path("../inbox_remote/infra/files.tf", __dir__)).scan(/prefix = "(.)\/".*?days = (\d+).*?days_after_initiation = (\d+)/m)
+    assert_equal %w[s l], rules.map(&:first)
+    rules.each do |prefix, keep, abort|
+      window = InboxFiles::UPLOAD_WINDOW.fetch(prefix) / 86_400
+      assert_operator keep.to_i, :>=, window + InboxFiles::KEEP / 86_400
+      assert_operator abort.to_i, :>, window
+    end
+  end
+
+  # A prefix may be 41 characters. A long one gets a shorter bucket prefix, and
+  # one that fits keeps its name.
+  def test_the_bucket_name_fits_every_allowed_prefix
+    infra = File.expand_path("../inbox_remote/infra", __dir__)
+    text = File.read(File.join(infra, "files.tf"))
+    limit, head, hash = text.match(/length\(var\.prefix\) <= (\d+) \? var\.prefix : "\$\{substr\(var\.prefix, 0, (\d+)\)\}-\$\{substr\(sha256\(var\.prefix\), 0, (\d+)\)\}"/).captures.map(&:to_i)
+    fixed = "-inbox-files-".size + 12
+    assert_equal 63, limit + fixed
+    assert_operator head + 1 + hash + fixed, :<=, 63
+    refute_includes text, "precondition"
+  end
+
+  # Every file the handler loads is one build.sh packages.
+  def test_the_package_holds_every_shared_file_the_handler_needs
+    root = File.expand_path("..", __dir__)
+    packaged = File.read(File.join(root, "inbox_remote/infra/build.sh"))[/^for name in (.+); do$/, 1].split
+    needed = %w[server file_store]
+    needed.each do |name|
+      File.read(File.join(root, "scripts/inbox_remote/#{name}.rb")).scan(/^require_relative '(\w+)'/).flatten.each { |n| needed << n unless needed.include?(n) }
+    end
+    assert_equal needed.sort, packaged.sort
   end
 
   # An existing stack that ran the reference implementation is adopted by

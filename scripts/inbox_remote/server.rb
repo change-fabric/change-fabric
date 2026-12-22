@@ -7,6 +7,9 @@ require 'time'
 require 'uri'
 require_relative 'signer'
 require_relative 'dynamo_store'
+require_relative 'team'
+require_relative 'files'
+require_relative 'owner_notice'
 
 # The inbox API over a Lambda function URL event (payload 2.0), at parity with
 # the frozen protocol (docs: inbox_remote/infra/README.md). Shared by the
@@ -26,22 +29,56 @@ class InboxApp
     [ 'GET', %r{\A/messages/([^/]+)\z}, 'GET /messages/{role}', :get_messages ],
     [ 'PUT', %r{\A/docs/([^/]+)\z}, 'PUT /docs/{name}', :put_doc ],
     [ 'GET', %r{\A/docs/([^/]+)\z}, 'GET /docs/{name}', :get_doc ],
-    [ 'GET', %r{\A/whoami\z}, 'GET /whoami', :whoami ]
+    [ 'GET', %r{\A/whoami\z}, 'GET /whoami', :whoami ],
+    [ 'GET', %r{\A/team\z}, 'GET /team', :get_team ],
+    [ 'PUT', %r{\A/keys\z}, 'PUT /keys', :put_key ],
+    [ 'GET', %r{\A/transfers\z}, 'GET /transfers', :get_transfers ],
+    [ 'POST', %r{\A/transfers/([^/]+)/ack\z}, 'POST /transfers/{id}/ack', :ack_transfer ]
   ].freeze
+  # The same shape, but the last item is a method of InboxFiles.
+  FILE_ROUTES = [
+    [ 'POST', %r{\A/files\z}, 'POST /files', :create ],
+    [ 'GET', %r{\A/files/([^/]+)\z}, 'GET /files/{id}', :show ],
+    [ 'POST', %r{\A/files/([^/]+)/parts\z}, 'POST /files/{id}/parts', :sign_parts ],
+    [ 'GET', %r{\A/files/([^/]+)/parts\z}, 'GET /files/{id}/parts', :list_parts ],
+    [ 'POST', %r{\A/files/([^/]+)/complete\z}, 'POST /files/{id}/complete', :complete ],
+    [ 'POST', %r{\A/files/([^/]+)/wraps\z}, 'POST /files/{id}/wraps', :add_wraps ],
+    [ 'POST', %r{\A/files/([^/]+)/downloads\z}, 'POST /files/{id}/downloads', :create_download ],
+    [ 'POST', %r{\A/files/([^/]+)/cancel\z}, 'POST /files/{id}/cancel', :cancel ],
+    [ 'POST', %r{\A/downloads/([^/]+)/parts\z}, 'POST /downloads/{id}/parts', :sign_ranges ],
+    [ 'POST', %r{\A/downloads/([^/]+)/cancel\z}, 'POST /downloads/{id}/cancel', :cancel_download ]
+  ].freeze
+  ALL_ROUTES = (ROUTES + FILE_ROUTES).freeze
 
   # The optional allow-list from INBOX_POLICY. Open by default: a party with
   # no read entry polls every role, and a doc with no doc_write entry (and no
   # "*" entry) is writable by every party. Sends and doc reads are always open.
+  #
+  # With scoped on, a party with no matching read entry polls only the
+  # everyone mailbox, its person's and its own. The project comes from the
+  # server's own settings, never from the request.
   class Policy
-    def initialize(json = nil)
+    attr_reader :project
+
+    def initialize(json = nil, project: nil, scoped: false)
       data = json.to_s.strip.empty? ? {} : JSON.parse(json)
       @read = data['read'] || {}
       @doc_write = data['doc_write'] || {}
+      @project = project.to_s
+      @scoped = scoped
+      raise ArgumentError, 'scoped reads need a project' if scoped && @project.empty?
     end
 
-    def can_read?(party, role)
-      return true unless @read.key?(party)
+    def scoped? = @scoped
 
+    def can_read?(party, role)
+      return true if listed?(party, role)
+      return !@read.key?(party) unless @scoped
+
+      [ 'ALL', InboxRemote::Team.person(party), party ].any? { |mailbox| role == "#{@project}.#{mailbox}" }
+    end
+
+    def listed?(party, role)
       roles = Array(@read[party])
       roles.include?('*') || roles.include?(role)
     end
@@ -53,10 +90,22 @@ class InboxApp
   end
 
   # secrets maps a party to its signing secret; one under 32 bytes is ignored
-  # so an unset secret can never authenticate.
-  def initialize(store:, secrets:, policy: Policy.new, now: -> { Time.now }, log: ->(line) { puts line })
-    @store, @policy, @now, @log = store, policy, now, log
-    @secrets = secrets.select { |_party, secret| secret.to_s.bytesize >= MIN_SECRET_BYTES }
+  # so an unset secret can never authenticate, and inbox-system is the
+  # server's own name, so no secret can sign as it.
+  #
+  # owner is the person who owns the inbox. bucket is the file store
+  # (InboxFileStore, or MemoryFiles in a test); nil means files are off.
+  # mailer and topic send the owner's email; nil means no email.
+  def initialize(store:, secrets:, policy: Policy.new, owner: nil, limits: InboxFiles::Limits.new, bucket: nil, mailer: nil, topic: nil,
+                 now: -> { Time.now }, log: ->(line) { puts line })
+    @store, @policy, @owner, @limits, @now, @log = store, policy, owner.to_s, limits, now, log
+    @secrets = secrets.select do |party, secret|
+      secret.to_s.bytesize >= MIN_SECRET_BYTES && InboxRemote::Team.person(party) != InboxOwnerNotice::SENDER
+    end
+    return if @owner.empty? || @policy.project.empty?
+
+    @notice = InboxOwnerNotice.new(store: store, project: @policy.project, owner: @owner, mailer: mailer, topic: topic, now: now, log: log)
+    @files = InboxFiles.new(store: store, bucket: bucket, notice: @notice, owner: @owner, parties: @secrets.keys, limits: limits, now: now, log: log) if bucket
   end
 
   def call(event)
@@ -113,7 +162,10 @@ class InboxApp
     rescue InboxDynamoStore::Replay
       return [ party, json(409, error: 'replay') ]
     end
-    [ party, route(request, party, body) ]
+    response = route(request, party, body)
+    # Never raises and is bounded, so a mail problem cannot fail the request.
+    @notice&.after_request
+    [ party, response ]
   rescue StandardError => e
     @log.call(JSON.generate(msg: 'store', err: e.class.name))
     [ party, json(500, error: 'internal') ]
@@ -131,7 +183,7 @@ class InboxApp
   end
 
   def route_of(request)
-    ROUTES.find { |m, re, _l, _h| m == request.method && request.path.match?(re) }&.at(2)
+    ALL_ROUTES.find { |m, re, _l, _h| m == request.method && request.path.match?(re) }&.at(2)
   end
 
   def route(request, party, body)
@@ -139,7 +191,11 @@ class InboxApp
       match = re.match(request.path)
       return send(handler, match[1], request, party, body) if match && m == request.method
     end
-    allowed = ROUTES.select { |_m, re, _l, _h| re.match?(request.path) }.map(&:first)
+    FILE_ROUTES.each do |m, re, _label, handler|
+      match = re.match(request.path)
+      return file_route(handler, match[1], request, party, body) if match && m == request.method
+    end
+    allowed = ALL_ROUTES.select { |_m, re, _l, _h| re.match?(request.path) }.map(&:first)
     return json(404, error: 'not_found') if allowed.empty?
 
     # Like Go's ServeMux: a known path with the wrong method. HEAD is not
@@ -149,7 +205,58 @@ class InboxApp
                                          'x-content-type-options' => 'nosniff', 'allow' => allow)
   end
 
+  def file_route(handler, id, request, party, body)
+    return json(404, error: 'no_files') unless @files
+
+    status, value = @files.public_send(handler, party: party, id: id, input: json_object(body), after: request.param('after'))
+    json(status, value)
+  rescue InboxFiles::Refused => e
+    json(e.status, e.body)
+  end
+
+  # nil when the body is not one JSON object in valid UTF-8.
+  def json_object(body)
+    text = body.dup.force_encoding('UTF-8')
+    value = JSON.parse(text) if text.valid_encoding?
+    value if value.is_a?(Hash)
+  rescue JSON::ParserError
+    nil
+  end
+
   def whoami(_arg, _request, party, _body) = json(200, party: party)
+
+  # Who is in the inbox. A party whose secret is revoked is not listed, so
+  # nobody encrypts anything new for it.
+  def get_team(_arg, _request, _party, _body)
+    parties = @secrets.keys.sort.map do |party|
+      key = @store.latest_key(party)
+      { party: party, person: InboxRemote::Team.person(party), public_key: key&.fetch(:public_key), key_created: key && key[:created].iso8601 }
+    end
+    json(200, project: @policy.project, owner: @owner, scoped: @policy.scoped?, files: !@files.nil?,
+              limits: { alert_bytes: @limits.alert_bytes, hold_bytes: @limits.hold_bytes }, parties: parties)
+  end
+
+  # A party publishes only its own key: the name comes from the signature.
+  def put_key(_arg, _request, party, body)
+    text = json_object(body)&.fetch('public_key', nil)
+    raw = InboxRemote::Team.decode64(text) if text.is_a?(String)
+    return json(400, error: 'bad_body', hint: 'JSON {"public_key":"<base64 of 32 bytes>"}') unless raw&.bytesize == 32
+
+    key = @store.put_key(party: party, public_key: [ raw ].pack('m0'))
+    json(200, party: party, key_created: key[:created].iso8601)
+  end
+
+  def get_transfers(_arg, _request, party, _body)
+    json(200, transfers: @notice ? @notice.open_for(party) : [])
+  end
+
+  def ack_transfer(id, _request, party, _body)
+    return json(404, error: 'not_found') unless @notice
+    return json(403, error: 'forbidden') unless @notice.owner?(party)
+    return json(404, error: 'not_found') unless @notice.acknowledge(id)
+
+    json(200, id: id, acknowledged: true)
+  end
 
   def post_message(role, _request, party, body)
     return json(400, error: 'bad_role') unless role.match?(NAME)

@@ -3296,3 +3296,82 @@ supervisor_judge_test.rb:
   weight_s: 18
   covers: [scripts/supervisor_judge.rb, scripts/supervisor_judge/**]
   note: 'machine_global: home, loopback server on a free port'
+inbox_file_crypto_test.rb:
+  system: compute
+  resources: [pure]
+  lane: parallel
+  weight_s: 1
+  covers: [scripts/inbox_remote/file_crypto.rb]
+inbox_usage_window_test.rb:
+  system: compute
+  resources: [pure]
+  lane: parallel
+  weight_s: 1
+  covers: [scripts/inbox_remote/usage_window.rb]
+inbox_team_names_test.rb:
+  system: compute
+  resources: [pure]
+  lane: parallel
+  weight_s: 1
+  covers: [scripts/inbox_remote/team.rb]
+inbox_team_server_test.rb:
+  system: compute
+  resources: [pure]
+  lane: parallel
+  weight_s: 1
+  covers: [scripts/inbox_remote/dynamo_store.rb, scripts/inbox_remote/memory_dynamo.rb, scripts/inbox_remote/server.rb, scripts/inbox_remote/team.rb]
+inbox_files_server_test.rb:
+  system: compute
+  resources: [pure]
+  lane: parallel
+  weight_s: 1
+  covers: [scripts/inbox_remote/dynamo_store.rb, scripts/inbox_remote/file_store.rb, scripts/inbox_remote/files.rb, scripts/inbox_remote/memory_files.rb, scripts/inbox_remote/owner_notice.rb, scripts/inbox_remote/server.rb]
+inbox_body_test.rb:
+  system: compute
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 2
+  covers: [scripts/inbox_remote_sync.rb, scripts/inbox_store.rb]
+  note: 'machine_global: home, stdin'
+inbox_team_client_test.rb:
+  system: compute
+  resources: [machine_global]
+  lane: serial
+  weight_s: 1
+  covers: [scripts/inbox_team_keys.rb, scripts/inbox_team_messages.rb, scripts/inbox_remote.rb, scripts/inbox_remote_sync.rb, scripts/inbox_roster.rb, scripts/inbox_store.rb, scripts/inbox_remote/team.rb]
+  note: 'machine_global: home'
+inbox_team_join_test.rb:
+  system: compute
+  resources: [machine_global, subprocess]
+  lane: serial
+  weight_s: 1
+  covers: [scripts/inbox_team_join.rb, scripts/inbox_team_keys.rb, scripts/inbox_remote_onboard.rb, scripts/inbox_remote/team.rb]
+  note: 'machine_global: home'
+inbox_team_transfer_test.rb:
+  system: compute
+  resources: [machine_global]
+  lane: serial
+  weight_s: 2
+  covers: [scripts/inbox_team_transfer.rb, scripts/inbox_remote/file_crypto.rb, scripts/inbox_remote/memory_files.rb]
+  note: 'machine_global: home'
+inbox_team_storage_test.rb:
+  system: compute
+  resources: [machine_global, network]
+  lane: serial
+  weight_s: 1
+  covers: [scripts/inbox_team_transfer.rb]
+  note: 'machine_global: home, a loopback port'
+inbox_team_hold_test.rb:
+  system: compute
+  resources: [machine_global]
+  lane: serial
+  weight_s: 5
+  covers: [scripts/inbox_team_hold.rb, scripts/approval_console/client.rb, scripts/approval_console/local_store.rb, scripts/inbox_prompt_hook.rb, scripts/inbox_remote_watch.rb]
+  note: 'machine_global: home'
+inbox_team_acceptance_test.rb:
+  system: compute
+  resources: [machine_global]
+  lane: serial
+  weight_s: 3
+  covers: [scripts/inbox_team_hold.rb, scripts/inbox_team_join.rb, scripts/inbox_team_keys.rb, scripts/inbox_team_messages.rb, scripts/inbox_team_transfer.rb, scripts/inbox_remote/files.rb, scripts/inbox_remote/server.rb, scripts/inbox_remote/owner_notice.rb]
+  note: 'machine_global: home'

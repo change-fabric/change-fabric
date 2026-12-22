@@ -202,6 +202,7 @@ class InboxRemoteClientTest < Minitest::Test
       [ 400, { "error" => "bad_message", "hint" => "JSON" } ] => InboxRemote::BadRequest,
       [ 401, { "error" => "unauthorized" } ] => InboxRemote::Unauthorized,
       [ 403, { "error" => "forbidden" } ] => InboxRemote::Forbidden,
+      [ 403, { "Message" => "Forbidden" } ] => InboxRemote::ServerError,
       [ 404, { "error" => "not_found" } ] => InboxRemote::NotFound,
       [ 409, { "error" => "replay" } ] => InboxRemote::Replayed,
       [ 413, { "error" => "too_large", "max_bytes" => 65_536 } ] => InboxRemote::TooLarge,
@@ -260,6 +261,38 @@ class InboxRemoteClientTest < Minitest::Test
     assert_empty waits
     2.times { c.whoami }
     assert_equal [ 1, 1 ], waits
+  end
+
+  def test_two_processes_in_one_second_never_sign_the_same_time
+    Dir.mktmpdir do |home|
+      settings = InboxRemote::Config::Settings.new(**CONFIG.to_h, profile: "demo")
+      stamps = Array.new(4) do
+        reader, writer = IO.pipe
+        pid = fork do
+          transport = FakeInboxTransport.new(*Array.new(5) { ok({ "cursor" => "1" }, code: 201) })
+          c = InboxRemote::Client.new(settings, transport: transport, clock: -> { 1_765_200_000 }, stamps: InboxRemote::StampFile.for(settings, home: home))
+          5.times { c.post_message("A", subject: "same") }
+          writer.puts(transport.requests.map { |r| r[:headers]["X-Inbox-Timestamp"] })
+          writer.close
+          exit!(0)
+        end
+        writer.close
+        [ pid, reader ]
+      end.flat_map { |pid, reader| reader.read.split.tap { Process.wait(pid) } }
+      assert_equal (1_765_200_000..1_765_200_019).map(&:to_s), stamps.sort
+    end
+  end
+
+  def test_a_stamp_left_by_a_clock_set_back_or_a_damaged_file_is_ignored
+    Dir.mktmpdir do |dir|
+      path = File.join(dir, "a.stamp")
+      [ "1765209999", "junk", "" ].each do |text|
+        File.write(path, text)
+        assert_equal 7, InboxRemote::StampFile.new(path).advance(1_765_200_000) { |last| last.nil? ? 7 : 0 }
+      end
+      File.write(path, "x")
+      assert_equal 8, InboxRemote::StampFile.new(File.join(path, "under-a-file")).advance(1) { 8 }
+    end
   end
 
   def test_a_write_timeout_counts_as_a_connection_failure

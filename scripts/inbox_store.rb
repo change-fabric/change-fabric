@@ -4,6 +4,7 @@
 require 'json'
 require 'time'
 require 'fileutils'
+require 'io/wait'
 require_relative 'inbox_paths'
 require_relative 'inbox_roster'
 
@@ -131,9 +132,47 @@ module InboxStore
                'status' => meta['status'] || 'pending' }
       # Remote items carry their trust level and, when another machine holds
       # the role, the machine that does.
-      %w[trust bound_machine address].each { |key| item[key] = meta[key] if meta[key] }
+      TEAM_FIELDS.each { |key| item[key] = meta[key] if meta[key] }
       item
     end
+  rescue StandardError
+    []
+  end
+
+  # What a remote item may carry beyond a local one. All of it is written by
+  # RemoteInbox from checked names and ids, never free sender text.
+  TEAM_FIELDS = %w[trust bound_machine address sealed unreadable tagged file file_size transfer].freeze
+  # Messages can be read for 7 days, so a team notice is listed that long.
+  NOTICE_AGE = 7 * 86_400
+
+  # Set on the server's own notice about a large transfer, and only there: the
+  # party name is one no signer can hold, and RemoteInbox writes `sealed` and
+  # `transfer` for team items alone.
+  def self.transfer_of(item)
+    return nil unless item['from'] == 'party:inbox-system' && item['sealed'] == 'false'
+
+    item['transfer'].to_s[/\A[0-9a-f]{16,64}\z/]
+  end
+
+  # The one line shown for such a notice, in place of its text.
+  def self.decision_line(id) = "transfer #{id} needs your decision: run remote transfers, then ask with AskUserQuestion"
+
+  # The everyone mailbox: read-only items `pending` leaves out, newest first,
+  # none older than `age` seconds. Empty without the team role.
+  def self.notices(age: NOTICE_AGE)
+    return [] unless InboxRoster.wire_roles(root).key?('EVERYONE')
+
+    Dir.glob(File.join(inbox_dir('EVERYONE'), '*.md')).filter_map do |path|
+      meta = frontmatter(File.read(path))
+      next unless meta['status'] == 'fyi' && meta['remote_cursor']
+
+      sent = meta['remote_cursor'][/\A\d{20}/].to_i / 1_000_000_000
+      next if sent < now.to_i - age
+
+      item = { 'path' => path, 'from' => meta['from'], 'to' => meta['to'], 'subject' => meta['subject'], 'refs' => meta['refs'], 'status' => 'fyi' }
+      TEAM_FIELDS.each { |key| item[key] = meta[key] if meta[key] }
+      [ meta['remote_cursor'], item ]
+    end.sort_by(&:first).reverse.map(&:last)
   rescue StandardError
     []
   end
@@ -204,10 +243,107 @@ module InboxStore
     { 'committed' => false, 'reason' => e.class.name }
   end
 
+  # The text of a message, or a refusal before anything is written or sent. An
+  # empty body is refused unless --no-body says so: it used to be sent as if all
+  # were well.
+  class Body
+    class Refused < StandardError
+      attr_reader :code
+
+      def initialize(code, message)
+        super(message)
+        @code = code
+      end
+    end
+
+    STDIN_NAMES = %w[- /dev/stdin /dev/fd/0].freeze
+    MAX_BYTES = 1024 * 1024
+    HOW = 'Give the text with --body-file FILE, or pipe it in (--body-file - waits longer for it). To send only a subject, add --no-body.'
+
+    SILENT = 'If a message is coming, add --body-file -; if not, add --no-body.'
+
+    # Agents often run these with a stdin that is open and never written to, so
+    # each wait for data ends: for the first byte (longer when asked for with
+    # `-`) and between two reads.
+    WAITS = { piped: 2, asked: 30, idle: 10 }.freeze
+
+    class << self
+      attr_writer :waits
+
+      def waits = @waits || WAITS
+    end
+
+    def initialize(opts, input: $stdin)
+      @opts = opts
+      @input = input
+    end
+
+    # `optional`: a file send, whose message may be left out.
+    def read(optional: false)
+      raise Refused.new('bad_flag', "There is no --body. #{HOW}") if @opts.key?('body')
+
+      named = @opts.key?('body-file')
+      raise Refused.new('bad_flag', '--no-body and --body-file exclude each other') if named && @opts['no-body']
+      return '' if @opts['no-body']
+
+      text = (named ? from_name(@opts['body-file'].to_s) : piped).dup.force_encoding(Encoding::UTF_8)
+      raise Refused.new('bad_encoding', 'Nothing was sent: the text is not valid UTF-8') unless text.valid_encoding?
+      return text unless text.strip.empty?
+      raise Refused.new('stdin_silent', "Nothing was sent: stdin is open but gave no text in time. #{SILENT}") if optional && @silent && !named
+      return '' if optional && !named
+
+      raise Refused.new('empty_body', "Nothing was sent: the message has no text. #{HOW}")
+    end
+
+    private
+
+    def from_name(name)
+      return from_stdin(:asked) if STDIN_NAMES.include?(name)
+      raise Refused.new('no_such_file', "Nothing was sent: no such body file: #{name}") if !File.exist?(name) || File.directory?(name)
+
+      return File.read(name) if File.file?(name)
+
+      # A pipe such as <(cmd): NONBLOCK, or one with no writer never opens.
+      File.open(name, File::RDONLY | File::NONBLOCK) { |pipe| drain(pipe, :asked) }
+    rescue SystemCallError => e
+      raise Refused.new('unreadable_body_file', "Nothing was sent: cannot read the body file (#{e.class.name})")
+    end
+
+    # Text that came in this way is marked, so a printed retry command says so.
+    def piped
+      from_stdin(:piped).tap { |text| @opts['body-file'] = '-' unless text.strip.empty? }
+    end
+
+    def from_stdin(first)
+      return '' if @input.nil? || @input.closed? || @input.tty?
+
+      drain(@input, first)
+    end
+
+    def drain(input, first)
+      text = String.new(encoding: Encoding::BINARY)
+      wait = self.class.waits.fetch(first)
+      loop do
+        unless input.wait_readable(wait)
+          @silent = true
+          return text if text.empty?
+
+          raise Refused.new('body_cut_off', 'Nothing was sent: the piped text stopped before its end')
+        end
+        text << input.readpartial(64 * 1024)
+        raise Refused.new('body_too_large', "Nothing was sent: the piped text is over #{MAX_BYTES / 1024} KB") if text.bytesize > MAX_BYTES
+
+        wait = self.class.waits.fetch(:idle)
+      end
+    rescue EOFError
+      text
+    end
+  end
+
   class CLI
     USAGE = 'inbox_store.rb init --roles A,B,C | root | ' \
-            'append <TO> --from <FROM> --subject S [--refs R] [--body-file F] | ' \
-            'announce --from <ROLE> --subject S [--body-file F] [--refs R] | ' \
+            'append <TO> --from <FROM> --subject S [--refs R] --body-file F|-|--no-body | ' \
+            'announce --from <ROLE> --subject S --body-file F|-|--no-body [--refs R] | ' \
             'bind <ROLE> [--session-name NAME] [--session ID] | ' \
             'list [--role R] [--json] | pick <path> | done <path> [--clause C] [--note N] [--blocked] | ' \
             'unblock <path> | ' \
@@ -241,6 +377,8 @@ module InboxStore
       when 'remote' then remote(rest, out)
       else emit(out, 'error' => 'usage', 'usage' => USAGE)
       end
+    rescue Body::Refused => e
+      fail(out, e.code, 'message' => e.message)
     end
 
     def self.emit(out, hash)
@@ -278,7 +416,7 @@ module InboxStore
       emit(out, 'root' => InboxStore.root, 'source' => InboxStore.root_source)
     end
 
-    BOOLEAN_FLAGS = %w[blocked json peek print remote take].freeze
+    BOOLEAN_FLAGS = %w[blocked json no-body no-wait peek print remote take team].freeze
 
     def self.parse(argv)
       positional = []
@@ -305,10 +443,6 @@ module InboxStore
       emit(out, { 'error' => error }.merge(extra))
     end
 
-    def self.read_body_file(opts)
-      opts['body-file'] && File.exist?(opts['body-file']) ? File.read(opts['body-file']) : ''
-    end
-
     def self.append(positional, opts, out)
       return fail(out, 'no_roster') if InboxStore.no_roster?
 
@@ -319,7 +453,7 @@ module InboxStore
       return fail(out, 'bad_actor', 'from' => from, 'actors' => InboxStore.actors) unless InboxStore.actors.include?(from)
       return fail(out, 'missing_subject', 'usage' => USAGE) if subject.empty?
 
-      body = read_body_file(opts)
+      body = Body.new(opts).read
       slug = InboxStore.slugify(opts['slug'] || subject)
       name = "#{InboxStore.file_stamp}-#{from}-#{slug}.md"
       path = unique_destination(InboxStore.inbox_dir(to), name)
@@ -344,7 +478,7 @@ module InboxStore
       return fail(out, 'bad_actor', 'from' => from, 'actors' => InboxStore.actors) unless InboxStore.actors.include?(from)
       return fail(out, 'missing_subject', 'usage' => USAGE) if subject.empty?
 
-      body = read_body_file(opts)
+      body = Body.new(opts).read
       slug = InboxStore.slugify(opts['slug'] || subject)
       refs = opts['refs'].to_s
       roles = InboxStore.roles
@@ -357,13 +491,13 @@ module InboxStore
       line = InboxStore.append_ledger(InboxStore.ledger_line(from, 'all', 'note', slug, subject))
       result = { 'paths' => paths, 'roles' => roles, 'slug' => slug, 'ledger' => line,
                  'doorbell' => "Inbox announce: #{subject} - notify #{roles.join(', ')}" }
-      result['remote'] = announce_remote(roles, subject, body, refs, opts['profile']) if opts['remote']
+      result['remote'] = announce_remote(subject, body, refs, opts['profile']) if opts['remote']
       emit(out, result)
     end
 
     # One remote post per roster role. Each is sent once and never retried;
     # a failure is reported for that role and the rest still go.
-    def self.announce_remote(roles, subject, body, refs, profile_flag)
+    def self.announce_remote(subject, body, refs, profile_flag)
       require_relative 'inbox_remote_sync'
       begin
         profile = RemoteInbox::CLI.resolve_profile(profile_flag)
@@ -373,12 +507,24 @@ module InboxStore
         return { 'sent' => false, 'error' => 'remote_config_missing', 'message' => e.message }
       end
       box = RemoteInbox.new(root: InboxStore.root, client: client, profile: profile)
-      roles.map do |role|
+      return announce_team(box, subject, body, refs) if box.team?
+
+      box.roles.map do |role|
         box.send_message(role, subject: subject, body: body, refs: refs)
         { 'wire_role' => box.wire_role(role), 'sent' => true }
       rescue InboxRemote::Error => e
         { 'wire_role' => box.wire_role(role), 'sent' => false, 'error' => e.class.name.split('::').last }
       end
+    end
+
+    # A team inbox has one mailbox for this, so it is one encrypted post.
+    def self.announce_team(box, subject, body, refs)
+      sent = box.send_team([ 'everyone' ], subject: subject, body: body, refs: refs)
+      sent['new_keys'].empty? ? sent['results'] : sent['results'].map { |row| row.merge('new_keys' => sent['new_keys']) }
+    rescue InboxRemote::Refused => e
+      [ { 'to' => 'everyone', 'sent' => false, 'error' => e.code, 'message' => e.message } ]
+    rescue InboxRemote::Error => e
+      [ { 'to' => 'everyone', 'sent' => false, 'error' => e.class.name.split('::').last } ]
     end
 
     # Resolves the calling session's id: an explicit --session, then
@@ -419,6 +565,9 @@ module InboxStore
       return item unless item['from'].to_s.start_with?('party:')
 
       require_relative 'inbox_remote_sync'
+      transfer = InboxStore.transfer_of(item)
+      return item.except('subject', 'refs').merge('decision' => InboxStore.decision_line(transfer)) if transfer
+
       text = "subject: #{item['subject']}\nrefs: #{item['refs']}"
       envelope = RemoteInbox.surface('item', item['from'].delete_prefix('party:'), text,
                                      trusted: InboxRoster.trusted_parties(InboxStore.root), **{ address: item['address'] }.compact)
@@ -436,7 +585,9 @@ module InboxStore
       else
         roles = InboxStore.roles
       end
-      items = roles.flat_map { |role| InboxStore.pending(role) }.map { |item| enveloped(item) }
+      items = roles.flat_map { |role| InboxStore.pending(role) }
+      items += InboxStore.notices if roles.include?('EVERYONE')
+      items = items.map { |item| enveloped(item) }
       emit(out, 'items' => items, 'count' => items.length,
                 'ledger_tail' => InboxStore.ledger_tail)
     end

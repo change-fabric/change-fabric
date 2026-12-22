@@ -1,10 +1,11 @@
 # The remote inbox: one DynamoDB table, one arm64 Ruby Lambda behind a function
-# URL, and one HMAC signing secret per party. Secret values are never set here,
+# URL, one HMAC signing secret per party, a bucket for encrypted files and an
+# optional email topic for the owner. Secret values are never set here,
 # so they never enter state: inbox_remote_onboard.rb queues the put.
 #
 # Build first: ./build.sh. Backend: copy backend.tf.example to backend.tf.
 terraform {
-  required_version = ">= 1.6"
+  required_version = ">= 1.9" # a variable validation may read another variable
 
   required_providers {
     aws = {
