@@ -876,7 +876,7 @@ module ChangeSchema
   # exclusive.
   def self.approval_pins_errors(policy)
     return [ 'change_policy: approvers and approval_pins are mutually exclusive' ] if policy.key?('approvers') && policy.key?('approval_pins')
-    return approvers_errors(policy['approvers']) if policy.key?('approvers')
+    return approvers_proof_errors(policy) if policy.key?('approvers')
 
     pins = policy['approval_pins']
     if pins.nil?
@@ -887,6 +887,14 @@ module ChangeSchema
     errors = []
     errors << 'change_policy.approval_pins.receipt_key_fingerprint must be sha256:<64 hex>' unless receipt_key_fingerprint?(pins['receipt_key_fingerprint'])
     errors << 'change_policy.approval_pins.rp_id must be a host name' unless approval_rp_id?(pins['rp_id'])
+    errors
+  end
+
+  # approvers requires passkey: a toolkit older than 0.41.0 ignores the key,
+  # and at any other level would read the repo as unpinned and accept any console.
+  def self.approvers_proof_errors(policy)
+    errors = approvers_errors(policy['approvers'])
+    errors << 'change_policy.approvers requires require_approval_proof: passkey' unless policy['require_approval_proof'] == 'passkey'
     errors
   end
 

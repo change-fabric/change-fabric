@@ -82,6 +82,13 @@ class ChangePolicyTest < Minitest::Test
                  errors.call([ approver("a", "a.example.com", FP_A), approver("b", "b.example.com", FP_A) ])
   end
 
+  def test_approvers_require_passkey
+    message = "change_policy.approvers requires require_approval_proof: passkey"
+    [ {}, { "require_approval_proof" => "local" }, { "require_approval_proof" => "remote" } ].each do |level|
+      assert_equal [ message ], ChangeSchema.approval_proof_errors(level.merge("approvers" => two_approvers))
+    end
+  end
+
   def test_a_malformed_approvers_list_raises_rather_than_reading_as_empty
     policy = ChangePolicy.new({ "approvers" => [] }, nil)
     assert_raises(ChangePolicy::InvalidApprovers) { policy.approvers }

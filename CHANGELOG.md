@@ -29,7 +29,8 @@ stays valid.
   `{id, rp_id, receipt_key_fingerprint}`, one per approval console, each field
   unique across the list. A receipt from any listed approver satisfies the
   gate. It satisfies `require_approval_proof: passkey` in place of
-  `approval_pins`; setting both is a schema error every guard refuses. Until
+  `approval_pins`; setting both is a schema error every guard refuses. It
+  requires `require_approval_proof: passkey`. Until
   the toolkit verifies several approvers, a repo that lists `approvers` has
   every approval refused, so switch only after installing that release.
 
