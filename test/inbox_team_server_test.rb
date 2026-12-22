@@ -72,6 +72,25 @@ class InboxTeamServerTest < Minitest::Test
     assert_equal 200, get("bob.mbp", "/docs/demo.notes").status
   end
 
+  # The two docs a client writes to claim a role.
+  def claims(party, role) = %w[binding b.mbp].map { |doc| put(party, "/docs/#{role}.#{doc}", "claim").status }
+
+  def test_a_party_claims_only_a_role_it_may_poll
+    boot(policy: { "read" => { "alice.mbp" => [ "demo.QA" ] } })
+    %w[demo.ALL demo.alice demo.alice.mbp demo.QA].each { |role| assert_equal [ 200, 200 ], claims("alice.mbp", role), role }
+    %w[demo.bob demo.bob.mbp demo.OPS QA].each { |role| assert_equal [ 403, 403 ], claims("alice.mbp", role), role }
+    assert_empty @db.items["doc#demo.bob.binding"]
+    assert_equal 200, put("alice.mbp", "/docs/demo.bob.notes", "text").status
+  end
+
+  def test_a_claim_still_needs_the_doc_list_and_scoped_off_changes_nothing
+    boot(policy: { "doc_write" => { "demo.alice.binding" => [ "bob.mbp" ] } })
+    assert_equal [ 403, 200 ], claims("alice.mbp", "demo.alice")
+    assert_equal 403, put("bob.mbp", "/docs/demo.alice.binding", "claim").status, "listed, but it may not poll the role"
+    boot(scoped: false)
+    assert_equal [ 200, 200 ], claims("alice.mbp", "demo.bob")
+  end
+
   def test_scoped_off_leaves_every_mailbox_open
     boot(scoped: false)
     %w[demo.bob demo.QA QA].each { |role| assert_equal 200, get("alice.mbp", "/messages/#{role}").status, role }
@@ -202,6 +221,26 @@ class InboxTeamServerTest < Minitest::Test
     seen = page["messages"].size
     seen += (page = get("bob.mbp", "/messages/demo.bob?limit=100&since=#{URI.encode_www_form_component(page['cursor'])}"))["messages"].size while page["messages"].any?
     assert_equal 100, seen, "nothing is lost between pages"
+  end
+
+  # The reply is JSON inside Lambda's own JSON, so a quote takes four bytes.
+  def test_a_poll_of_text_that_escapes_stays_under_the_lambda_limit
+    # As many as fit in one 64 KB request.
+    { '"' => 30_000, "\\" => 30_000, "\n" => 30_000, "\u0001" => 10_000 }.each do |char, count|
+      boot
+      send_to("demo.bob", 100, body: char * count)
+      seen = 0
+      cursor = ""
+      loop do
+        page = get("bob.mbp", "/messages/demo.bob?limit=100&since=#{URI.encode_www_form_component(cursor)}")
+        break if page["messages"].empty?
+
+        assert_operator JSON.generate(JSON.generate(page.json)).bytesize, :<, 5 * 1024 * 1024, char.inspect
+        seen += page["messages"].size
+        cursor = page["cursor"]
+      end
+      assert_equal 100, seen, char.inspect
+    end
   end
 
   # The stand-in table shows nothing to a read that may be stale, so every

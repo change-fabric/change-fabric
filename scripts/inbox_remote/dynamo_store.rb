@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require 'json'
 require 'securerandom'
 
 # The only code that talks to DynamoDB. One table keyed pk (inbox#ROLE,
@@ -15,7 +16,8 @@ class InboxDynamoStore
   # How long a doc version lives once a newer one replaces it. The latest
   # version has no ttl, so it is always kept.
   DOC_VERSION_TTL = 90 * 86_400
-  # A poll stops here: a synchronous Lambda response is limited to 6 MB.
+  # A poll stops here: a synchronous Lambda response is limited to 6 MB. What
+  # counts is the size on the wire, see wire_bytes.
   POLL_BYTES = 3 * 1024 * 1024
   # Rows per query once expired rows have used up the first page.
   SKIP_PAGE = 100
@@ -71,7 +73,7 @@ class InboxDynamoStore
         next if expired?(it)
 
         found << message(role, it)
-        bytes += it['subject'].to_s.bytesize + it['body'].to_s.bytesize
+        bytes += self.class.wire_bytes(it['subject']) + self.class.wire_bytes(it['body'])
         return found if found.size >= limit || bytes >= POLL_BYTES
       end
       return found if page.last_evaluated_key.nil? || page.items.empty?
@@ -177,6 +179,10 @@ class InboxDynamoStore
                       expression_attribute_values: { ':v' => from })
     end
   end
+
+  # The reply is JSON, and Lambda wraps it in JSON again, so a quote or a line
+  # break in a message takes up to four bytes there, and a control character seven.
+  def self.wire_bytes(text) = JSON.generate(JSON.generate(text.to_s)).bytesize
 
   def self.sort_key_time(time) = format('%020d', (time.to_i * 1_000_000_000) + time.nsec)
 

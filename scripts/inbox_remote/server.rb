@@ -23,6 +23,8 @@ class InboxApp
   DEFAULT_POLL = 50
   MAX_SKEW = 300
   MIN_SECRET_BYTES = 32
+  # The docs in which a machine or an agent claims a role.
+  CLAIM_DOC = /\A(.+)\.(?:binding|b\.[^.]+)\z/
   NAME = /\A[A-Za-z0-9][A-Za-z0-9._-]{0,63}\z/
   ROUTES = [
     [ 'POST', %r{\A/messages/([^/]+)\z}, 'POST /messages/{role}', :post_message ],
@@ -55,8 +57,9 @@ class InboxApp
   # "*" entry) is writable by every party. Sends and doc reads are always open.
   #
   # With scoped on, a party with no matching read entry polls only the
-  # everyone mailbox, its person's and its own. The project comes from the
-  # server's own settings, never from the request.
+  # everyone mailbox, its person's and its own, and claims only a role it may
+  # poll: any other claim would stop that role's own reader. The project comes
+  # from the server's own settings, never from the request.
   class Policy
     attr_reader :project
 
@@ -84,6 +87,9 @@ class InboxApp
     end
 
     def can_write_doc?(party, name)
+      role = name[CLAIM_DOC, 1] if @scoped
+      return false if role && !can_read?(party, role)
+
       writers = @doc_write.fetch(name) { @doc_write.fetch('*', nil) }
       writers.nil? || Array(writers).include?(party)
     end

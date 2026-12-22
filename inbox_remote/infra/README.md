@@ -122,7 +122,18 @@ Any party may send to any role and read any doc.
 With `scoped_reads` on, a party polls only `<project>.ALL`,
 `<project>.<person>` and `<project>.<person>.<agent>`, plus whatever its
 `read` entry lists. A party named `alice.mbp` is agent `mbp` of person
-`alice`.
+`alice`. It can claim (`remote bind`) only a role it may poll.
+
+Roles are full names, project included. In a tfvars file, for a project `demo`
+in which `alice.mbp` also polls the older role `QA` and only `bob.mbp` may write
+the doc `demo.handoff`:
+
+```hcl
+allow_lists = {
+  read      = { "alice.mbp" = ["demo.QA"] }
+  doc_write = { "demo.handoff" = ["bob.mbp"] }
+}
+```
 
 ### Size and approval
 
