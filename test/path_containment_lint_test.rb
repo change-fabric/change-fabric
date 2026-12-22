@@ -30,7 +30,9 @@ class PathContainmentLintTest < Minitest::Test
     "simplicity_signals.rb: out.each_line.any? { |hit| !hit.start_with?(\"\#{range.head}:\#{path}:\#{line}:\") }" =>
       "skips the definition's own line in git grep output; a commit-and-path string, not a filesystem path",
     "change_schedule_config.rb: prefix = prefixes.find { |candidate| path.start_with?(candidate) }" =>
-      "matches dotted schema field names from ChangeSchema::FIELDS; no filesystem path"
+      "matches dotted schema field names from ChangeSchema::FIELDS; no filesystem path",
+    "change_autopilot.rb: next file.to_s == dir || file.to_s.start_with?(\"\#{dir}/\")" =>
+      "matches repo-relative paths from git diff against a pinned glob; resolving them on disk would follow the symlink the pin exists to catch"
   }.freeze
 
   def hits

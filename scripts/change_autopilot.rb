@@ -78,7 +78,8 @@ class ChangeAutopilot
                      scripts/shell_git.rb scripts/tap_ledger.rb scripts/tracker_policy.rb].freeze
 
   NEVER_WAIVED = (%w[.github/workflows/** Rakefile scripts/test_shards.rb scripts/ci_local.rb scripts/ready_bar.rb
-                    scripts/changed_tests.rb .githooks/** scripts/change_remote_receipt.rb scripts/required_ci.rb
+                    scripts/changed_tests.rb .githooks/** scripts/required_ci.rb
+                    .github/cf-prod-approval-credentials.json .github/cf-prod/scripts/**
                     scripts/suite_pass_cache.rb scripts/test_manifest.rb scripts/test_run.rb
                     test/run_report.rb test/test_caps.rb test/git_fixture.rb test/hang_watchdog.rb
                     scripts/change_autopilot*.rb scripts/change_merge_guard.rb scripts/change_pr_facts.rb
@@ -165,7 +166,12 @@ class ChangeAutopilot
   def self.never_waived(files)
     files.select do |file|
       NEVER_WAIVED.any? do |glob|
-        next file.to_s.start_with?(glob.delete_suffix('**')) if glob.end_with?('/**')
+        # The bare directory counts too: a symlink or file put in its place
+        # would otherwise escape the trailing-slash prefix.
+        if glob.end_with?('/**')
+          dir = glob.delete_suffix('/**')
+          next file.to_s == dir || file.to_s.start_with?("#{dir}/")
+        end
 
         File.fnmatch?(glob, file.to_s, File::FNM_PATHNAME | File::FNM_DOTMATCH)
       end
