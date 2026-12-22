@@ -88,6 +88,7 @@ class SecretsReadGuardTest < Minitest::Test
     [ "ruby #{cli} totp-enroll", "ruby #{cli} enroll --url https://x.invalid", "ruby #{cli} unlock", "ruby #{cli} revoke",
       "ruby #{cli} export-prod-pins --approver a",
       "ruby #{cli} verify abc --write", "cd /tmp && ruby #{cli} totp-enroll", "ruby #{cli} totp-enroll --rotate",
+      "ruby #{cli} totp-rotate --console a.b --profile p --label x",
       "ruby #{cli} --quiet unlock", "bash -c 'ruby #{cli} totp-enroll'", "ruby #{cli} 'unterminated" ].each do |cmd|
       assert_equal "deny", decide("Bash", "command" => cmd), cmd
     end

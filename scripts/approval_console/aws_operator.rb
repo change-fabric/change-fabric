@@ -7,12 +7,12 @@ require 'openssl'
 require 'tempfile'
 
 module ApprovalConsole
-  # The few AWS calls `enroll` makes with the human's own profile, through the
+  # The few AWS calls `enroll` and `totp-rotate` make with the human's own profile, through the
   # aws CLI (no SDK dependency on the machine): read the console function's
   # configuration, seed the machine rows and the bootstrap token with
   # conditional puts, encrypt the TOTP seed under the machine_id context, read
   # the passkey credential rows, and fetch the receipt public key. Never used by
-  # the console itself, and never on a path an agent can reach (enroll is
+  # the console itself, and never on a path an agent can reach (both are
   # human-only).
   class AwsOperator
     class Failed < StandardError; end
@@ -48,6 +48,26 @@ module ApprovalConsole
       raise unless e.message.include?('ConditionalCheckFailed')
 
       :exists
+    end
+
+    # The item at (pk, sk), or nil. Strongly consistent.
+    def item(table, pk, sk)
+      out = aws('dynamodb', 'get-item', '--table-name', table, '--consistent-read', '--key', JSON.generate(marshal('pk' => pk, 'sk' => sk)),
+                '--output', 'json')
+      data = out.strip.empty? ? nil : JSON.parse(out)['Item']
+      data&.to_h { |key, value| [ key, value.key?('N') ? value['N'].to_i : value['S'] ] }
+    end
+
+    # Replaces a SEED row only while it still holds the ciphertext `was`.
+    # :replaced, or :changed when it holds another.
+    def replace_seed(table, item, was:)
+      aws('dynamodb', 'put-item', '--table-name', table, '--item', JSON.generate(marshal(item)),
+          '--condition-expression', 'ciphertext = :was', '--expression-attribute-values', JSON.generate(marshal(':was' => was)))
+      :replaced
+    rescue Failed => e
+      raise unless e.message.include?('ConditionalCheckFailed')
+
+      :changed
     end
 
     # The seed encrypted under the machine_id context, as base64url (the shape

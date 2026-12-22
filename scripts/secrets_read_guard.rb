@@ -12,7 +12,7 @@ require_relative 'path_canon'
 # (.example, .sample, .template) stay readable. The shell exceptions are a
 # plain run of cf_keys.rb or secret_intake.rb, which never print a value.
 # approval_console.rb is exempt per verb, not as a whole: status, request and
-# wait are open to agents, while enroll, totp-enroll, unlock, revoke and
+# wait are open to agents, while enroll, totp-enroll, totp-rotate, unlock, revoke and
 # verify --write are denied to them (they also refuse without a real TTY).
 # Like the other guards this is a loud guardrail, not a sandbox. Fails
 # silent on any error.
@@ -26,7 +26,7 @@ class SecretsReadGuard
   SAFE_CLIS = %w[cf_keys.rb secret_intake.rb].freeze
   APPROVAL_CLI = 'approval_console.rb'
   APPROVAL_AGENT_VERBS = %w[status request wait record].freeze
-  APPROVAL_HUMAN_VERBS = %w[enroll totp-enroll unlock revoke export-prod-pins].freeze
+  APPROVAL_HUMAN_VERBS = %w[enroll totp-enroll totp-rotate unlock revoke export-prod-pins].freeze
   ENV_NAME = %r{\A\.env(?:\.[^/]+)?\z}
   TEMPLATE_SUFFIX = /\.(?:example|sample|template)\z/
   SHELL_WORD = /[^\s'"=:<>|;&()`]+/

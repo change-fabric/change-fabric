@@ -31,6 +31,7 @@ require_relative 'tap_ledger'
 # The approval console CLI.
 #
 #   totp-enroll  generate this machine's seed and show it once on /dev/tty
+#   totp-rotate  give one enrolled console a new code of its own, or finish an interrupted change
 #   enroll       register this machine with a deployed console and pin it
 #   request      ask the console for a carve-out, release, override, run-script, grant or autopilot approval
 #   wait         resume waiting on a request made with --no-wait
@@ -50,7 +51,7 @@ require_relative 'tap_ledger'
 #   unlock       refused: needs a passkey approval not offered yet
 #   export-prod-pins  print this console's approver entry for the prod runner's credentials file
 #
-# `totp-enroll`, `enroll`, `migrate`, `unlock` and `export-prod-pins` refuse without a real TTY and inside an
+# `totp-enroll`, `totp-rotate`, `enroll`, `migrate`, `unlock` and `export-prod-pins` refuse without a real TTY and inside an
 # agent harness. The others never print a secret, so agents may run them: an
 # agent asks for an approval with `request`, and the human answers on the
 # phone. As elsewhere in this repo the guards are friction, not a sandbox.
@@ -71,6 +72,7 @@ module ApprovalConsoleCli
                       parents: parents, io: io)
     case argv.first
     when 'totp-enroll' then totp_enroll(store, stdin, stderr, env, tty_open, parents)
+    when 'totp-rotate' then Rotate.run(argv.drop(1), ctx)
     when 'enroll' then Enroll.run(argv.drop(1), ctx)
     when 'request' then request(argv.drop(1), ctx)
     when 'wait' then wait(argv.drop(1), ctx)
@@ -84,6 +86,8 @@ module ApprovalConsoleCli
     when 'export-prod-pins' then ProdPins.run(argv.drop(1), ctx)
     else usage(stderr)
     end
+  rescue ApprovalConsole::OwnCode::Unreadable => e
+    refuse(stderr, argv.first, e.message)
   end
 
   # `repo_pin` and `repo_authority` are what route! read for the repo, kept so
@@ -159,7 +163,7 @@ module ApprovalConsoleCli
   end
 
   def usage(stderr)
-    stderr.puts 'usage: approval_console.rb totp-enroll | enroll --url URL --profile NAME | ' \
+    stderr.puts 'usage: approval_console.rb totp-enroll | totp-rotate --console RPID --profile NAME --label NAME | enroll --url URL --profile NAME | ' \
                 'request --type carve-out|release|override|run-script|grant|autopilot [--summary TEXT] [--expires 8h|ISO --scope a,b (grant, autopilot) [--release-tags skills,spec (autopilot with release)] | --renew AUTOPILOT_ID (autopilot)] [--script PATH --title TEXT [--account ID]] [--pr-url URL [--bind-patch]] [--tag TAG] ' \
                 '[--reason TEXT] [--no-ready-check --reason TEXT (carve-out, release)] [--scope merge|tag] [--profile NAME] [--approver ID] [--sha SHA] [--no-wait] [-- argv...] | ' \
                 'wait <request_id> [--repo PATH] | record <request_id> [--repo PATH] [--rerequest-once] | sync [--repo PATH] [--approver ID] | ' \
@@ -1160,6 +1164,7 @@ module ApprovalConsoleCli
     stdout.puts "pending sync: #{info[:pending]}"
     stdout.puts "conflicts: #{info[:conflicts]}" if info[:conflicts].positive?
     consoles_report(store, info, stdout, approver_labels(ctx))
+    store.half_enrolled.each { |rp| stdout.puts "  #{rp} not enrolled yet; it has a code here, run enroll for it again" }
     stdout.puts "host: #{report.degraded? ? "degraded (#{report.reasons.join('; ')}); prod-op, carve-out, money, release and override are refused" : 'ok'}"
     0
   rescue OptionParser::ParseError
@@ -1185,7 +1190,16 @@ module ApprovalConsoleCli
                 ([ nil, 'default' ].include?(labels[rp]) ? nil : "approver #{labels[rp]}") ].compact
       stdout.puts "  #{rp} #{view.base_url} pending #{view.unsynced.size}#{marks.empty? ? '' : " (#{marks.join(', ')})"}"
       stdout.puts "    receipt key #{ApprovalConsole::LocalStore.key_fingerprint(view.pins['receipt_public_key']) || 'unreadable'}"
+      stdout.puts "    code #{code_state(view.own_code)}"
     end
+  end
+
+  # Which app entry a console takes, and whether a change to it is unfinished.
+  def code_state(own)
+    state = own.exist? ? "own (#{own.label})" : 'shared'
+    own.unfinished? ? "#{state}; change unfinished, run totp-rotate for it again" : state
+  rescue ApprovalConsole::OwnCode::Unreadable
+    'unreadable; run totp-rotate for it'
   end
 
   # Rewrites the store layout, so it is human-only like enroll. Reads never
@@ -1262,5 +1276,6 @@ end
 
 require_relative 'approval_console/enroll'
 require_relative 'approval_console/prod_pins'
+require_relative 'approval_console/rotate'
 
 exit(ApprovalConsoleCli.run(ARGV)) if __FILE__ == $PROGRAM_NAME

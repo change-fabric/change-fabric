@@ -4,7 +4,7 @@ require_relative 'local_store'
 
 module ApprovalConsole
   # Whether this host has a protected store for the TOTP seed: the store
-  # directories exist, are 0700 and owned by the current user, the seed file is
+  # directories exist, are 0700 and owned by the current user, every seed file is
   # 0600, and the read guard that keeps agent tools out of the store is
   # installed. A degraded host still approves ordinary types with TOTP and
   # refuses the high-risk ones.
@@ -48,8 +48,10 @@ module ApprovalConsole
     def seed_reasons(store)
       return [] unless store.enrolled?
 
-      mode = File.stat(store.path('totp_seed')).mode & 0o777
-      mode == LocalStore::FILE_MODE ? [] : [ "the TOTP seed has mode #{format('%o', mode)}, not 600" ]
+      store.seed_files.filter_map do |file|
+        mode = File.stat(file).mode & 0o777
+        "the TOTP seed has mode #{format('%o', mode)}, not 600" unless mode == LocalStore::FILE_MODE
+      end.uniq
     end
   end
 end

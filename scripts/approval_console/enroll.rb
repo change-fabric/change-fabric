@@ -7,6 +7,7 @@ require 'time'
 require 'uri'
 require_relative 'aws_operator'
 require_relative 'client'
+require_relative 'new_code'
 require_relative 'sync'
 require_relative 'totp'
 
@@ -19,7 +20,9 @@ module ApprovalConsoleCli
   # 1. Reads the console function's table and key ids, and refuses when the
   #    function's live URL is not the one given (the rpId must never change).
   # 2. Writes M#<id>/META with this machine's public signing key and
-  #    M#<id>/SEED with the existing TOTP seed encrypted under KMS.
+  #    M#<id>/SEED with a TOTP seed encrypted under KMS. A machine's first
+  #    console takes the seed totp-enroll made; each later one gets its own,
+  #    shown once. An existing SEED row is never changed (that is totp-rotate).
   # 3. With no passkey registered yet (or --add-passkey), mints a one-time
   #    bootstrap token shown only on /dev/tty, and waits up to 15 minutes for
   #    the passkey to be registered at <url>register from the phone.
@@ -44,7 +47,8 @@ module ApprovalConsoleCli
       ctx.store.migrate!
       enroll(opts, ctx)
     rescue ApprovalConsole::AwsOperator::Failed => e
-      ApprovalConsoleCli.refuse(ctx.stderr, 'enroll', e.message)
+      own = ctx.store.for_console(opts[:rp_id]).own_code
+      ApprovalConsoleCli.refuse(ctx.stderr, 'enroll', own.unfinished? ? "#{e.message}; #{NewCode.aftermath(own, 'enroll')}" : e.message)
     end
 
     def parse(args, stderr)
@@ -53,35 +57,43 @@ module ApprovalConsoleCli
         o.on('--url URL') { |value| opts[:url] = value }
         o.on('--profile NAME') { |value| opts[:profile] = value }
         o.on('--function NAME') { |value| opts[:function] = value }
+        o.on('--label NAME') { |value| opts[:label] = value }
         o.on('--add-passkey') { opts[:add_passkey] = true }
       end.parse!(args.dup)
       match = URL_SHAPE.match(opts[:url].to_s)
-      unless match && !opts[:profile].to_s.empty?
+      label = opts[:label] || match&.[](1).to_s[0, 8]
+      unless match && !opts[:profile].to_s.empty? && label.match?(NewCode::LABEL)
         stderr.puts 'usage: approval_console.rb enroll --url https://<id>.lambda-url.<region>.on.aws/ --profile <aws profile> ' \
-                    '[--function NAME] [--add-passkey]'
+                    '[--label NAME] [--function NAME] [--add-passkey]'
         return nil
       end
-      opts.merge(rp_id: match[1], region: match[2], base_url: "https://#{match[1]}/")
+      opts.merge(label: label, rp_id: match[1], region: match[2], base_url: "https://#{match[1]}/")
     rescue OptionParser::ParseError
       stderr.puts 'usage: approval_console.rb enroll --url URL --profile NAME'
       nil
     end
 
     def enroll(opts, ctx)
-      operator = (ctx.io[:operator] || ->(**kw) { ApprovalConsole::AwsOperator.new(**kw) }).call(profile: opts[:profile], region: opts[:region])
+      operator = operator(opts, ctx)
       live = operator.function_url(opts[:function])
       unless live.chomp('/') == opts[:base_url].chomp('/')
         return ApprovalConsoleCli.refuse(ctx.stderr, 'enroll', "#{opts[:function]} answers on #{live}, not #{opts[:base_url]}")
       end
 
       env = operator.function_env(opts[:function])
-      seed_rows(operator, env, ctx)
+      seed_rows(operator, env, opts, ctx) or return 2
       creds = passkeys(operator, env, opts, ctx) or return 1
       pin(operator, env, opts, creds, ctx)
       self_test(opts, ctx)
     end
 
-    def seed_rows(operator, env, ctx)
+    def operator(opts, ctx)
+      build = ctx.io[:operator] || ->(**kw) { ApprovalConsole::AwsOperator.new(**kw) }
+      build.call(profile: opts[:profile], region: opts[:region])
+    end
+
+    # False when the console's own new code was not confirmed or stored.
+    def seed_rows(operator, env, opts, ctx)
       store = ctx.store
       mid = store.machine_id
       key = store.ensure_machine_key!
@@ -89,8 +101,36 @@ module ApprovalConsoleCli
       meta = { 'pk' => "M##{mid}", 'sk' => 'META', 'label' => store.label.to_s, 'machine_key' => key.public_to_pem,
                'created_at' => now.iso8601, 'failures' => 0, 'version' => 0 }
       note(ctx, "machine row: #{operator.put_new(env['TABLE_NAME'], meta)}")
-      cipher = operator.encrypt_seed(env['SEED_KEY_ID'], store.seed, mid, dir: store.dir)
-      note(ctx, "seed row: #{operator.put_new(env['TABLE_NAME'], 'pk' => "M##{mid}", 'sk' => 'SEED', 'ciphertext' => cipher)}")
+      result = seed_row(operator, env, opts, ctx)
+      note(ctx, "seed row: #{result}")
+      return true if %i[created exists done].include?(result)
+
+      ApprovalConsoleCli.refuse(ctx.stderr, 'enroll', "the console's own code was not set (#{result}); run enroll again")
+      false
+    end
+
+    def seed_row(operator, env, opts, ctx)
+      bound = ctx.store.for_console(opts[:rp_id])
+      scope = ctx.dup.tap { |copy| copy.store = bound }
+      return NewCode.finish(operator, env, scope) if bound.own_code.resumable?
+
+      key = { 'pk' => "M##{bound.machine_id}", 'sk' => 'SEED' }
+      return :exists if operator.item(env['TABLE_NAME'], *key.values)
+
+      return NewCode.set(operator, env, opts[:label], scope, was: nil) if needs_own?(bound, opts[:rp_id])
+
+      cipher = operator.encrypt_seed(env['SEED_KEY_ID'], bound.seed, bound.machine_id, dir: bound.dir)
+      result = operator.put_new(env['TABLE_NAME'], key.merge('ciphertext' => cipher))
+      # The console now holds the seed in use, so a voided change is settled.
+      bound.change_code { |own| own.discard unless own.resumable? } if result == :created && bound.own_code.unfinished?
+      result
+    end
+
+    # A console already enrolled here whose row is gone gets the seed it had.
+    def needs_own?(bound, rp_id)
+      return !bound.own_code.usable? if bound.own_code.exist?
+
+      bound.consoles.any? && !bound.console_enrolled?(rp_id)
     end
 
     # The registered passkeys, minting a bootstrap token first when none is

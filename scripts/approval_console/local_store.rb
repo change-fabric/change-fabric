@@ -9,6 +9,7 @@ require 'socket'
 require 'time'
 require 'uri'
 require_relative '../cf_secret_store'
+require_relative 'own_code'
 require_relative 'totp'
 
 module ApprovalConsole
@@ -17,14 +18,14 @@ module ApprovalConsole
   # denied to agent tools by secrets_read_guard.rb). No OS keychain API and no
   # platform branch. Every read, check and write of the counters runs under an
   # exclusive flock on a stable lock file and is fsynced before the lock is
-  # released. Only `enroll!` and `seed` ever return the seed, and nothing here
+  # released. Only `enroll!`, `seed` and `own_code` ever return a seed, and nothing here
   # logs it.
   #
   # One machine can be enrolled on several consoles (one per self-hosted
   # account), so the state splits in two:
   #
   #   approval/                      per machine
-  #     totp_seed, machine_key.pem   one seed and one signing key; each console
+  #     totp_seed, machine_key.pem   the shared seed and one signing key; each console
   #                                  holds its own M#<id>/SEED and META rows
   #     console.json                 machine_id, label, default_console
   #     totp_state.json              the replay fence and lockout counters
@@ -34,6 +35,8 @@ module ApprovalConsole
   #     credentials.json             passkey and receipt key pins
   #     sync_state.json              last successful contact (offline bound)
   #     pending_sync.jsonl           offline approvals queued for this console
+  #     own_code.json                this console's own seed and fence (OwnCode);
+  #                                  absent, it uses the shared seed and fence
   #
   # A store is bound to one console: the one named by `console:`, else the
   # default (most recently enrolled). `pins(expect:)` on an unbound store
@@ -159,10 +162,56 @@ module ApprovalConsole
       FileUtils.rm_rf(Dir.glob(File.join(dir, '*')))
     end
 
+    # The seed codes for the bound console are checked against.
     def seed
       require_enrolled!
 
-      File.binread(path('totp_seed'))
+      own_code&.exist? ? own_code.seed : File.binread(path('totp_seed'))
+    end
+
+    # The bound console's OwnCode, or nil with no console. Never the legacy
+    # layout: a console gets its own seed only after `migrate!`.
+    def own_code
+      rp = console_id
+      return nil unless self.class.rp_id?(rp)
+
+      OwnCode.new(File.join(dir, 'consoles', rp), write: method(:write_atomic))
+    end
+
+    # Changes the bound console's seed under the TOTP lock, so no code is
+    # checked or queued meanwhile. Yields the OwnCode.
+    def change_code
+      with_lock do
+        ensure_console_dir(console_id)
+        yield own_code
+      end
+    end
+
+    # A fence that has already spent `step`.
+    def fresh_state(step) = blank_state.merge('last_step' => step)
+
+    # The fence a new seed starts from: the live lockout, so a rotation never
+    # clears one, and the highest step spent on either seed. A live fence that
+    # cannot be read counts as the longest lockout, since it may have held one.
+    def carried_state(staged, now:)
+      live = read_state
+      raise JSON::ParserError, 'a counter has the wrong type' unless OwnCode.state?(live)
+
+      live.merge('last_step' => [ live['last_step'], staged['last_step'] ].compact.max)
+    rescue OwnCode::Unreadable, JSON::ParserError, SystemCallError
+      staged.merge('locked_until' => [ staged['locked_until'], (now.utc + LOCK_MAX).iso8601 ].compact.max)
+    end
+
+    # Every file holding a seed, for the host check.
+    def seed_files
+      [ path('totp_seed'), *(consoles | half_enrolled).flat_map { |rp| for_console(rp).own_code.files } ]
+    end
+
+    # Consoles whose `enroll` stored a code here but never got as far as the pins.
+    def half_enrolled
+      root = path('consoles')
+      names = File.directory?(root) ? Dir.children(root).select { |name| self.class.rp_id?(name) } : []
+      (names - consoles).select { |rp| for_console(rp).own_code.files.any? }.sort
     end
 
     # The machine's config merged with the bound console's (base_url, rp_id).
@@ -259,12 +308,20 @@ module ApprovalConsole
     # a successful console contact for the offline bounds.
     def observe_step(step, now: Time.now)
       with_lock do
-        state = read_state
-        state['last_step'] = [ state['last_step'], step ].compact.max
-        write_state(state)
+        raise_step(step)
         touch_sync(now)
       end
     end
+
+    # The console already accepted this step, so a damaged code file must not
+    # turn that approval into a failure: such a file accepts nothing offline.
+    def raise_step(step)
+      state = read_state
+      write_state(state.merge('last_step' => [ state['last_step'], step ].compact.max))
+    rescue OwnCode::Unreadable
+      nil
+    end
+    private :raise_step
 
     # Settles one queued offline approval, matched by body hash: `:synced`
     # removes it, `:conflict` keeps it (without its code) so status and the
@@ -332,17 +389,19 @@ module ApprovalConsole
     # fence (`last_step`) and the optional `entry` for the sync queue in the
     # same locked write. Fails closed: any error is :error and nothing is
     # accepted. Reasons: :malformed, :invalid, :replay, :locked, :offline_limit,
-    # :error. Raises NotEnrolled when there is no seed.
+    # :rotation_unfinished, :code_unreadable, :error. Raises NotEnrolled when there is no seed.
     def consume(code, now: Time.now, entry: nil)
       with_lock { decide(code, now, read_state, entry) }
     rescue NotEnrolled
       raise
+    rescue OwnCode::Unreadable
+      Outcome.new(reason: :code_unreadable)
     rescue StandardError
       Outcome.new(reason: :error)
     end
 
     def status(now: Time.now)
-      state = enrolled? ? read_state : blank_state
+      state = enrolled? && (!own_code&.exist? || own_code.usable?) ? read_state : blank_state
       locked = locked_until(state)
       { enrolled: enrolled?, machine_id: machine_id, label: label, last_step: state['last_step'],
         failures: state['failures'].to_i, locked_until: locked && locked > now ? locked : nil,
@@ -423,6 +482,8 @@ module ApprovalConsole
       locked = locked_until(state)
       return Outcome.new(reason: :locked, locked_until: locked) if locked && locked > now
       return Outcome.new(reason: :offline_limit) if offline_limit?(now, state)
+      # Whether the console holds the old seed or the new one is not known here.
+      return Outcome.new(reason: :rotation_unfinished) if own_code&.unfinished?
 
       result = Totp.check(seed, code, now: now, last_step: state['last_step'])
       return reject(result.reason, state, now) unless result.ok?
@@ -469,13 +530,19 @@ module ApprovalConsole
     # The counters are the replay fence, so an unreadable state file must never
     # read as a fresh one: it raises and `consume` fails closed.
     def read_state
+      return blank_state.merge(own_code.state) if own_code&.exist?
+
       data = JSON.parse(File.read(path('totp_state.json')))
       raise JSON::ParserError, 'state is not an object' unless data.is_a?(Hash)
 
       blank_state.merge(data)
     end
 
-    def write_state(state) = write_atomic(path('totp_state.json'), JSON.pretty_generate(state))
+    def write_state(state)
+      return own_code.write_state(state) if own_code&.exist?
+
+      write_atomic(path('totp_state.json'), JSON.pretty_generate(state))
+    end
 
     def locked_until(state) = readable_time(state['locked_until'])
 
