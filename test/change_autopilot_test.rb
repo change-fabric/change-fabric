@@ -523,6 +523,16 @@ class ChangeAutopilotTest < Minitest::Test
     assert_empty ChangeAutopilot.never_waived([ ".github/cf-prod-approval-credentials.json.bak", ".github/cf-prod/README.md" ])
   end
 
+  # A symlink or file put where a pinned directory goes is the bare path,
+  # with no trailing slash; it must not escape the directory pin.
+  def test_a_bare_pinned_directory_path_is_never_waived
+    [ ".github/cf-prod/scripts", ".github/workflows", ".githooks" ].each do |path|
+      refute waivable?([ path ]), path
+      assert_equal [ path ], ChangeAutopilot.never_waived([ path ])
+    end
+    assert_empty ChangeAutopilot.never_waived([ ".github/cf-prod/scripts-old/x.rb", ".github/workflowsx" ])
+  end
+
   def test_the_stale_remote_receipt_entry_is_gone
     refute_includes ChangeAutopilot::NEVER_WAIVED, "scripts/change_remote_receipt.rb"
     assert_empty ChangeAutopilot.never_waived([ "scripts/change_remote_receipt.rb" ])

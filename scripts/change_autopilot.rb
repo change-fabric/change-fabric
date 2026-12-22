@@ -166,7 +166,12 @@ class ChangeAutopilot
   def self.never_waived(files)
     files.select do |file|
       NEVER_WAIVED.any? do |glob|
-        next file.to_s.start_with?(glob.delete_suffix('**')) if glob.end_with?('/**')
+        # The bare directory counts too: a symlink or file put in its place
+        # would otherwise escape the trailing-slash prefix.
+        if glob.end_with?('/**')
+          dir = glob.delete_suffix('/**')
+          next file.to_s == dir || file.to_s.start_with?("#{dir}/")
+        end
 
         File.fnmatch?(glob, file.to_s, File::FNM_PATHNAME | File::FNM_DOTMATCH)
       end
