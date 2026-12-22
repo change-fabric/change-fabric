@@ -447,7 +447,7 @@ class ChangeMergeGuard
     profile = policy.profile_for(base)
     apps = ChangeGateCheck.required_apps(repo_root, policy.apps_for(base))
     check = ChangeGateCheck.new(sha: sha, profile: profile, apps: apps, root: repo_root, proof_level: policy.require_approval_proof,
-                                      proof_approvers: policy.approvers, scope: 'merge')
+                                      proof_approvers: policy.approvers, scope: 'merge', budget: budget)
     return check.overridden? ? nil : testcases_violation(base, sha, policy, check, kind: kind) if check.satisfied?
 
     conditions = policy.admin_bypass_conditions

@@ -48,6 +48,18 @@ end
 class ChangeMergeGuardTest < Minitest::Test
   SHA = "deadbeefcafe0000"
 
+  # Unscoped, a pass for one app would satisfy a rule that needs them all.
+  def test_an_oversized_checkout_change_md_denies_even_with_a_recorded_pass
+    write_change_md(admin_allowed: true)
+    base = ChangePolicy.for_repo(@root)
+    ChangeGateStore.new(SHA).record(scope: "all", status: "pass", project: "x", lanes: {}, report: "r")
+    File.write(File.join(@root, "CHANGE.md"), "x" * (ChangeFrontmatter::MAX_BYTES + 1))
+    event = { "tool_name" => "Bash", "tool_input" => { "command" => "gh pr merge 5 --squash" } }
+    io = StringIO.new
+    StubMergeGuard.new(event, root: @root, pr: [ "staging", SHA, "https://github.com/acme/widgets/pull/5" ], base_policy: base).emit(io)
+    assert_match(/ChangeFrontmatter::TooLarge.*fails closed/, io.string)
+  end
+
   def setup
     @home = Dir.mktmpdir
     @prev = Dir.home

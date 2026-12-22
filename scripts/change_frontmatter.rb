@@ -29,12 +29,15 @@ module ChangeFrontmatter
     raise TooLarge, "#{bytes} bytes is over the #{MAX_BYTES} byte limit" if bytes > MAX_BYTES
   end
 
-  def parse(text)
+  # `strict` raises on a YAML syntax error instead of reading it as empty.
+  def parse(text, strict: false)
     check_size!(text.to_s.bytesize)
     match = text.to_s.match(PATTERN)
     front = match && YAML.safe_load(match[1])
     front.is_a?(Hash) ? front : {}
   rescue Psych::SyntaxError
+    raise if strict
+
     {}
   end
 

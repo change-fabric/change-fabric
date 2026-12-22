@@ -182,9 +182,10 @@ module ChangeTrust
       else
                   registry.enabled_entries
       end
+      # One listing of the commit for every app: they share the snapshot root.
+      files = entries.empty? ? nil : ChangeTrustFiles::Source.at_ref(root, ref, entries.first.root)
       entries.each_with_object({}) do |entry, defs|
         prefix = registry.multi_app? ? "#{entry.name}/" : ''
-        files = ChangeTrustFiles::Source.at_ref(root, ref, entry.root)
         defs.merge!(step_definitions(entry.load(profile: profile), prefix: prefix, files: files))
       end
     end
@@ -212,9 +213,9 @@ module ChangeTrust
   def with_snapshot(root, ref)
     Dir.mktmpdir('cf-trust') do |dir|
       change_md = File.join(dir, 'CHANGE.md')
-      next yield(nil) unless write_blob(root, ref, 'CHANGE.md', change_md)
+      next yield(nil) if write_blobs(root, ref, [ 'CHANGE.md' ], dir).empty?
 
-      app_paths(change_md).each { |rel| write_blob(root, ref, rel, File.join(dir, rel)) }
+      write_blobs(root, ref, app_paths(change_md), dir)
       yield ChangeAppRegistry.load(change_md)
     end
   end
@@ -243,19 +244,15 @@ module ChangeTrust
         .reject { |rel| rel.empty? || rel.start_with?('/') || rel.split('/').include?('..') }
   end
 
-  # Raises on a file over the parser's size limit, so the snapshot reads as
-  # unloadable rather than as having no steps.
-  def write_blob(root, ref, rel, dest)
-    size, sized = Open3.capture2e('git', '-C', root, 'cat-file', '-s', "#{ref}:#{rel}")
-    return false unless sized.success?
-
-    ChangeFrontmatter.check_size!(Integer(size.strip, 10))
-    out, status = Open3.capture2e('git', '-C', root, 'show', "#{ref}:#{rel}")
-    return false unless status.success?
-
-    FileUtils.mkdir_p(File.dirname(dest))
-    File.write(dest, out)
-    true
+  # Writes each of `rels` that is a file at `ref` under `dir`. Raises on a file
+  # over the parser's size limit, so the snapshot reads as unloadable rather
+  # than as having no steps.
+  def write_blobs(root, ref, rels, dir)
+    specs = rels.to_h { |rel| [ "#{ref}:#{rel}", File.join(dir, rel) ] }
+    ChangeTrustFiles.blobs(root, specs.keys) { |size| ChangeFrontmatter.check_size!(size) }.each do |spec, body|
+      FileUtils.mkdir_p(File.dirname(specs[spec]))
+      File.binwrite(specs[spec], body)
+    end
   end
 
   # The base branch: the repo's default branch (origin/HEAD, else main), or

@@ -6,6 +6,7 @@ require 'open3'
 require_relative 'hook_event'
 require_relative 'change_policy'
 require_relative 'change_gate_check'
+require_relative 'change_pr_facts'
 require_relative 'change_tag_refs'
 require_relative 'guarded_command'
 require_relative 'change_release_store'
@@ -40,6 +41,10 @@ require_relative 'cf_project_identity'
 # from it - matching change_merge_guard.rb's own trigger (a real merge, not a
 # local commit). A repo with no CHANGE.md, or a CHANGE.md with no tag rules,
 # is entirely unaffected.
+#
+# The whole check, every tag in the push included, runs under one time budget
+# (the merge guard's), because a hook that times out does not block. When it
+# runs out the push is denied, governed or not: which one is then unknown.
 class ChangeTagGuard
   EVENT = 'PreToolUse'
 
@@ -50,15 +55,28 @@ class ChangeTagGuard
   def emit(io = $stdout)
     return if ENV['CF_ALLOW_UNGATED_MERGE'] == '1'
     return unless @event['tool_name'] == 'Bash'
-    return unless GuardedCommand.tag_push?(command) || GuardedCommand.release_create?(command)
+    return unless GuardedCommand.push?(command) || GuardedCommand.release_create?(command)
 
-    reason = violation
+    reason = bounded_violation
     io.puts(JSON.generate(deny(reason))) if reason
   rescue StandardError
     nil
   end
 
   private
+
+  def bounded_violation
+    within_budget do
+      violation
+    rescue StandardError
+      nil
+    end
+  rescue StandardError => e
+    "publishing this tag could not be checked (#{e.message}); the guard fails closed. #{ChangeGateCheck.escape_note}"
+  end
+
+  def within_budget(&) = ChangePrFacts.within(budget, &)
+  def budget = ChangePrFacts::Budget.new
 
   def command
     input = @event['tool_input']
@@ -71,8 +89,8 @@ class ChangeTagGuard
   # check.
   def violation
     root = repo_root or return nil
-    refs = ChangeTagRefs.for_command(command, root)
-    return nil if refs.empty?
+    refs, unexpandable = published_refs(root)
+    return nil if refs.empty? && !unexpandable
 
     source = policy_source(root)
     return ambiguous_violation(root) if source == :ambiguous
@@ -83,11 +101,23 @@ class ChangeTagGuard
     return unreadable_violation(root, trunk) if policy == :unreadable
     return nil if policy.nil?
     return nil if policy.protected_tag_patterns.empty?
+    return unexpandable_violation(unexpandable) if unexpandable
 
     @source = source
     @root = root
     reasons = refs.flat_map { |tag, sha| tag_violations(policy, tag, sha, root) }
     reasons.empty? ? nil : reasons.join(' ')
+  end
+
+  # [the [tag, sha] pairs the command publishes, why they cannot be listed or nil].
+  def published_refs(root)
+    [ ChangeTagRefs.for_command(command, root), nil ]
+  rescue ChangeTagRefs::Unexpandable => e
+    [ [], e.message ]
+  end
+
+  def unexpandable_violation(problem)
+    "this push may publish protected tags the guard cannot list: #{problem}. #{ChangeGateCheck.escape_note}"
   end
 
   # The repository this command publishes the tag to, resolved by
@@ -112,7 +142,7 @@ class ChangeTagGuard
     --no-recurse-submodules --force-with-lease --no-force-with-lease -4 -6 --ipv4 --ipv6
     --progress --no-progress
   ].freeze
-  PUSH_VALUE_OPTIONS = %w[-o --push-option --repo --receive-pack --exec].freeze
+  PUSH_VALUE_OPTIONS = ChangeTagRefs::VALUE_OPTIONS
   PUSH_EQUALS_OPTIONS = %w[
     --push-option --repo --receive-pack --exec --signed --force-with-lease --recurse-submodules
   ].freeze
@@ -214,7 +244,8 @@ class ChangeTagGuard
   def broken_violation(trunk)
     "publishing this tag is gated: the default branch's ('#{trunk}') CHANGE.md is over the " \
       "#{ChangeFrontmatter::MAX_BYTES / 1024} KB limit or does not parse, so its tag rules are unknown and this guard " \
-      "fails closed. #{ChangeGateCheck.escape_note}"
+      "fails closed. No phone approval verifies against it: a human merges the PR that repairs it on GitHub, or from a " \
+      "session started with CF_ALLOW_UNGATED_MERGE=1 exported (RELEASING.md, Recovery)."
   end
 
   # Here it is unknown whether the default branch has a CHANGE.md at all.
@@ -228,9 +259,9 @@ class ChangeTagGuard
 
   # Every tag rule matching this tag must independently be satisfied (the
   # platform's fail-closed reading for overlapping patterns, ChangePolicy's
-  # own doc comment on #tag_rules_for). For each matching rule, the gate check
-  # is asked first; a rule that already fails the gate does not also need its
-  # ancestor/prior-tag conditions spelled out in the same deny.
+  # own doc comment on #tag_rules_for). For each matching rule, the
+  # first condition that fails is the one the deny names; the gate check goes
+  # last, since it alone parses the tagged commit's files.
   def tag_violations(policy, tag, sha, root)
     rules = policy.tag_rules_for(tag)
     return [] if rules.empty?
@@ -313,9 +344,9 @@ class ChangeTagGuard
   def proof_store = ApprovalConsole::LocalStore.new
 
   def rule_violation(policy, tag, rule, sha, root)
-    gate_violation(policy, tag, rule, sha, root) ||
-      ancestor_violation(policy, tag, rule, sha, root) ||
-      prior_tag_violation(policy, tag, rule, sha, root)
+    ancestor_violation(policy, tag, rule, sha, root) ||
+      prior_tag_violation(policy, tag, rule, sha, root) ||
+      gate_violation(policy, tag, rule, sha, root)
   end
 
   # Shared gate check: a comprehensive cf:change run must have passed for the
@@ -374,13 +405,13 @@ class ChangeTagGuard
   end
 
   # The branch as the destination repository has it (fetched through the
-  # same ChangePolicy::Source as the policy), else the local branch.
+  # same ChangePolicy::Source as the policy), else the local branch. Fetched
+  # once per run, however many tags ask.
   def resolve_branch_ref(branch, root)
-    fetched = @source&.fetch(branch)
-    return fetched if fetched
-    return branch if ref_exists?(branch, root)
-
-    nil
+    @branch_refs ||= {}
+    @branch_refs.fetch(branch) do
+      @branch_refs[branch] = @source&.fetch(branch) || (branch if ref_exists?(branch, root))
+    end
   end
 
   def ref_exists?(ref, root)

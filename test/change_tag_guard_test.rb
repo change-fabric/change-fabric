@@ -33,6 +33,9 @@ class StubTagGuard < ChangeTagGuard
   def proof_store = @stub_proof_store || super
 
   def repo_root = @root
+  # In process, so a test can watch what the check calls; ForkedTagGuard keeps
+  # the real child process.
+  def within_budget = yield
 
   def default_branch(_source)
     "main"
@@ -43,6 +46,20 @@ class StubTagGuard < ChangeTagGuard
 
     @stub_base_policy
   end
+end
+
+class ForkedTagGuard < StubTagGuard
+  def initialize(event, seconds: ChangePrFacts::DEADLINE, check: nil, **)
+    super(event, **)
+    @seconds = seconds
+    @check = check
+  end
+
+  private
+
+  def budget = ChangePrFacts::Budget.new(@seconds)
+  def within_budget(&) = ChangePrFacts.within(budget, &)
+  def violation = @check ? @check.call : super
 end
 
 class ChangeTagGuardTest < Minitest::Test
@@ -465,6 +482,16 @@ class ChangeTagGuardTest < Minitest::Test
     assert_equal "deny", decision
   end
 
+  def test_a_push_beside_a_release_is_checked_too
+    write_change_md(BASIC_POLICY)
+    git("branch", "feat")
+    git("tag", "staging/v1.0.0")
+    verdict, reason = decision("git push origin staging/v1.0.0 && gh release create nightly")
+    assert_equal "deny", verdict
+    assert_match(%r{publishing tag 'staging/v1.0.0'}, reason)
+    assert_nil decision("git push origin feat && gh release create nightly")
+  end
+
   ANCESTOR_POLICY = <<~YAML
     change_policy:
       promotion:
@@ -583,14 +610,20 @@ class ChangeTagGuardTest < Minitest::Test
   def test_a_broken_default_branch_change_md_denies_with_the_local_file_deleted
     oversized = "---\nchange_policy: {}\n---\n#{'x' * ChangeFrontmatter::MAX_BYTES}\n"
     unparseable = "---\nchange_policy:\n  since: 2026-01-01\n---\n\nbody\n"
-    [ oversized, unparseable ].each_with_index do |text, index|
+    syntax_error = "---\nchange_policy: [ x\n---\n\nbody\n"
+    # The merge path reads the last one as an empty policy: no approver is
+    # listed, so the repair cannot be tapped through (RELEASING.md, Recovery).
+    assert_empty ChangePolicy.for_pr_base(Struct.new(:change_md).new(syntax_error), "main").approvers
+    [ oversized, unparseable, syntax_error ].each_with_index do |text, index|
       File.write(File.join(@repo, "CHANGE.md"), text)
       git("add", "CHANGE.md")
       git("commit", "-q", "-m", "broken #{index}")
       git("push", "-q", "origin", "HEAD:main")
       git("tag", "staging/v1.0.#{index}")
       FileUtils.rm_f(File.join(@repo, "CHANGE.md"))
-      assert_equal "deny", stubbed_decision("git push origin staging/v1.0.#{index}", base_policy: :same_as_root)
+      verdict, reason = decision("git push origin staging/v1.0.#{index}")
+      assert_equal "deny", verdict
+      assert_match(/a human merges the PR that repairs it on GitHub.*CF_ALLOW_UNGATED_MERGE=1/, reason)
     end
   end
 
@@ -611,6 +644,54 @@ class ChangeTagGuardTest < Minitest::Test
     assert_nil stubbed_decision("git push origin staging/v1.0.0", base_policy: :same_as_root)
     File.write(File.join(@repo, "CHANGE.md"), "x" * (ChangeFrontmatter::MAX_BYTES + 1))
     assert_equal "deny", stubbed_decision("git push origin staging/v1.0.0", base_policy: :same_as_root)
+  end
+
+  # --- the time budget -------------------------------------------------------
+
+  def forked_reason(command, **)
+    io = StringIO.new
+    ForkedTagGuard.new({ "tool_name" => "Bash", "tool_input" => { "command" => command } }, root: @repo, **).emit(io)
+    io.string.empty? ? nil : JSON.parse(io.string).dig("hookSpecificOutput", "permissionDecisionReason")
+  end
+
+  def test_the_budgeted_child_returns_the_same_verdicts
+    write_change_md(BASIC_POLICY)
+    git("tag", "staging/v1.0.0")
+    assert_match(/no passing the 'staging' profile cf:change run/, forked_reason("git push origin staging/v1.0.0"))
+    record_pass(profile: "staging")
+    assert_nil forked_reason("git push origin staging/v1.0.0")
+  end
+
+  def test_a_check_that_outlives_the_budget_is_killed_and_denied
+    start = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    reason = forked_reason("git push origin v1", seconds: 0.5, check: -> { system("sleep", "30") && nil })
+    assert_match(/did not finish within its time budget.*fails closed/, reason)
+    assert_operator Process.clock_gettime(Process::CLOCK_MONOTONIC) - start, :<, 10
+  end
+
+  def test_a_check_that_dies_without_an_answer_is_denied
+    assert_match(/ended without an answer/, forked_reason("git push origin v1", check: -> { Process.kill("KILL", Process.pid) }))
+  end
+
+  def test_a_tag_off_the_trunk_is_denied_before_its_files_are_read
+    write_change_md(ANCESTOR_POLICY)
+    git("checkout", "-q", "-b", "side")
+    git("commit", "-q", "--allow-empty", "-m", "side")
+    git("tag", "production/v1.0.0")
+    assert_match(/is not an ancestor of 'main'/, decision("git push origin production/v1.0.0").last)
+  end
+
+  def test_a_wildcard_push_is_checked_and_one_that_cannot_be_expanded_is_denied
+    git("tag", "staging/v1.0.0")
+    assert_nil decision("git push origin \"refs/tags/$X*\"")
+    assert_nil decision("git tag v9 && git push origin v9")
+    write_change_md(BASIC_POLICY)
+    assert_match(/Create the tag in a separate command first/, decision("git tag v9 && git push origin v9").last)
+    assert_match(/no passing/, decision("git push origin 'refs/tags/*'").last)
+    assert_match(/cannot be expanded/, decision("git push origin \"refs/tags/$X*\"").last)
+    assert_nil decision("git push")
+    git("config", "remote.origin.push", "refs/tags/*")
+    assert_equal "deny", decision("git push").first
   end
 
   def test_trunk_without_a_change_md_at_all_pushes_tags_freely

@@ -89,6 +89,12 @@ git describe --tags --match 'skills/v*'
 
    ```
    git tag -a spec/vX.Y.Z -m spec/vX.Y.Z
+   ```
+
+   Then, as a separate command (the tag guard denies a push in the command that
+   creates its tag):
+
+   ```
    git push origin spec/vX.Y.Z
    ```
 
@@ -108,6 +114,12 @@ git describe --tags --match 'skills/v*'
 
    ```
    git tag -a "site/v$(tr -d '[:space:]' < site/VERSION)" -m "site/v$(tr -d '[:space:]' < site/VERSION)"
+   ```
+
+   Then, as a separate command (the tag guard denies a push in the command that
+   creates its tag):
+
+   ```
    git push origin "site/v$(tr -d '[:space:]' < site/VERSION)"
    ```
 
@@ -144,6 +156,12 @@ toolkit, the platform app has no version file, so the tag is the version.
 
    ```
    git tag -a app/vX.Y.Z -m app/vX.Y.Z
+   ```
+
+   Then, as a separate command (the tag guard denies a push in the command that
+   creates its tag):
+
+   ```
    git push origin app/vX.Y.Z
    ```
 
@@ -173,6 +191,12 @@ and lint lane runs.
 
    ```
    git tag -a image/vX.Y.Z -m image/vX.Y.Z
+   ```
+
+   Then, as a separate command (the tag guard denies a push in the command that
+   creates its tag):
+
+   ```
    git push origin image/vX.Y.Z
    ```
 
@@ -255,11 +279,11 @@ spec 0.41.0; an older one refuses every approval once `approvers` is set.
    `default` is reserved for `approval_pins` and cannot be an `id`.
    The tag and force-push guards also deny while `CHANGE.md` is over 256 KB.
 
-Recovery: if a broken approver list still reaches the default branch (a direct
-push, or a merge outside the guard), no phone approval verifies, so the fix
-cannot be tapped through. A human opens the PR that repairs `change_policy` and
+Recovery: if a broken approver list, or a `CHANGE.md` with a YAML syntax error,
+still reaches the default branch (a direct push, or a merge outside the guard), no phone approval verifies, so the fix
+cannot be tapped through. A human opens the PR that repairs `CHANGE.md` and
 merges it on GitHub, or from a session started with `CF_ALLOW_UNGATED_MERGE=1`
-exported.
+exported. The tag guard denies every tag push until the repair is merged.
 
 A machine enrolled on several listed consoles uses its default console when that
 is listed; otherwise `request`, `status`, `sync`, `preflight` and the `--remote`

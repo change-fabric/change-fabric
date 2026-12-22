@@ -89,12 +89,12 @@ class ChangePolicy
   # vantage point, so there is no risk of an agent's bad edit wedging the
   # gate, and a caller is better served failing closed on it like any other
   # read it cannot trust.
-  def self.for_ref(root, ref)
+  def self.for_ref(root, ref, strict: false)
     commit = resolve_commit(root, ref)
     return nil unless change_md_in_tree?(root, commit)
 
     out, ok, err = git_show_change_md(root, commit)
-    return parse_ref_policy(out, ref) if ok
+    return parse_ref_policy(out, ref, strict: strict) if ok
 
     raise Broken, "cannot read CHANGE.md at #{ref} in #{root}: #{err.strip}"
   end
@@ -198,8 +198,11 @@ class ChangePolicy
     text && parse_ref_policy(text, "#{base}:CHANGE.md")
   end
 
-  def self.parse_ref_policy(out, ref)
-    front = ChangeFrontmatter.parse(out)
+  # `strict` also refuses a YAML syntax error. The merge and approval paths leave
+  # it off and read one as an empty policy. That lists no approver, so the PR
+  # that repairs it cannot be tapped through: see Recovery in RELEASING.md.
+  def self.parse_ref_policy(out, ref, strict: false)
+    front = ChangeFrontmatter.parse(out, strict: strict)
     new(front['change_policy'], "#{ref}:CHANGE.md", app_configs: registered_app_configs(front['change_config']))
   rescue StandardError => e
     raise Broken, "cannot parse CHANGE.md at #{ref}: #{e.class}: #{e.message}"
@@ -729,11 +732,12 @@ class ChangePolicy
     end
 
     # The policy at `branch` of this source: a ChangePolicy, nil (ungoverned
-    # there), or Unreadable when the fetch or the read fails.
+    # there), or Unreadable when the fetch or the read fails. Only the tag guard
+    # reads through here, so a YAML syntax error is Broken, not an empty policy.
     def policy(branch)
       ref = fetch(branch) or raise Unreadable, "cannot fetch #{branch} from #{@remote}"
 
-      ChangePolicy.for_ref(@root, ref)
+      ChangePolicy.for_ref(@root, ref, strict: true)
     end
 
     private

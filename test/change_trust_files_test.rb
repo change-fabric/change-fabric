@@ -58,6 +58,34 @@ class ChangeTrustFilesTest < Minitest::Test
     sha
   end
 
+  # A path, a directory, a missing path and a name git would read as two.
+  def test_blobs_reads_only_files_and_checks_the_size_first
+    sha = commit("scripts/a b.sh" => "one\n", "bin" => "\xFF\x00\n", "scripts\r" => "cr\n")
+    names = [ "#{sha}:scripts/a b.sh", "#{sha}:scripts", "#{sha}:nope", "#{sha}:x\n#{sha}:bin", "#{sha}:bin", "#{sha}:bin\r" ]
+    found = ChangeTrustFiles.blobs(@repo, names)
+    assert_equal({ names[0] => "one\n".b, names[4] => "\xFF\x00\n".b }, found)
+    assert_raises(ChangeFrontmatter::TooLarge) do
+      ChangeTrustFiles.blobs(@repo, names) { |size| raise ChangeFrontmatter::TooLarge if size > 3 }
+    end
+  end
+
+  def test_symlinks_at_a_ref_are_read_through_one_process
+    FileUtils.mkdir_p(File.join(@repo, "links"))
+    20.times { |i| File.symlink("../target#{i}", File.join(@repo, "links", "l#{i}")) }
+    source = ChangeTrustFiles::Source.at_ref(@repo, commit("a" => "a"), @repo)
+    calls = 0
+    real = Open3.method(:popen2)
+    Open3.define_singleton_method(:popen2) do |*args, **opts, &block|
+      calls += 1 if args.include?("--batch")
+      real.call(*args, **opts, &block)
+    end
+    assert_equal "../target7", source.link_target("links/l7")
+    assert_equal 20, source.links.size
+    assert_equal 1, calls
+  ensure
+    Open3.define_singleton_method(:popen2, real)
+  end
+
   def cover(entry) = ChangeTrustFiles.cover(entry, ChangeTrustFiles::Source.working_tree(@repo))
 
   def verdict_for(sha)

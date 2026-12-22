@@ -461,6 +461,35 @@ module ChangePrFacts
     end
   end
 
+  # The block's value, computed in a forked child that is killed with its whole
+  # process group when `budget` runs out: unlike a Ruby timeout this also stops
+  # a C parser. Raises Unreadable then, or when the child ends with no value.
+  # The value must marshal; anything the block changes in memory is lost.
+  def within(budget)
+    reader, writer = IO.pipe(binmode: true)
+    pid = fork do
+      Process.setpgid(0, 0)
+      reader.close
+      writer.write(Marshal.dump(yield))
+      writer.close
+    ensure
+      exit!(0)
+    end
+    writer.close
+    value = Thread.new { reader.read }
+    raise TimedOut, 'the check did not finish within its time budget' unless value.join(budget.left)
+    raise Unreadable, 'the check ended without an answer' if value.value.empty?
+
+    Marshal.load(value.value)
+  ensure
+    if pid
+      kill_group(pid)
+      Process.wait(pid)
+    end
+    value&.join(READER_GRACE)
+    [ reader, writer ].compact.each(&:close)
+  end
+
   # Kills the child's whole process group (it was started with pgroup: true), so
   # a grandchild such as git-remote-https cannot keep the output pipes open.
   def kill_group(pid)
