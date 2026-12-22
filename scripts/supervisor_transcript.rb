@@ -21,6 +21,8 @@ class SupervisorTranscript
   EXCERPT_ENTRIES = 8
   EXCERPT_BYTES = 8 * 1024
   AGENT_ID = /\A[\w-]+\z/
+  # Esc fires no hook; Claude Code writes one of these as the last message.
+  INTERRUPTED = [ '[Request interrupted by user]', '[Request interrupted by user for tool use]' ].freeze
 
   def initialize(session:, agent_id:, root: File.join(Dir.home, '.claude', 'projects'))
     @session = session.to_s
@@ -48,6 +50,16 @@ class SupervisorTranscript
     messages.map { |entry| Time.iso8601(entry['timestamp']) }.max || raise(Unreadable, 'no messages in tail')
   rescue ArgumentError, TypeError
     raise Unreadable, 'bad timestamp'
+  end
+
+  # Whether the user stopped the agent and nothing was written since.
+  def interrupted?
+    last = messages.last or return false
+    content = last.dig('message', 'content')
+    texts = content.is_a?(Array) ? content.grep(Hash).map { |block| block['text'] } : [ content ]
+    last['type'] == 'user' && texts.any? { |text| INTERRUPTED.include?(text) }
+  rescue Unreadable, TypeError
+    false
   end
 
   # Whether a stall of `agent` (its stamp hook entry) is real: [verdict, last

@@ -129,7 +129,8 @@ class PulseStamp
     stamp_tool(pulse) if @name == 'PostToolUse'
     trigger = engage_trigger(pulse)
     pulse['detected_trigger'] ||= { 'trigger' => trigger, 'at' => iso } if trigger
-    PulseStore.new(@session).write_agents(pulse['agents']) if pulse['detected_trigger']
+    # Engaged or not: the supervisor scan covers ordinary sessions too.
+    PulseStore.new(@session).write_agents(pulse['agents']) if pulse['agents'].is_a?(Hash)
   end
 
   # Per-agent liveness for the stall check. An agent start, a tool start and a

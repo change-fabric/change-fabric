@@ -222,11 +222,18 @@ class SupervisorScan
     file = File.join(Pulse.session_dir(session.id), 'pulse_agents.json')
     return [] unless File.exist?(file)
 
-    agents = read_hash(file)
+    agents = read_hash(file).reject { |id, agent| interrupted?(session, id, agent) }
     agents.filter_map { |id, agent| check_agent(session, id, agent, agents) }
   rescue StandardError => e
     @unknown_sessions << session.id
     [ unreadable(session.id, 'pulse_agents', session.project, reason: e.class.name).merge('pid' => session.pid) ]
+  end
+
+  # Only an entry over its limit costs a read.
+  def interrupted?(session, id, agent)
+    SupervisorCore.stalled?(agent, @now) && SupervisorTranscript.new(session: session.id, agent_id: id).interrupted?
+  rescue SupervisorCore::Unreadable
+    false # check_agent reports it
   end
 
   # The main agent counts only when a call of its own hangs with no subagent
@@ -348,12 +355,15 @@ class SupervisorScan
   end
 
   # A mail that is owed stays due until SNS takes it, also when a waiter has
-  # come and spoken since. A hung main call is always mailed, and once: no
-  # waiter will ever ack it.
+  # come and spoken since. A problem is mailed once, so a false one cannot fill
+  # a day. A hung main call is always mailed: no waiter speaks for it.
   def mail_due?(entry)
     return false if entry['resolved_at']
 
-    SupervisorAlerts.mail_waits?(entry) || (!entry['acked_at'] && (main_stall?(entry) || !heard?(entry['session'])))
+    return true if SupervisorAlerts.mail_waits?(entry)
+    return false if entry.dig('mail', 'sent_at')
+
+    !entry['acked_at'] && (main_stall?(entry) || !heard?(entry['session']))
   end
 
   def send_mail(entry, left)

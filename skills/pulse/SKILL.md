@@ -315,13 +315,16 @@ and `/cf:pulse on` runs it with `on`. Opt-out works after activation too.
 
 ## Supervisor scan (optional, macOS)
 
-A launchd job scans every live session once every 5 minutes and exits. It
+A launchd job scans every live session, engaged by pulse or not, once every 5
+minutes and exits. It
 alerts on an agent with no progress for 15 minutes (45 with a tool call in
 flight), after checking its transcript, and on session state it cannot read.
 The session's waiter speaks the alert. With no waiter, or one that may not speak
 (a question or permission prompt is open, or its 5 wakes are used up), and once
-for a hung call of the main agent, it sends an email that names only the project, the problem kind and the time, at most one per session
-and kind every 55 minutes. After the machine slept, quiet time counts from the
+for a hung call of the main agent, it sends an email that names only
+the project, the problem kind and the time: one per problem, and at most one per
+session and kind every 55 minutes. An agent or call stopped with Esc is not a
+stall. After the machine slept, quiet time counts from the
 first scan. The stall judge gets 30 seconds in all per scan and is not asked again
 after an outage; those alerts go out unjudged. A scan is stopped after 2
 minutes; its emails share 45 seconds, and what does not fit waits for the next.

@@ -4,6 +4,7 @@ require_relative "pulse_helper"
 require "open3"
 require "rbconfig"
 require_relative "../scripts/supervisor_scan"
+require_relative "../scripts/pulse_stamp"
 
 class SupervisorScanTest < Minitest::Test
   include PulseHome
@@ -68,6 +69,101 @@ class SupervisorScanTest < Minitest::Test
     assert_equal [ 1, 0, [], [] ], row.values_at("sessions", "problems", "sent", "notify")
     assert_equal row, JSON.parse(File.readlines(File.join(SupervisorAlerts.root, "scan.log.jsonl")).last)
     assert_empty lines
+  end
+
+  # Through the real hook, in a session with no Workflow, one agent at most and
+  # no away mode, so pulse never engages.
+  def hook(name, minute, **extra)
+    @record ||= CfState.new(host: "claude", project: @home, session_id: @session, root: CfState.root(home: @home), home: @home).update({ "mode" => "merge-ready" })
+    event = { "hook_event_name" => name, "session_id" => @session, "cwd" => @home }.merge(extra.transform_keys(&:to_s))
+    PulseStamp.new(event, home: @home, now: t(minute), activated: true, bin: @home).call
+  end
+
+  def test_an_ordinary_session_has_its_hung_main_call_reported
+    hook("UserPromptSubmit", 0, prompt: "go")
+    hook("PreToolUse", 0, tool_name: "Bash", tool_use_id: "b1", tool_input: { "command" => "x" })
+    assert_equal 0, scan(40)["problems"]
+    assert_equal 1, scan(61)["problems"]
+    assert_equal [ %w[stall main] ], @mails.map { |mail| mail.values_at("kind", "subject") }
+  end
+
+  def test_an_ordinary_session_has_its_only_stalled_agent_reported
+    hook("SubagentStart", 0, agent_id: "a1", agent_type: "Explore")
+    transcript(0)
+    assert_equal 1, scan(16)["problems"]
+    assert_equal [ %w[stall a1] ], @mails.map { |mail| mail.values_at("kind", "subject") }
+  end
+
+  # Esc fires no hook: the interrupt shows only as the transcript's last message.
+  INTERRUPTS = [ "[Request interrupted by user]", "[Request interrupted by user for tool use]" ].freeze
+
+  def main_transcript(*texts)
+    path = File.join(@home, ".claude", "projects", "-work-demo", "#{@session}.jsonl")
+    FileUtils.mkdir_p(File.dirname(path))
+    File.write(path, texts.map { |text| "#{JSON.generate("type" => "user", "timestamp" => t(1).iso8601(3), "message" => { "content" => [ { "type" => "text", "text" => text } ] })}\n" }.join)
+  end
+
+  def test_state_that_stays_unreadable_is_mailed_once_until_it_clears
+    agents("{bad")
+    (0..200).step(5) { |minute| scan(minute) }
+    assert_equal 1, @mails.size
+    agents({})
+    scan(205)
+    agents("{bad")
+    scan(210)
+    assert_equal 2, @mails.size
+  end
+
+  def test_an_interrupted_agent_left_alone_sends_no_mail
+    INTERRUPTS.each do |text|
+      agents("a1" => agent(0))
+      transcript(0, text: [ { "type" => "text", "text" => text } ])
+      assert_equal 0, scan(20)["problems"], text
+    end
+    assert_empty @mails
+  end
+
+  def test_an_interrupted_main_call_left_alone_sends_no_mail
+    agents("main" => agent(0, in_flight: true))
+    INTERRUPTS.each do |text|
+      main_transcript(text)
+      assert_equal 0, scan(61)["problems"], text
+    end
+    main_transcript(INTERRUPTS.first, "carry on")
+    assert_equal 1, scan(66)["problems"]
+  end
+
+  def test_an_interrupted_agent_does_not_hide_a_hung_main_call
+    agents("main" => agent(1, in_flight: true), "a1" => agent(0))
+    transcript(0, text: INTERRUPTS.first)
+    scan(61)
+    assert_equal [ %w[stall main] ], @mails.map { |mail| mail.values_at("kind", "subject") }
+  end
+
+  def test_an_agent_that_only_quotes_the_interrupt_text_is_still_reported
+    agents("a1" => agent(0))
+    transcript(0, text: "It printed #{INTERRUPTS.first} and went on")
+    assert_equal 1, scan(20)["problems"]
+  end
+
+  def test_a_stalled_agent_no_waiter_speaks_for_is_mailed_once
+    stall
+    (16..400).step(5) { |minute| scan(minute) }
+    assert_equal 1, @mails.size
+    assert_operator lines.size, :>, 1, "a waiter that comes later still hears of it"
+    stall(at: 401)
+    scan(420)
+    assert_equal 2, @mails.size, "a new stall is a new mail"
+  end
+
+  def test_an_ordinary_session_that_finished_its_call_or_did_nothing_is_quiet
+    hook("SubagentStop", 0, agent_id: "", agent_type: "")
+    assert_equal 0, scan(1)["problems"]
+    hook("PreToolUse", 2, tool_name: "Bash", tool_use_id: "b1", tool_input: { "command" => "x" })
+    hook("PostToolUse", 3, tool_name: "Bash", tool_use_id: "b1", tool_input: { "command" => "x" })
+    hook("Stop", 4, background_tasks: [], session_crons: [])
+    assert_equal 0, scan(70)["problems"]
+    assert_empty @mails
   end
 
   def test_a_stall_writes_one_alert_line
@@ -332,6 +428,7 @@ class SupervisorScanTest < Minitest::Test
       waiting.stamp("hook_event_name" => "Stop")
       assert_empty scan(17)["notify"]
       SupervisorWait::Wakes::CAP.times { SupervisorWait::Wakes.new(@session).record(t(17)) }
+      stall(at: 1)
       assert_equal 1, scan(18)["notify"].size, "the wake cap is reached"
     end
   end
@@ -552,16 +649,16 @@ class SupervisorScanTest < Minitest::Test
     assert_empty failed
   end
 
-  def test_a_rate_limited_alert_waits_and_is_first_when_the_limit_ends
+  def test_a_rate_limited_alert_waits_and_goes_out_when_the_limit_ends
     agents("a1" => agent(0), "a2" => agent(0))
     results = %w[sent rate_limited]
     @notify = ->(entry, **) { @mails << entry["subject"] and results.shift || "sent" }
     scan(16)
     assert_equal 1, SupervisorAlerts.waiting_mail.size
-    first, second = @mails
+    held = @mails.last
     @mails.clear
     scan(21)
-    assert_equal [ second, first ], @mails
+    assert_equal [ held ], @mails
   end
 
   # --- what counts as a successful scan ---
