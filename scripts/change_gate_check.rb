@@ -7,6 +7,7 @@ require_relative 'cf_project_identity'
 require_relative 'approval_console/proof_check'
 require_relative 'change_gate_store'
 require_relative 'change_override_store'
+require_relative 'change_pr_facts'
 require_relative 'change_trust'
 
 # The one question both release gates ask, extracted so `change_merge_guard.rb`
@@ -23,7 +24,11 @@ class ChangeGateCheck
   # `proof_level` is change_policy.require_approval_proof: 'local', 'remote',
   # or nil for the compatibility window (a missing proof only warns). An
   # invalid proof is refused at every level.
-  def initialize(sha:, profile:, apps: nil, root: nil, proof_level: nil, proof_store: nil, proof_approvers: nil, scope: nil)
+  #
+  # `budget` (a ChangePrFacts::Budget) bounds the snapshot reads and parses; when
+  # it runs out the check raises, so the guard denies.
+  def initialize(sha:, profile:, apps: nil, root: nil, proof_level: nil, proof_store: nil, proof_approvers: nil, scope: nil, budget: nil)
+    @budget = budget
     @sha = sha
     @scope = scope
     @profile = profile
@@ -52,8 +57,12 @@ class ChangeGateCheck
   def trust_problem
     return @trust_problem if defined?(@trust_problem)
 
-    @trust_problem = @root && (ChangeTrust.record_problem(root: @root, sha: @sha, record: store.read,
-                                                          profile: @profile, apps: @apps) || approval_proof_problem)
+    @trust_problem = @root && (record_problem || approval_proof_problem)
+  end
+
+  def record_problem
+    check = -> { ChangeTrust.record_problem(root: @root, sha: @sha, record: store.read, profile: @profile, apps: @apps) }
+    @budget ? ChangePrFacts.within(@budget, &check) : check.call
   end
 
   # nil, or why a step approval recorded for this sha has a proof that does

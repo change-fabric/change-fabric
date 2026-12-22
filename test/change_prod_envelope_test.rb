@@ -112,6 +112,8 @@ class ChangeProdEnvelopeTest < Minitest::Test
       File.write(path, "no frontmatter at all")
       assert_invalid(/holds no config|cannot read/) { Envelope.load_config(path) }
       assert_invalid(/cannot read config/) { Envelope.load_config(File.join(dir, "missing.yml")) }
+      File.write(path, "---\nchange_config:\n  x: 1\n---\n#{'x' * ChangeFrontmatter::MAX_BYTES}")
+      assert_invalid(/cannot read config.*over the \d+ byte limit/) { Envelope.load_config(path) }
     end
   end
 

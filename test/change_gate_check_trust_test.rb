@@ -63,6 +63,15 @@ class ChangeGateCheckTrustTest < Minitest::Test
     assert_match(/predates step trust/, check.trust_clause)
   end
 
+  def test_the_snapshot_reads_run_under_the_guards_budget
+    sha = commit("docker compose up -d")
+    GitFixture.git(@repo, "update-ref", "refs/remotes/origin/main", sha)
+    record_pass(sha, trust: trust_for(sha))
+    check = ->(seconds) { ChangeGateCheck.new(sha: sha, profile: nil, root: @repo, budget: ChangePrFacts::Budget.new(seconds)) }
+    assert check.call(30).satisfied?
+    assert_raises(ChangePrFacts::TimedOut) { check.call(0).satisfied? }
+  end
+
   def test_a_pass_with_a_matching_trust_block_is_satisfied
     sha = commit("docker compose up -d")
     GitFixture.git(@repo, "update-ref", "refs/remotes/origin/main", sha)

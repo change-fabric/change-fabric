@@ -3,6 +3,7 @@
 require_relative "test_helpers"
 require "open3"
 require_relative "../install"
+require_relative "../scripts/change_pr_facts"
 require_relative "../scripts/hook_event"
 require_relative "../scripts/review_stage1"
 
@@ -74,11 +75,16 @@ class InstallMatchersTest < Minitest::Test
     end
   end
 
-  def test_only_the_review_gate_carries_a_hook_timeout_for_its_stage_one_checks
+  def test_only_the_review_gate_and_the_release_guards_carry_a_hook_timeout
     gate = groups_for("PreToolUse", "review_gate").first["hooks"].first
     assert_operator gate["timeout"], :>=, 3 * ReviewStage1::DEFAULT_TIMEOUT
+    %w[change_merge_guard change_tag_guard].each do |guard|
+      timeout = groups_for("PreToolUse", guard).first["hooks"].first["timeout"]
+      assert_equal 120, timeout
+      assert_operator timeout, :>, 2 * ChangePrFacts::DEADLINE
+    end
     tool_hooks = @settings.values_at("PreToolUse", "PostToolUse").compact.flatten.flat_map { |group| group["hooks"] }
-    others = tool_hooks.reject { |hook| hook["command"].end_with?("/review_gate.rb") || hook["command"].match?(/cf_host_hook|pulse_stamp|supervisor_wait/) }
+    others = tool_hooks.reject { |hook| hook["command"].match?(%r{/(review_gate|change_merge_guard|change_tag_guard)\.rb\z}) || hook["command"].match?(/cf_host_hook|pulse_stamp|supervisor_wait/) }
     assert_empty others.select { |hook| hook.key?("timeout") }
   end
 

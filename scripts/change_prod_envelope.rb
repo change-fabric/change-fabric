@@ -45,7 +45,7 @@ module ChangeProdEnvelope
     raise Invalid, "#{path} holds no config" unless data.is_a?(Hash) && !data.empty?
 
     data
-  rescue SystemCallError, Psych::Exception => e
+  rescue SystemCallError, Psych::Exception, ChangeFrontmatter::TooLarge => e
     raise Invalid, "cannot read config #{path}: #{e.message}"
   end
 

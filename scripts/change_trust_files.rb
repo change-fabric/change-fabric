@@ -40,13 +40,16 @@ module ChangeTrustFiles
 
     def size(rel) = listing[rel]
 
-    # A symlink reads as its target path, as git stores it, so the working
-    # tree and a snapshot hash it the same way.
-    def read(rel)
-      return tree_read(rel) unless @ref
+    # { rel => content }, a file that cannot be read left out. A symlink reads as
+    # its target path, as git stores it, so the working tree and a snapshot
+    # hash it the same way.
+    def read_all(rels)
+      return rels.to_h { |rel| [ rel, tree_read(rel) ] } unless @ref
 
-      out, status = Open3.capture2('git', '-C', @git_root, 'cat-file', 'blob', "#{@ref}:#{rel}", binmode: true)
-      status.success? ? out : nil
+      listing
+      oids = rels.to_h { |rel| [ rel, @oids[rel] ] }.compact
+      bodies = ChangeTrustFiles.blobs(@git_root, oids.values)
+      oids.transform_values { |oid| bodies[oid] }.compact
     end
 
     # The stored target of a symlink, nil for a regular file. Filled while
@@ -81,18 +84,24 @@ module ChangeTrustFiles
     end
 
     def ref_listing
+      @oids = {}
       out, status = Open3.capture2('git', '-C', @git_root, 'ls-tree', '-r', '-l', '-z', @ref)
       return {} unless status.success?
 
-      out.split("\0").each_with_object({}) do |line, files|
+      links = []
+      files = out.split("\0").each_with_object({}) do |line, sizes|
         meta, rel = line.split("\t", 2)
-        mode, type, _obj, size = meta.split
+        mode, type, oid, size = meta.split
         @gitlinks_found << rel if type == 'commit'
         next unless type == 'blob'
 
-        files[rel] = size.to_i
-        @links_found[rel] = read(rel).to_s if mode == '120000'
+        sizes[rel] = size.to_i
+        @oids[rel] = oid
+        links << rel if mode == '120000'
       end
+      bodies = ChangeTrustFiles.blobs(@git_root, @oids.values_at(*links))
+      links.each { |rel| @links_found[rel] = bodies[@oids[rel]].to_s }
+      files
     end
 
     def tree_listing
@@ -118,6 +127,42 @@ module ChangeTrustFiles
 
   module_function
 
+  # { name => content } for each of `names` ("<ref>:<path>" or an object id)
+  # that is a blob, all read through one `git cat-file --batch`. A name with a
+  # line ending in it would be read as another name, so it is left out. A block is
+  # given each size before the content is read, and may raise. A git that never
+  # answers (not a repository) finds nothing; one that stops midway raises.
+  def blobs(git_root, names)
+    names = names.uniq.grep_v(/[\r\n]/)
+    return {} if names.empty?
+
+    Open3.popen2('git', '-C', git_root, 'cat-file', '--batch', err: File::NULL) do |stdin, stdout, _thread|
+      stdout.binmode
+      names.each_with_object({}) do |name, found|
+        header = batch_header(stdin, stdout, name)
+        return {} if header.nil? && name == names.first
+        raise IOError, 'git cat-file ended early' unless header
+
+        type, size = header.match(/\A\h{40,64} (\w+) (\d+)\n\z/)&.captures
+        next unless size
+
+        yield size.to_i if block_given? && type == 'blob'
+        body = stdout.read(size.to_i)
+        raise IOError, 'git cat-file ended early' unless body&.bytesize == size.to_i
+
+        stdout.read(1)
+        found[name] = body if type == 'blob'
+      end
+    end
+  end
+
+  def batch_header(stdin, stdout, name)
+    stdin.puts(name)
+    stdout.gets
+  rescue Errno::EPIPE
+    nil
+  end
+
   # { 'files' => { rel => sha256 }, 'error' => reason or nil } for one entry.
   # `cwd` is the entry's working directory, relative to the source root.
   def cover(entry, source, cwd: '')
@@ -133,7 +178,8 @@ module ChangeTrustFiles
     error ||= cap_error(rels, source)
     return { 'files' => {}, 'error' => error } if error
 
-    { 'files' => rels.to_h { |rel| [ rel, file_digest(source, rel) ] }, 'error' => nil }
+    bodies = source.read_all(rels)
+    { 'files' => rels.to_h { |rel| [ rel, bodies[rel] ? Digest::SHA256.hexdigest(bodies[rel]) : 'unreadable' ] }, 'error' => nil }
   end
 
   # Adds the in-repo target of every covered symlink, so editing the file a
@@ -190,11 +236,6 @@ module ChangeTrustFiles
     return nil unless reason
 
     "run uses #{reason}, which cannot be resolved statically; declare the files it runs in trust_paths"
-  end
-
-  def file_digest(source, rel)
-    body = source.read(rel)
-    body ? Digest::SHA256.hexdigest(body) : 'unreadable'
   end
 
   # Every token is tried against the entry's working directory and every

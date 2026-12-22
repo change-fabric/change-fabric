@@ -630,10 +630,12 @@ module Install
       'change_post_merge_check.rb' => SHELL
     }.freeze
 
-    # Seconds a hook may run. Only the review gate sets one: stage 1 runs the
+    # Seconds a hook may run. The merge and tag guards deny when their own 45 s
+    # budget (ChangePrFacts::DEADLINE) runs out, and a hook the host times out
+    # does not block, so theirs stays well above it. For the review gate, stage 1 runs the
     # repo's own linters and tests (1800s each by default), far past the host's
     # default hook limit.
-    TIMEOUTS = { 'review_gate.rb' => 9600 }.freeze
+    TIMEOUTS = { 'review_gate.rb' => 9600, 'change_merge_guard.rb' => 120, 'change_tag_guard.rb' => 120 }.freeze
 
     # `hooks_repo` is the checkout whose shared git config gets core.hooksPath
     # `.githooks`; nil (the default, and every test that installs from the live

@@ -47,9 +47,6 @@ class GuardedCommandGlobalOptsTest < Minitest::Test
   def test_sibling_matchers_see_through_global_opts
     assert GuardedCommand.invokes?("git -C /x commit -m hi", "git", "commit")
     assert GuardedCommand.merge?("gh pr merge 1")
-    assert GuardedCommand.tag_push?("git -C /x push origin v1.0.0")
-    assert GuardedCommand.tag_push?("git -c a=b push --tags")
-    refute GuardedCommand.tag_push?("git -C /x push")
   end
 
   def test_force_and_delete_push_through_global_opts

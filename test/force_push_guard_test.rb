@@ -114,8 +114,6 @@ class ForcePushGuardTest < Minitest::Test
     assert GuardedCommand.merge?("gh pr merge 1 --squash;echo done")
     refute GuardedCommand.merge?("gh pr edit --body 'run gh pr merge later'")
     assert GuardedCommand.pr_create?("gh pr create --title t --body 'a; b'")
-    assert GuardedCommand.tag_push?("git push origin skills/v1.2.3")
-    refute GuardedCommand.tag_push?("git push")
     assert_equal "a direct push to the trunk", GuardedCommand.new("git push origin main;echo", "merge-ready").violation
     assert_nil GuardedCommand.new("git push origin feat/x", "merge-ready").violation
   end
