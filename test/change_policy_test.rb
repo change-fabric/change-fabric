@@ -74,6 +74,12 @@ class ChangePolicyTest < Minitest::Test
                  errors.call([ approver("a", "a.example.com", "md5:x") ])
   end
 
+  def test_the_legacy_id_is_reserved
+    list = [ approver("default", "a.example.com", FP_A) ]
+    assert_equal [ "change_policy.approvers[0].id must not be default, which names an approval_pins console" ], ChangeSchema.approvers_errors(list)
+    assert_raises(ChangePolicy::InvalidApprovers) { ChangePolicy.new({ "approvers" => list }, nil).approvers }
+  end
+
   def test_approvers_fields_are_unique
     errors = ->(list) { ChangeSchema.approvers_errors(list) }
     assert_equal [ "change_policy.approvers[].id must be unique (repeated: a)" ],

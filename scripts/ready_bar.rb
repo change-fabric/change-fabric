@@ -40,6 +40,8 @@ module ReadyBar
   # head GitHub reports.
   def check(root, type:, sha:, pr_url: nil, tag: nil, via: sources)
     type == 'carve-out' ? carve_out(root, pr_url, sha, via) : release(root, tag, sha, via)
+  rescue ChangeFrontmatter::TooLarge => e
+    [ "CHANGE.md is too large (#{e.message})" ]
   end
 
   def carve_out(root, pr_url, sha, via)

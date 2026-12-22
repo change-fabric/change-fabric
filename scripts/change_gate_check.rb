@@ -156,12 +156,15 @@ class ChangeGateCheck
   # rule, or nil in single-app mode (where `satisfied?` asks its original,
   # unscoped question). Registry read failures fail open (nil, meaning "do
   # not scope by app") rather than deny a promotion this check cannot
-  # actually evaluate.
+  # actually evaluate. An oversized CHANGE.md raises instead: unscoped, a pass
+  # for one app would satisfy a rule that needs them all.
   def self.required_apps(root, apps_from_rule)
     registry = ChangeAppRegistry.load(File.join(root, 'CHANGE.md'))
     return nil unless registry.multi_app?
 
     apps_from_rule || registry.enabled_entries.map(&:name)
+  rescue ChangeFrontmatter::TooLarge
+    raise
   rescue StandardError
     nil
   end

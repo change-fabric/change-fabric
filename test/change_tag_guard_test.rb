@@ -180,6 +180,25 @@ class ChangeTagGuardTest < Minitest::Test
     assert_nil release_verdict("git push origin notes-1")
   end
 
+  # The rules parse the tagged commit's own files, so an unapproved commit is
+  # refused before any of them is read.
+  def test_an_unapproved_tag_is_denied_before_its_files_are_read
+    release_fixture
+    reads = 0
+    real = ChangeTrust.method(:with_snapshot)
+    ChangeTrust.define_singleton_method(:with_snapshot) do |*args, &block|
+      reads += 1
+      real.call(*args, &block)
+    end
+    assert_match(/no phone-approved release is recorded/, release_verdict)
+    assert_equal 0, reads
+    approve_release
+    release_verdict
+    assert_operator reads, :>, 0
+  ensure
+    ChangeTrust.define_singleton_method(:with_snapshot, real)
+  end
+
   def test_the_release_approval_binds_the_exact_commit
     release_fixture
     approve_release
@@ -557,6 +576,41 @@ class ChangeTagGuardTest < Minitest::Test
     git("tag", "staging/v1.0.0")
 
     assert_nil stubbed_decision("git push origin staging/v1.0.0", base_policy: :unreadable)
+  end
+
+  # The default branch's own CHANGE.md is too large (or does not parse), and the
+  # checkout's copy is deleted: the repo is still governed.
+  def test_a_broken_default_branch_change_md_denies_with_the_local_file_deleted
+    oversized = "---\nchange_policy: {}\n---\n#{'x' * ChangeFrontmatter::MAX_BYTES}\n"
+    unparseable = "---\nchange_policy:\n  since: 2026-01-01\n---\n\nbody\n"
+    [ oversized, unparseable ].each_with_index do |text, index|
+      File.write(File.join(@repo, "CHANGE.md"), text)
+      git("add", "CHANGE.md")
+      git("commit", "-q", "-m", "broken #{index}")
+      git("push", "-q", "origin", "HEAD:main")
+      git("tag", "staging/v1.0.#{index}")
+      FileUtils.rm_f(File.join(@repo, "CHANGE.md"))
+      assert_equal "deny", stubbed_decision("git push origin staging/v1.0.#{index}", base_policy: :same_as_root)
+    end
+  end
+
+  def test_a_default_branch_without_change_md_stays_free_with_no_local_file
+    FileUtils.rm_f(File.join(@repo, "CHANGE.md"))
+    git("rm", "-q", "--cached", "--ignore-unmatch", "CHANGE.md")
+    git("commit", "-q", "--allow-empty", "-m", "ungoverned")
+    git("push", "-q", "origin", "HEAD:main")
+    git("tag", "staging/v1.0.0")
+    assert_nil stubbed_decision("git push origin staging/v1.0.0", base_policy: :same_as_root)
+  end
+
+  # Unscoped, a pass for one app would satisfy a rule that needs them all.
+  def test_an_oversized_working_change_md_denies_instead_of_dropping_the_app_scope
+    write_change_md(BASIC_POLICY)
+    git("tag", "staging/v1.0.0")
+    record_pass(profile: "staging")
+    assert_nil stubbed_decision("git push origin staging/v1.0.0", base_policy: :same_as_root)
+    File.write(File.join(@repo, "CHANGE.md"), "x" * (ChangeFrontmatter::MAX_BYTES + 1))
+    assert_equal "deny", stubbed_decision("git push origin staging/v1.0.0", base_policy: :same_as_root)
   end
 
   def test_trunk_without_a_change_md_at_all_pushes_tags_freely

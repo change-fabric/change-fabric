@@ -466,6 +466,13 @@ class ChangeRunForTagAndGateStatusTest < Minitest::Test
     assert_match(/no CHANGE\.md/, output)
   end
 
+  def test_an_oversized_change_md_is_a_setup_error_not_an_ungoverned_repo
+    File.write(File.join(@repo, "CHANGE.md"), "x" * (ChangeFrontmatter::MAX_BYTES + 1))
+    result, output = capture_stderr { runner(%w[gate-status --ref main]).run }
+    assert_equal 2, result
+    assert_match(/CHANGE.md is too large/, output)
+  end
+
   def test_gate_status_returns_0_when_no_rule_matches_ref
     write_change_md(TAG_POLICY)
     result, = capture_stderr { runner(%w[gate-status --ref main]).send(:gate_status) }
@@ -487,6 +494,28 @@ class ChangeRunForTagAndGateStatusTest < Minitest::Test
     result, output = capture_stderr { runner(%w[gate-status --ref staging/v1.4.0]).send(:gate_status) }
     assert_equal 0, result
     assert_match(/SATISFIED/, output)
+  end
+
+  # gate-status reports what the guards decide: a proofless override does not
+  # satisfy a passkey repo, and a broken approver list satisfies nothing.
+  def test_gate_status_checks_proofs_at_the_policys_level
+    git("tag", "staging/v1.4.0")
+    ChangeOverrideStore.new(head_sha, profile: "staging").record(reason: "a reason of twenty-plus characters", recorded_by: "t")
+    status = -> { capture_stderr { runner(%w[gate-status --ref staging/v1.4.0]).send(:gate_status) } }
+    write_change_md(TAG_POLICY)
+    assert_equal 0, status.call.first, "no proof level: the override stands"
+
+    fingerprint = "sha256:#{'a' * 64}"
+    passkey = TAG_POLICY.sub("change_policy:\n", "change_policy:\n  require_approval_proof: passkey\n" \
+                                                 "  approvers: [{ id: a, rp_id: a.example.com, receipt_key_fingerprint: \"#{fingerprint}\" }]\n")
+    write_change_md(passkey)
+    assert_equal 1, status.call.first
+
+    write_change_md(passkey.sub("id: a,", "id: default,"))
+    record_pass(profile: "staging")
+    result, output = status.call
+    assert_equal 1, result
+    assert_match(/NOT SATISFIED \(.*must not be default/, output)
   end
 
   def test_gate_status_returns_2_when_the_ref_cannot_be_resolved

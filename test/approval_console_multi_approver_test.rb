@@ -70,7 +70,30 @@ class ApprovalConsoleMultiApproverTest < Minitest::Test
 
   def test_a_proof_with_no_recorded_console_is_refused_under_passkey
     FileUtils.rm_f(Dir.glob(@store.path("requests/*.console")))
-    assert_match(/no recorded console/, check([ mine ]).first)
+    problem, id = check([ mine, other ])
+    assert_match(/no recorded console/, problem)
+    assert_nil id
+  end
+
+  # A receipt saved before multi-console names no console. With one approver
+  # there is one candidate, and its key still has to match.
+  def test_a_sole_approver_stands_in_for_a_missing_console_and_its_key_still_decides
+    enroll_other
+    FileUtils.rm_f(Dir.glob(@store.path("requests/*.console")))
+    legacy = ChangePolicy.new({ "require_approval_proof" => "passkey", "approval_pins" => authoritative_pins }, nil).approvers
+    assert_equal [ nil, "default" ], check(legacy)
+    assert_equal [ nil, "a" ], check([ mine ])
+    refute_nil check([ other ]).first, "another console's key never verifies it"
+    assert_match(/receipt key/, check([ mine.with(receipt_key_fingerprint: "sha256:#{'0' * 64}") ]).first)
+  end
+
+  def test_a_legacy_terminal_proof_survives_a_later_default_console
+    body = ApprovalConsole::Remote.build_body(attrs, @store, now: @now)
+    terminal = { "kind" => "totp-terminal", "body" => body, "totp_step" => 1 }
+    enroll_other
+    assert_equal OTHER, @store.default_console
+    [ "local", nil ].each { |level| assert_nil check([ approver("default") ], proof: terminal, level: level).first, level.inspect }
+    refute_nil check([ approver("default") ], proof: terminal).first, "never at the passkey level"
   end
 
   def test_a_wrong_fingerprint_and_an_empty_list_fail_closed

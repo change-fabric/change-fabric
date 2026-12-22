@@ -31,6 +31,10 @@ class ChangePolicy
   # rather than rescue it into nil.
   class Unreadable < StandardError; end
 
+  # The ref does have a CHANGE.md, but it is too large or does not parse. The
+  # repo is known to be governed, so no caller may treat it as ungoverned.
+  class Broken < Unreadable; end
+
   # change_policy.approvers (0.41.0) is malformed, or set together with
   # approval_pins. Never rescued into "unpinned".
   class InvalidApprovers < StandardError; end
@@ -53,12 +57,16 @@ class ChangePolicy
   BRANCH_PREFIX = 'branch:'
 
   # Loads the policy from a repo root's CHANGE.md. Returns nil when no CHANGE.md
-  # exists (ungoverned repo).
+  # exists (ungoverned repo). Raises ChangeFrontmatter::TooLarge on an oversized
+  # one: the default policy would drop the repo's own protected branches, so a
+  # guard denies on it and a CLI refuses.
   def self.for_repo(root)
     path = File.join(root, 'CHANGE.md')
     return nil unless File.exist?(path)
 
     new(ChangeFrontmatter.parse_file(path)['change_policy'], path)
+  rescue ChangeFrontmatter::TooLarge
+    raise
   rescue StandardError
     # A malformed CHANGE.md must not wedge every merge; fall back to the
     # conservative default policy so the gate still protects the named branches.
@@ -88,7 +96,7 @@ class ChangePolicy
     out, ok, err = git_show_change_md(root, commit)
     return parse_ref_policy(out, ref) if ok
 
-    raise Unreadable, "cannot read CHANGE.md at #{ref} in #{root}: #{err.strip}"
+    raise Broken, "cannot read CHANGE.md at #{ref} in #{root}: #{err.strip}"
   end
 
   # The approval policy authority (0.26.0): the policy, the commit it was read
@@ -194,7 +202,7 @@ class ChangePolicy
     front = ChangeFrontmatter.parse(out)
     new(front['change_policy'], "#{ref}:CHANGE.md", app_configs: registered_app_configs(front['change_config']))
   rescue StandardError => e
-    raise Unreadable, "cannot parse CHANGE.md at #{ref}: #{e.class}: #{e.message}"
+    raise Broken, "cannot parse CHANGE.md at #{ref}: #{e.class}: #{e.message}"
   end
 
   # The repo-relative config paths change_config.apps registers (0.36.0
@@ -462,7 +470,7 @@ class ChangePolicy
 
       @policy['approvers'].map { |h| Approver.new(id: h['id'], rp_id: h['rp_id'], receipt_key_fingerprint: h['receipt_key_fingerprint']) }
     elsif (pins = approval_pins)
-      [ Approver.new(id: 'default', rp_id: pins['rp_id'], receipt_key_fingerprint: pins['receipt_key_fingerprint']) ]
+      [ Approver.new(id: ChangeSchema::LEGACY_APPROVER_ID, rp_id: pins['rp_id'], receipt_key_fingerprint: pins['receipt_key_fingerprint']) ]
     else
       []
     end

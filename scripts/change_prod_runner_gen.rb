@@ -88,8 +88,8 @@ module ChangeProdRunnerGen
   # Pins the vendored scripts in the workflow. In the consumer's CI the
   # generator is itself vendored, so comparing files with its own directory
   # proves nothing; this recorded digest catches a hand edit there.
-  def scripts_line
-    sums = VENDORED.map { |name| "#{Digest::SHA256.file(File.join(source_root, name)).hexdigest} #{name}\n" }
+  def scripts_line(dir = source_root)
+    sums = VENDORED.map { |name| "#{Digest::SHA256.file(File.join(dir, name)).hexdigest} #{name}\n" }
     "# scripts: sha256:#{Digest::SHA256.hexdigest(sums.join)}"
   rescue SystemCallError => e
     raise Refused, "a runner script cannot be read: #{e.message}"
@@ -430,6 +430,11 @@ module ChangeProdRunnerGen
     stale = stale_vendored(opts[:root])
     unless stale.empty?
       stderr.puts "[cf-prod] vendored scripts are missing or differ from this toolkit: #{stale.join(', ')}; regenerate"
+      return 1
+    end
+    # Needs no config, so a check without one still catches an edited script.
+    unless File.read(path).lines(chomp: true).include?(scripts_line(File.join(opts[:root], SCRIPTS)))
+      stderr.puts "[cf-prod] vendored scripts do not match the digest #{WORKFLOW} records; regenerate"
       return 1
     end
     if opts[:config] && drifted?(File.read(path), ChangeProdEnvelope.load_config(opts[:config]))

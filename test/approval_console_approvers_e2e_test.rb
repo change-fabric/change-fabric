@@ -106,6 +106,7 @@ class ApprovalConsoleApproversE2eTest < Minitest::Test
     def changed_files(*) = FILES
     def checked_change(*, **) = ChangePrFacts::Change.new(FILES, 0, nil)
     def ci_workflow_entries(*) = %w[same same]
+    def broken_head_policy(*) = nil
     def ci_violation(*) = nil
   end
 

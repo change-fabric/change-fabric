@@ -120,6 +120,11 @@ class ReadyBarTest < Minitest::Test
     assert_equal [ "no cf:change pass recorded at aaaaaaa" ], release(change_pass: false)
   end
 
+  def test_a_release_with_an_oversized_change_md_is_unmet_not_ungoverned
+    File.write(File.join(@root, "CHANGE.md"), "x" * (ChangeFrontmatter::MAX_BYTES + 1))
+    assert_match(/CHANGE.md is too large/, release.join)
+  end
+
   def broken_pr(error) = ReadyBar.check(@root, type: "carve-out", pr_url: PR, sha: HEAD, via: ReadyBar::Sources.new(pr: ->(_url) { raise error }))
 
   def test_a_github_query_error_is_one_unmet_item

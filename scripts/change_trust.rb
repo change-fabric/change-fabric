@@ -226,15 +226,30 @@ module ChangeTrust
     profiles.is_a?(Hash) ? profiles.keys.map(&:to_s) : []
   end
 
+  # Every registered config costs git calls and a parse inside a hook, and a
+  # hook that times out does not block.
+  MAX_APPS = 200
+
+  class TooManyApps < StandardError; end
+
+  # Raises over MAX_APPS, before any app config is read, so the snapshot reads
+  # as unloadable.
   def app_paths(change_md)
     apps = ChangeFrontmatter.parse_file(change_md).dig('change_config', 'apps')
     return [] unless apps.is_a?(Hash)
+    raise TooManyApps, "#{apps.size} registered apps is over the limit of #{MAX_APPS}" if apps.size > MAX_APPS
 
     apps.values.filter_map { |entry| entry.is_a?(Hash) ? entry['config'].to_s : nil }
         .reject { |rel| rel.empty? || rel.start_with?('/') || rel.split('/').include?('..') }
   end
 
+  # Raises on a file over the parser's size limit, so the snapshot reads as
+  # unloadable rather than as having no steps.
   def write_blob(root, ref, rel, dest)
+    size, sized = Open3.capture2e('git', '-C', root, 'cat-file', '-s', "#{ref}:#{rel}")
+    return false unless sized.success?
+
+    ChangeFrontmatter.check_size!(Integer(size.strip, 10))
     out, status = Open3.capture2e('git', '-C', root, 'show', "#{ref}:#{rel}")
     return false unless status.success?
 

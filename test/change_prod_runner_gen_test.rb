@@ -214,12 +214,17 @@ class ChangeProdRunnerGenTest < Minitest::Test
     Dir.mktmpdir do |root|
       assert_equal 0, Gen.run([ "--config", FIXTURE, "--root", root ], stdout: StringIO.new)
       scripts = File.join(root, Gen::SCRIPTS)
-      check = -> { Open3.capture2e(RbConfig.ruby, File.join(scripts, "change_prod_runner_gen.rb"), "--check", "--root", root, "--config", FIXTURE) }
+      run = ->(*args) { Open3.capture2e(RbConfig.ruby, File.join(scripts, "change_prod_runner_gen.rb"), "--check", "--root", root, *args) }
+      check = -> { run.call("--config", FIXTURE) }
+      assert_predicate run.call.last, :success?
       out, status = check.call
       assert_predicate status, :success?, out
       target = File.join(scripts, "change_prod_sql.rb")
       File.write(target, "#{File.read(target)}# edited\n")
       assert_equal 1, Gen.run([ "--check", "--root", root ], stderr: StringIO.new)
+      out, status = run.call
+      assert_equal 1, status.exitstatus, "no config: #{out}"
+      assert_match(/do not match the digest/, out)
       out, status = check.call
       assert_equal 1, status.exitstatus, out
       assert_match(/vendored scripts/, out)

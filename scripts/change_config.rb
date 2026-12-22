@@ -955,7 +955,7 @@ if __FILE__ == $PROGRAM_NAME
     overrides[:health_url] = ARGV[health_url_flag + 1] if health_url_flag
     begin
       puts ChangeAppRegistry.doctor(path, profile: profile, apps: apps, overrides: overrides)
-    rescue ChangeConfig::ConfigError => e
+    rescue ChangeConfig::ConfigError, ChangeFrontmatter::TooLarge => e
       warn "[change] setup error: #{e.message}"
       exit 2
     end

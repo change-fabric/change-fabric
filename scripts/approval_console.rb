@@ -1034,7 +1034,7 @@ module ApprovalConsoleCli
     ctx.stdout.puts "console: #{unrouted}" if unrouted
 
     report_proofs(sha, root, profile, ctx)
-  rescue ChangePolicy::InvalidApprovers => e
+  rescue ChangePolicy::InvalidApprovers, ChangeFrontmatter::TooLarge => e
     refuse(ctx.stderr, 'verify', e.message, code: 1)
   end
 

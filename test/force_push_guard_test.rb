@@ -142,4 +142,25 @@ class ForcePushGuardTest < Minitest::Test
       assert_includes io.string, "force-push to 'main'"
     end
   end
+
+  # The repo's own protected branches cannot be read, so no rewrite or delete is
+  # judged against the default list.
+  def test_an_oversized_change_md_denies_every_rewrite_or_delete
+    Dir.mktmpdir do |dir|
+      system("git", "init", "-q", "-b", "feat/x", dir, out: File::NULL, err: File::NULL)
+      policy = "---\nchange_policy:\n  promotion:\n    live: { require_change_pass: true }\n---\n"
+      said = lambda do |command, pad|
+        File.write(File.join(dir, "CHANGE.md"), policy + ("x" * pad))
+        Dir.chdir(dir) { decision(command, protected_branches: nil) }
+      end
+      rewrites = [ "git push -f origin live", "git push origin :live", "git push --delete origin live",
+                   "gh api -X DELETE repos/o/r/git/refs/heads/live" ]
+      rewrites.each do |command|
+        assert_equal "deny", said.call(command, 1), command
+        assert_equal "deny", said.call(command, ChangeFrontmatter::MAX_BYTES), command
+      end
+      assert_nil said.call("git push -f origin feat/x", 1)
+      assert_nil said.call("git push origin live", ChangeFrontmatter::MAX_BYTES)
+    end
+  end
 end

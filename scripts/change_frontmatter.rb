@@ -13,12 +13,24 @@ require 'yaml'
 # Fail-soft: a missing or malformed frontmatter yields an empty hash rather than
 # raising, since the policy reader runs inside a hook and must never crash. The
 # config loader layers its own stricter "no change_config block" error on top.
+# The one exception is a file over MAX_BYTES, which raises TooLarge: the YAML
+# parser cannot be interrupted, a crafted large file takes minutes, and a hook
+# that times out does not block. Reading it as empty would read as ungoverned.
 module ChangeFrontmatter
+  MAX_BYTES = 256 * 1024
+
+  class TooLarge < StandardError; end
+
   PATTERN = /\A---\s*\n(.*?\n)---\s*\n/m
 
   module_function
 
+  def check_size!(bytes)
+    raise TooLarge, "#{bytes} bytes is over the #{MAX_BYTES} byte limit" if bytes > MAX_BYTES
+  end
+
   def parse(text)
+    check_size!(text.to_s.bytesize)
     match = text.to_s.match(PATTERN)
     front = match && YAML.safe_load(match[1])
     front.is_a?(Hash) ? front : {}
@@ -27,7 +39,10 @@ module ChangeFrontmatter
   end
 
   def parse_file(path)
-    File.exist?(path) ? parse(File.read(path)) : {}
+    return {} unless File.exist?(path)
+
+    check_size!(File.size(path))
+    parse(File.read(path))
   rescue SystemCallError
     {}
   end

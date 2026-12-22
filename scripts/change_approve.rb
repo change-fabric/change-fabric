@@ -92,6 +92,9 @@ module ChangeApprove
 
     ChangeApprovalStore.new(sha).record(steps: pending.map { |item| [ item.step, item.digest ] }, by: approver(root), proof: proof)
     approved(pending, sha, stdout)
+  rescue ChangeFrontmatter::TooLarge, ChangeTrust::TooManyApps => e
+    stderr.puts "[change] refusing: CHANGE.md or an app config is too large (#{e.message}); nothing recorded."
+    1
   end
 
   def approved(pending, sha, stdout)

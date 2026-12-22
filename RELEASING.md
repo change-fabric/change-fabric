@@ -248,7 +248,18 @@ spec 0.41.0; an older one refuses every approval once `approvers` is set.
 3. Open one PR that edits `change_policy` in `CHANGE.md`. To move from
    `approval_pins`, make the existing pin the first entry of `approvers` (with an
    `id`) and delete `approval_pins`; setting both refuses everything.
-4. An approver who is already listed taps that PR's carve-out.
+4. An approver who is already listed taps that PR's carve-out. The merge guard
+   refuses the PR if its own `approvers` or `approval_pins` fail the schema check,
+   if its `CHANGE.md` is over 256 KB, or if the base changed `CHANGE.md` after the
+   PR branched (rebase, then get the new head approved).
+   `default` is reserved for `approval_pins` and cannot be an `id`.
+   The tag and force-push guards also deny while `CHANGE.md` is over 256 KB.
+
+Recovery: if a broken approver list still reaches the default branch (a direct
+push, or a merge outside the guard), no phone approval verifies, so the fix
+cannot be tapped through. A human opens the PR that repairs `change_policy` and
+merges it on GitHub, or from a session started with `CF_ALLOW_UNGATED_MERGE=1`
+exported.
 
 A machine enrolled on several listed consoles uses its default console when that
 is listed; otherwise `request`, `status`, `sync`, `preflight` and the `--remote`

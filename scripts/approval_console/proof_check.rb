@@ -155,11 +155,16 @@ module ApprovalConsole
       [ nil, @store.pins ]
     end
 
-    # The console the proof's request was sent to (the request sidecar). Below
-    # the passkey level a proof with none (a terminal proof) means the default
-    # console, which must still be a listed approver.
+    # The console the proof's request was sent to (the request sidecar). A
+    # request saved before multi-console, or a terminal proof, has none: with
+    # one listed approver only that one can have signed it, so it is used and
+    # its key still decides. With several, the passkey level refuses.
     def recorded_console(proof)
-      @store.request_console(Canonical.parse(proof['body'])['request_id']) || (@store.default_console unless passkey?)
+      sent_to = @store.request_console(Canonical.parse(proof['body'])['request_id'])
+      return sent_to if sent_to
+      return @approvers.first.rp_id if @approvers.size == 1
+
+      passkey? ? nil : @store.default_console
     rescue Canonical::Invalid
       nil
     end

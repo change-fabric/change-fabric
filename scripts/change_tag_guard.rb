@@ -79,6 +79,7 @@ class ChangeTagGuard
 
     trunk = source && default_branch(source)
     policy = trunk ? base_policy(source, trunk) : :unreadable
+    return broken_violation(trunk) if policy == :broken
     return unreadable_violation(root, trunk) if policy == :unreadable
     return nil if policy.nil?
     return nil if policy.protected_tag_patterns.empty?
@@ -193,6 +194,8 @@ class ChangeTagGuard
 
   def base_policy(source, trunk)
     source.policy(trunk)
+  rescue ChangePolicy::Broken
+    :broken
   rescue ChangePolicy::Unreadable
     :unreadable
   end
@@ -206,6 +209,15 @@ class ChangeTagGuard
     "publishing this tag is gated and its approvals cannot be checked: #{e.message}. #{ChangeGateCheck.escape_note}"
   end
 
+  # The default branch has a CHANGE.md, so the repo is governed whatever the
+  # checkout holds: deleting the local copy must not open the tag.
+  def broken_violation(trunk)
+    "publishing this tag is gated: the default branch's ('#{trunk}') CHANGE.md is over the " \
+      "#{ChangeFrontmatter::MAX_BYTES / 1024} KB limit or does not parse, so its tag rules are unknown and this guard " \
+      "fails closed. #{ChangeGateCheck.escape_note}"
+  end
+
+  # Here it is unknown whether the default branch has a CHANGE.md at all.
   def unreadable_violation(root, trunk)
     return nil unless File.exist?(File.join(root, 'CHANGE.md'))
 
@@ -226,10 +238,12 @@ class ChangeTagGuard
     broken = approvers_violation(policy)
     return [ broken ] if broken
 
-    reasons = rules.filter_map { |_pattern, rule| rule_violation(policy, tag, rule, sha, root) }
+    # The approval first: the rules below parse the tagged commit's own
+    # CHANGE.md and app configs, which an unapproved commit must not reach.
     release = release_violation(policy, tag, sha)
-    reasons << release if release
-    reasons
+    return [ release ] if release
+
+    rules.filter_map { |_pattern, rule| rule_violation(policy, tag, rule, sha, root) }
   rescue StandardError => e
     # A protected tag whose check crashes is denied: emit would allow it.
     [ "publishing tag '#{tag}' is gated and could not be checked (#{e.message}); the guard fails closed. #{ChangeGateCheck.escape_note}" ]

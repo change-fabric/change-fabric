@@ -138,6 +138,14 @@ class ChangeApproveTest < Minitest::Test
     assert_equal [ [ "web/boot.up", "staging" ] ], pending.map { |item| [ item.step, item.profile ] }
   end
 
+  def test_refuses_an_oversized_change_md_instead_of_reading_no_policy
+    File.write(File.join(@repo, "CHANGE.md"), "x" * (ChangeFrontmatter::MAX_BYTES + 1))
+    result, _out, output = approve(tty: true)
+    assert_equal 1, result
+    assert_match(/too large/, output)
+    refute_path_exists ChangeApprovalStore.new(@sha).path
+  end
+
   def test_usage_error_without_a_sha
     err = StringIO.new
     status = ChangeApprove.run([], stdin: FakeStdin.new(true, [ "" ]), stdout: StringIO.new, stderr: err)

@@ -52,6 +52,25 @@ class ChangeTrustTest < Minitest::Test
 
   def point_origin(branch, sha) = GitFixture.git(@repo, "update-ref", "refs/remotes/origin/#{branch}", sha)
 
+  def test_an_oversized_change_md_is_unreadable_never_without_steps
+    sha = commit(change_md(up: "docker compose up -d") + ("x" * ChangeFrontmatter::MAX_BYTES))
+    assert_nil ChangeTrust.snapshot_definitions(@repo, sha)
+    assert_raises(ChangeFrontmatter::TooLarge) { ChangeFrontmatter.parse_file(File.join(@repo, "CHANGE.md")) }
+  end
+
+  def test_more_than_the_app_limit_is_unreadable_before_any_config_is_read
+    registry = ->(count) { "---\nchange_config:\n  project: x\n  apps:\n#{(1..count).map { |i| "    a#{i}: {config: app.yml}\n" }.join}---\n" }
+    File.write(File.join(@repo, "app.yml"), "change_config:\n  project: a\n  boot: {up: docker compose up -d}\n  lanes: {k6: {enabled: true}}\n")
+    GitFixture.git(@repo, "add", "app.yml")
+    at_limit = commit(registry.call(ChangeTrust::MAX_APPS))
+    over = commit(registry.call(ChangeTrust::MAX_APPS + 1))
+
+    assert_raises(ChangeTrust::TooManyApps) { ChangeTrust.app_paths(File.join(@repo, "CHANGE.md")) }
+    assert_nil ChangeTrust.snapshot_definitions(@repo, over)
+    assert_match(/could not be loaded/, ChangeTrust.record_problem(root: @repo, sha: over, record: {}))
+    assert_equal ChangeTrust::MAX_APPS, ChangeTrust.snapshot_definitions(@repo, at_limit)&.size
+  end
+
   def test_digest_is_stable_across_key_order
     a = ChangeTrust.digest("run" => "x", "env" => %w[A B], "timeout_seconds" => 5)
     b = ChangeTrust.digest("timeout_seconds" => 5, "env" => %w[A B], "run" => "x")

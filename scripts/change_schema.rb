@@ -900,6 +900,8 @@ module ChangeSchema
 
   APPROVER_KEYS = %w[id rp_id receipt_key_fingerprint].freeze
   APPROVER_ID = /\A[a-z0-9][a-z0-9_-]{0,31}\z/
+  # The id a legacy approval_pins console is given, so no listed one may take it.
+  LEGACY_APPROVER_ID = 'default'
 
   def self.receipt_key_fingerprint?(value) = value.is_a?(String) && value.match?(RECEIPT_KEY_FINGERPRINT)
   def self.approval_rp_id?(value) = value.is_a?(String) && value.match?(/\A[a-z0-9-]+(\.[a-z0-9-]+)*\z/)
@@ -924,6 +926,7 @@ module ChangeSchema
 
     errors = []
     errors << "#{field}.id must be a lowercase slug of up to 32 characters" unless entry['id'].is_a?(String) && entry['id'].match?(APPROVER_ID)
+    errors << "#{field}.id must not be #{LEGACY_APPROVER_ID}, which names an approval_pins console" if entry['id'] == LEGACY_APPROVER_ID
     errors << "#{field}.rp_id must be a host name" unless approval_rp_id?(entry['rp_id'])
     errors << "#{field}.receipt_key_fingerprint must be sha256:<64 hex>" unless receipt_key_fingerprint?(entry['receipt_key_fingerprint'])
     errors
