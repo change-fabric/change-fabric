@@ -4,8 +4,8 @@ require "minitest/autorun"
 require_relative "../scripts/cf_provider_registry"
 
 class CfProviderRegistryTest < Minitest::Test
-  def test_ships_openai_elevenlabs_and_gemini
-    assert_equal %w[openai elevenlabs gemini], CfProviderRegistry.names
+  def test_ships_the_four_providers
+    assert_equal %w[openai elevenlabs gemini typesafe], CfProviderRegistry.names
   end
 
   def test_every_provider_has_a_hidden_key_file_and_a_validation_request
@@ -21,7 +21,8 @@ class CfProviderRegistryTest < Minitest::Test
     samples = {
       "openai" => "sk-proj-#{'a' * 40}",
       "elevenlabs" => "sk_#{'0f' * 24}",
-      "gemini" => "AIza#{'B' * 35}"
+      "gemini" => "AIza#{'B' * 35}",
+      "typesafe" => "apikey_#{'0c' * 17}0_#{'9f' * 32}"
     }
     CfProviderRegistry.key_shape_regexes.each do |provider, regex|
       samples.each do |name, sample|
@@ -56,6 +57,19 @@ class CfProviderRegistryTest < Minitest::Test
   def test_short_sk_mentions_do_not_match
     CfProviderRegistry.key_shape_regexes.each do |_provider, regex|
       refute regex.match?("use the sk- prefix, like sk-abc"), regex.source
+    end
+  end
+
+  def test_typesafe_shape_matches_whole_keys_and_rejects_near_misses
+    regex = CfProviderRegistry.fetch("typesafe").key_regex
+    id = "0c" * 17
+    secret = "9f" * 32
+    key = "apikey_#{id}0_#{secret}"
+    assert_equal key, regex.match("TYPESAFE_API_KEY=#{key}.")[0]
+    [ "TYPESAFE_API_KEY", "apikey_#{id}", "apikey_#{secret}", "apikey_short_#{secret}",
+      "apikey_#{id}_#{secret[1..]}", "apikey_#{id}_#{secret}a", "apikey_#{id}_#{'g' * 64}",
+      "apikey_#{id}-#{secret}", "apikey_#{'0z' * 17}0_#{secret}", "api_key_#{id}_#{secret}", "myapikey_#{id}_#{secret}" ].each do |s|
+      refute regex.match?(s), s
     end
   end
 

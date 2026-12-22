@@ -1,0 +1,20 @@
+{
+  "session_id": "s1",
+  "transcript_path": "/home/user/transcript.jsonl",
+  "cwd": "/home/user/example",
+  "hook_event_name": "Stop",
+  "stop_hook_active": false,
+  "background_tasks": [
+    {
+      "id": "x0000001",
+      "type": "something_new",
+      "status": "running"
+    },
+    "not an object"
+  ],
+  "session_crons": [
+    {
+      "id": "c0000002"
+    }
+  ]
+}

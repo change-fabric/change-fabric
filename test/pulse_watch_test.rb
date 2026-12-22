@@ -69,10 +69,10 @@ class PulseWatchTest < Minitest::Test
     assert_operator @now, :>=, t(5)
   end
 
-  def test_flat_state_with_a_running_command_fires_after_one_interval_and_not_once_finished
+  def test_flat_state_with_a_running_command_fires_after_45_minutes_and_not_once_finished
     File.write(File.join(@dir, "pulse_budgets.json"), JSON.generate([ { command: "suite", budget_s: 99_999, started_at: t(0).iso8601 } ]))
-    assert_equal 14, run_watch(start: 21, ttl: 60).first
-    File.write(File.join(@dir, "pulse_budgets.json"), JSON.generate([ { command: "suite", budget_s: 99_999, started_at: t(0).iso8601, finished_at: t(22).iso8601 } ]))
+    assert_equal 14, run_watch(start: 46, ttl: 60).first
+    File.write(File.join(@dir, "pulse_budgets.json"), JSON.generate([ { command: "suite", budget_s: 99_999, started_at: t(0).iso8601, finished_at: t(47).iso8601 } ]))
     FileUtils.rm_f(File.join(@dir, "watcher.json"))
     assert_equal PulseWatch::TIMEOUT, run_watch(start: 60, ttl: 60).first
   end
@@ -81,17 +81,56 @@ class PulseWatchTest < Minitest::Test
     write_events({ child_id: "w1", state_digest: "d", at: t(0).iso8601, done: true })
     PulseStore.new(@session).advance_cursor("engaged_at" => t(0).iso8601, "empty_passes" => 0)
     write_events({ child_id: "w1", state_digest: "d", at: t(0).iso8601 })
-    assert PulsePrecheck.new(@session, now: t(20)).interval_deadline
+    assert PulsePrecheck.new(@session, now: t(5)).interval_deadline
     PulseStore.new(@session).advance_cursor("empty_passes" => 2)
-    assert_nil PulsePrecheck.new(@session, now: t(40)).interval_deadline
-    assert PulsePrecheck.new(@session, now: t(60)).interval_deadline
+    assert_nil PulsePrecheck.new(@session, now: t(19)).interval_deadline
+    assert PulsePrecheck.new(@session, now: t(20)).interval_deadline
   end
 
-  def test_the_interval_deadline_exits_once_per_pass
+  def test_the_interval_deadline_exits_once_per_slot
     write_events({ child_id: "w1", state_digest: "d", at: t(0).iso8601, done: true })
     PulseStore.new(@session).advance_cursor("engaged_at" => t(0).iso8601)
-    assert_equal 15, run_watch(start: 20, ttl: 60).first
-    assert_equal PulseWatch::TIMEOUT, run_watch(start: 21, ttl: 60).first
+    assert_equal 15, run_watch(start: 5, ttl: 60).first
+    assert_equal PulseWatch::TIMEOUT, run_watch(start: 6, ttl: 60).first
+    assert_equal 15, run_watch(start: 15, ttl: 60).first, "the next slot is a new heartbeat"
+  end
+
+  def test_cli_watch_leaves_a_session_that_already_has_a_waiter
+    write_events({ child_id: "w1", state_digest: "d", at: "2000-01-01T00:00:00Z" })
+    lock = SupervisorWait.lock(@session)
+    out = StringIO.new
+    assert_equal 0, PulseWatch::CLI.run(%w[--session s1], out: out)
+    assert_equal "waiter_active", JSON.parse(out.string)["event"]
+    assert_equal "ok", PulseWatch::Health.new(@session).check, "so the hook does not ask for another"
+    lock.close
+    assert_equal "rearm", PulseWatch::Health.new(@session).check
+  ensure
+    lock&.close
+  end
+
+  def test_the_fallback_delivers_and_acks_a_scanner_alert
+    problem = { "session" => @session, "kind" => "stall", "subject" => "a1", "line" => "[cf] supervisor: a1 stalled" }
+    SupervisorAlerts.new(now: t(0)).apply([ problem ])
+    code, event = run_watch(start: 1, ttl: 60)
+    assert_equal [ 17, [ problem["line"] ] ], [ code, event[:lines] ]
+    assert SupervisorAlerts.new(now: t(1)).entries.values.first["acked_at"]
+    assert_equal PulseWatch::TIMEOUT, run_watch(start: 2, ttl: 60).first
+  end
+
+  def test_a_watcher_whose_host_died_gives_the_session_up
+    watch = PulseWatch.new(session: @session, clock: -> { t(0) }, sleeper: ->(_) { flunk }, owner: Struct.new(:alive?).new(false))
+    assert_equal "orphaned", watch.run.last[:event]
+  end
+
+  def test_cli_watch_exits_0_and_names_the_event_and_code
+    write_events({ child_id: "w1", state_digest: "d", at: "2000-01-01T00:00:00Z" })
+    out = StringIO.new
+    assert_equal 0, PulseWatch::CLI.run(%w[--session s1], out: out)
+    assert_equal [ "stall", 10 ], JSON.parse(out.string).values_at("event", "code")
+    out = StringIO.new
+    FileUtils.rm_f(File.join(@dir, "pulse_events.jsonl"))
+    assert_equal 0, PulseWatch::CLI.run(%w[--session s1 --ttl 0], out: out)
+    assert_equal [ "timeout", 7 ], JSON.parse(out.string).values_at("event", "code")
   end
 
   def test_pr_poll_emits_opened_merged_and_ci_red_after_a_baseline

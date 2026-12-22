@@ -135,8 +135,8 @@ class PulseStore
   end
 
   # Closes only the named pass, so a late pass-end never closes a newer one.
-  # `findings` (a count) drives the backoff: an empty pass doubles the interval
-  # (up to 60 minutes), a pass with findings resets it.
+  # `findings` (a count) drives the backoff: an empty pass moves the heartbeat
+  # one step later (up to 55 minutes), a pass with findings resets it.
   def finish_pass(task_id, findings: nil)
     locked do
       current = pass_record
@@ -178,6 +178,18 @@ class PulseStore
   def serves_current?(finding) = serves_verdict(finding['serves']) == :ok
 
   def cursor = (JSON.parse(File.read(cursor_path)) if File.file?(cursor_path)) || {}
+
+  # The stamp hook's per-agent activity, mirrored here for the pre-check.
+  def agents
+    data = JSON.parse(File.read(agents_path)) if File.file?(agents_path)
+    data.is_a?(Hash) ? data : {}
+  rescue JSON::ParserError
+    {}
+  end
+
+  def write_agents(map)
+    locked { atomic_write(agents_path, JSON.generate(map)) }
+  end
 
   def advance_cursor(values)
     locked { atomic_write(cursor_path, JSON.generate(cursor.merge(values.transform_keys(&:to_s)))) }
@@ -295,6 +307,8 @@ class PulseStore
   def id_of(fingerprint) = rows.find { |row| row['fingerprint'] == fingerprint && row['id'] }&.dig('id')
 
   def notify_path = File.join(@dir, 'pulse_notifications.jsonl')
+
+  def agents_path = File.join(@dir, 'pulse_agents.json')
 
   def cursor_path = File.join(@dir, 'pulse_cursor.json')
 

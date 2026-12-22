@@ -7,9 +7,15 @@ require 'time'
 require 'fileutils'
 require_relative 'pulse_store'
 require_relative 'pulse_precheck'
+require_relative 'supervisor_wait'
 
+# The model-started fallback for hosts where the hook-armed waiter
+# (supervisor_wait.rb) is not running. Both hold the session's waiter lock, so
+# only one waits, and whichever does also delivers the scanner's alerts.
+#
 # Orchestrator-level watcher (C1), the stack_watch.rb pattern: run it with
-# run_in_background, it exits with a coded event on a stall or an overrun, the
+# run_in_background, it exits 0 with a coded event on a stall or an overrun
+# (nonzero reads as a failed task, so only setup errors use it), the
 # harness re-invokes the coordinator, and the coordinator re-arms it. Deadlines
 # (stall, over-budget, pass overrun, flat state, the pass interval) exit at
 # once; pushed events (PR, CI, gate, retry, phase, resource gate) are coalesced
@@ -17,7 +23,8 @@ require_relative 'pulse_precheck'
 class PulseWatch
   SETUP = 2
   TIMEOUT = 7
-  CODES = { 'stall' => 10, 'over_budget' => 11, 'pass_overrun' => 12, 'flat_state' => 14, 'interval' => 15, 'events' => 16 }.freeze
+  CODES = { 'stall' => 10, 'over_budget' => 11, 'pass_overrun' => 12, 'flat_state' => 14, 'interval' => 15, 'events' => 16,
+            'alert' => 17, 'waiter_active' => 18 }.freeze
   EVENTS = %w[pr_opened pr_merged pr_parked ci_red gate_verdict retry_started round_started phase_boundary
               resource_gate_fail run_result inbox_items].freeze
   COALESCE_S = 300
@@ -26,8 +33,10 @@ class PulseWatch
 
   # `clock` returns a Time and `sleeper` takes seconds; both are injectable so
   # tests drive a fake clock.
-  def initialize(session:, interval: 60, ttl: 86_400, clock: -> { Time.now }, sleeper: method(:sleep), prs: nil)
+  def initialize(session:, interval: 60, ttl: 86_400, clock: -> { Time.now }, sleeper: method(:sleep), prs: nil, owner: nil) # rubocop:disable Metrics/ParameterLists
     @session = session
+    @owner = owner
+    @inbox = SupervisorWait::Inbox.new(session, clock: clock)
     @prs = prs
     @interval = interval.to_f
     @ttl = ttl.to_f
@@ -41,8 +50,14 @@ class PulseWatch
     started = @clock.call
     cleared = false
     loop do
+      # Nobody is left to hear it, and the lock would block a resumed session.
+      return [ TIMEOUT, { event: 'orphaned' } ] if @owner && !@owner.alive?
+
       health = Health.new(@session, clock: @clock)
       health.beat(@interval)
+      alerts = @inbox.unread
+      return deliver(alerts) if alerts.any?
+
       poll_prs
       check = PulsePrecheck.new(@session, now: @clock.call)
       hit = (check.deadlines + [ check.interval_deadline ].compact).find { |d| !announced?(d['fingerprint']) }
@@ -78,9 +93,12 @@ class PulseWatch
 
     def clear_failures = locked { write(read.except('failed_starts', 'outage_at')) }
 
-    # ok, rearm (heartbeat older than 2 poll periods, or the pid is gone) or
+    # ok (also while any waiter holds the session's lock, since a second could
+    # not start), rearm (heartbeat older than 2 poll periods, or the pid is gone) or
     # dispatch_down (3 failed starts in a row).
     def check
+      return 'ok' if SupervisorAlerts.waiter?(@session)
+
       data = read
       return 'dispatch_down' if data['failed_starts'].to_i >= MAX_FAILED_STARTS
       return 'rearm' unless data['heartbeat_at'] && @alive.call(data['pid'])
@@ -139,6 +157,11 @@ class PulseWatch
   end
 
   private
+
+  def deliver(alerts)
+    @inbox.ack(alerts)
+    [ CODES.fetch('alert'), { event: 'alert', lines: alerts.map { |row| row['line'] } } ]
+  end
 
   # Announced already: a persisted event, or a deadline the pre-check reported.
   def announced?(fingerprint)
@@ -260,11 +283,18 @@ class PulseWatch
     end
 
     def self.watch(opts, out)
+      lock = SupervisorWait.lock(opts['session'])
+      unless lock
+        out.puts(JSON.generate(event: 'waiter_active', code: CODES.fetch('waiter_active')))
+        return 0
+      end
       prs = opts['repo'] ? -> { PulseWatch.gh_prs(opts['repo']) } : nil
       code, payload = PulseWatch.new(session: opts['session'], interval: Float(opts['interval'] || 60),
-                                     ttl: Float(opts['ttl'] || 86_400), prs: prs).run
-      out.puts(JSON.generate(payload))
-      code
+                                     ttl: Float(opts['ttl'] || 86_400), prs: prs, owner: SupervisorWait::Owner.new).run
+      out.puts(JSON.generate(payload.transform_keys(&:to_s).merge('code' => code)))
+      0
+    ensure
+      lock&.close
     end
   end
 end

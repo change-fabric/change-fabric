@@ -381,8 +381,8 @@ module InboxStore
       end
     end
 
-    # Resolves the calling session's id the same way status_store.rb does:
-    # an explicit --session, then CLAUDE_CODE_SESSION_ID, no other fallback.
+    # Resolves the calling session's id: an explicit --session, then
+    # CLAUDE_CODE_SESSION_ID, no other fallback.
     def self.resolve_session_id(opts)
       return opts['session'] if opts.key?('session')
       return ENV['CLAUDE_CODE_SESSION_ID'] if ENV.key?('CLAUDE_CODE_SESSION_ID')

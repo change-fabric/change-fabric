@@ -87,7 +87,7 @@ class ChangeAutopilot
                     CHANGE.md scripts/change_policy.rb Gemfile Gemfile.lock test/manifest.yml
                     scripts/triage/command.rb scripts/triage/gh_live.rb scripts/change_gate_check.rb
                     scripts/merge_command.rb scripts/hook_event.rb scripts/cf_project_identity.rb
-                    test/change_autopilot_test.rb test/test_helpers.rb test/require_docker.rb test/enroll_helpers.rb
+                    test/change_autopilot_test.rb test/test_helpers.rb test/require_docker.rb test/enroll_helpers.rb test/pulse_helper.rb
                     test/secret_intake_helpers.rb test/support/phone_console.rb test/support/bounded_command.rb
                     test/imagegen_helpers.rb package.json package-lock.json
                     site/package.json site/package-lock.json .rubocop.yml config/**

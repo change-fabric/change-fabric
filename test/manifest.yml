@@ -2595,6 +2595,12 @@ slop_remind_test.rb:
   weight_s: 0.1
   covers: [scripts/slop_remind.rb]
   note: 'machine_global: home, hooks'
+sns_publisher_test.rb:
+  system: shared
+  resources: [subprocess]
+  lane: parallel
+  weight_s: 0.3
+  covers: [scripts/sns_publisher.rb]
 stack_store_test.rb:
   system: shared
   resources: [subprocess, machine_global]
@@ -2608,13 +2614,6 @@ stack_watch_test.rb:
   lane: parallel
   weight_s: 4.5
   covers: [scripts/stack_watch.rb]
-status_store_test.rb:
-  system: shared
-  resources: [machine_global]
-  lane: serial
-  weight_s: 0.1
-  covers: [scripts/status_store.rb]
-  note: 'machine_global: home'
 suite_lock_test.rb:
   system: shared
   resources: [subprocess]
@@ -2629,6 +2628,61 @@ suite_pass_cache_test.rb:
   weight_s: 8.6
   covers: [scripts/review_stage1.rb, scripts/suite_pass_cache.rb]
   note: 'machine_global: home, hooks'
+supervisor_core_test.rb:
+  system: critic
+  resources: [pure]
+  lane: parallel
+  weight_s: 0.1
+  covers: [scripts/supervisor_core.rb]
+supervisor_fixtures_test.rb:
+  system: critic
+  resources: [machine_global]
+  lane: serial
+  weight_s: 0.5
+  covers: [scripts/pulse_stamp.rb, scripts/supervisor_wait.rb, scripts/supervisor_waiting.rb]
+  note: 'machine_global: home'
+supervisor_launchd_test.rb:
+  system: critic
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 0.3
+  covers: [scripts/docker_doctrine_guard.rb, scripts/supervisor_launchd.rb]
+  note: 'machine_global: home'
+supervisor_notify_test.rb:
+  system: critic
+  resources: [machine_global]
+  lane: serial
+  weight_s: 0.3
+  covers: [scripts/supervisor_notify.rb]
+  note: 'machine_global: home'
+supervisor_scan_test.rb:
+  system: critic
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 0.3
+  covers: [scripts/supervisor_alerts.rb, scripts/supervisor_core.rb, scripts/supervisor_scan.rb, scripts/supervisor_transcript.rb]
+  note: 'machine_global: home'
+supervisor_transcript_test.rb:
+  system: critic
+  resources: [machine_global]
+  lane: serial
+  weight_s: 0.3
+  covers: [scripts/supervisor_transcript.rb]
+  note: 'machine_global: home'
+supervisor_wait_test.rb:
+  system: critic
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 7.0
+  covers: [scripts/supervisor_alerts.rb, scripts/supervisor_wait.rb, scripts/supervisor_waiting.rb]
+  note: 'machine_global: home'
+supervisor_waiting_test.rb:
+  system: critic
+  resources: [machine_global]
+  lane: serial
+  weight_s: 1
+  covers: [scripts/supervisor_waiting.rb, scripts/supervisor_waiting/**]
+  note: 'machine_global: home'
 sweep_skill_test.rb:
   system: critic
   resources: [subprocess]
@@ -3235,3 +3289,10 @@ ready_bar_ci_test.rb:
   weight_s: 30
   covers: [scripts/ready_bar.rb, scripts/required_ci.rb]
   note: 'machine_global: home; unmeasured'
+supervisor_judge_test.rb:
+  system: shared
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 18
+  covers: [scripts/supervisor_judge.rb, scripts/supervisor_judge/**]
+  note: 'machine_global: home, loopback server on a free port'

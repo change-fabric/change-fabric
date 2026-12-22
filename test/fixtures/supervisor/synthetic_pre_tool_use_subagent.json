@@ -1,0 +1,13 @@
+{
+  "session_id": "s1",
+  "transcript_path": "/home/user/transcript.jsonl",
+  "cwd": "/home/user/example",
+  "hook_event_name": "PreToolUse",
+  "agent_id": "a60254d4663e78ffd",
+  "agent_type": "general-purpose",
+  "tool_name": "Bash",
+  "tool_input": {
+    "command": "ls"
+  },
+  "tool_use_id": "toolu_example"
+}

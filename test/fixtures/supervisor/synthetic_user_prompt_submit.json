@@ -1,0 +1,7 @@
+{
+  "session_id": "s1",
+  "transcript_path": "/home/user/transcript.jsonl",
+  "cwd": "/home/user/example",
+  "hook_event_name": "UserPromptSubmit",
+  "prompt": "please continue"
+}

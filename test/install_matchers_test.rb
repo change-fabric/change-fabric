@@ -78,7 +78,7 @@ class InstallMatchersTest < Minitest::Test
     gate = groups_for("PreToolUse", "review_gate").first["hooks"].first
     assert_operator gate["timeout"], :>=, 3 * ReviewStage1::DEFAULT_TIMEOUT
     tool_hooks = @settings.values_at("PreToolUse", "PostToolUse").compact.flatten.flat_map { |group| group["hooks"] }
-    others = tool_hooks.reject { |hook| hook["command"].end_with?("/review_gate.rb") || hook["command"].match?(/cf_host_hook|pulse_stamp/) }
+    others = tool_hooks.reject { |hook| hook["command"].end_with?("/review_gate.rb") || hook["command"].match?(/cf_host_hook|pulse_stamp|supervisor_wait/) }
     assert_empty others.select { |hook| hook.key?("timeout") }
   end
 
