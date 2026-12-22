@@ -18,6 +18,21 @@ Every version below has a frozen, permanently addressable rendering at
 field set: major for a removed, renamed or newly required field, minor for a new
 optional field, patch for a documentation-only clarification.
 
+## [0.41.0] - 2026-12-22
+
+Several approvers. Additive: the new field is optional and `approval_pins`
+stays valid.
+
+### Added
+
+- `change_policy.approvers`: a non-empty list of
+  `{id, rp_id, receipt_key_fingerprint}`, one per approval console, each field
+  unique across the list. A receipt from any listed approver satisfies the
+  gate. It satisfies `require_approval_proof: passkey` in place of
+  `approval_pins`; setting both is a schema error every guard refuses. Until
+  the toolkit verifies several approvers, a repo that lists `approvers` has
+  every approval refused, so switch only after installing that release.
+
 ## [0.40.0] - 2026-12-09
 
 GitHub CI at the exact head. Additive: both fields are optional. The merge

@@ -83,6 +83,9 @@ class ChangeTagGuard
     return nil if policy.nil?
     return nil if policy.protected_tag_patterns.empty?
 
+    pins = approvers_violation(policy)
+    return pins if pins
+
     @source = source
     @root = root
     reasons = refs.flat_map { |tag, sha| tag_violations(policy, tag, sha, root) }
@@ -195,6 +198,16 @@ class ChangeTagGuard
     source.policy(trunk)
   rescue ChangePolicy::Unreadable
     :unreadable
+  end
+
+  # emit swallows a crash into an allow, so a policy whose approvers this
+  # toolkit cannot verify (0.41.0), or that sets both approvers and
+  # approval_pins, is denied here rather than raised later.
+  def approvers_violation(policy)
+    policy.approval_pins
+    nil
+  rescue ChangePolicy::ApproversRequireMultiPin, ChangePolicy::InvalidApprovers => e
+    "publishing this tag is gated and its approvals cannot be checked: #{e.message}. #{ChangeGateCheck.escape_note}"
   end
 
   def unreadable_violation(root, trunk)

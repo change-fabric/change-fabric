@@ -224,6 +224,16 @@ class ChangeTrustTest < Minitest::Test
     assert_match(/no approval proof.*passkey.*no approval counts/, verdict.note)
   end
 
+  # 0.41.0: an approvers-only policy is never read as unpinned.
+  def test_an_approvers_only_policy_never_trusts_an_approval
+    approvers = PASSKEY_POLICY.sub("approval_pins:\n", "approvers:\n    - id: a\n")
+                              .sub("    receipt_key", "      receipt_key").sub("    rp_id", "      rp_id")
+    _base, head_sha, head_defs = approved_head(policy: approvers)
+    verdict = ChangeTrust.evaluate(root: @repo, head_sha: head_sha, head_definitions: head_defs, fetch: false)
+    assert_equal [ "boot.up" ], verdict.untrusted
+    assert_match(/lists change_policy.approvers/, verdict.note)
+  end
+
   def test_a_terminal_minted_approval_is_refused_at_run_time_under_passkey
     _base, head_sha, head_defs = approved_head(policy: PASSKEY_POLICY)
     digest = ChangeTrust.digest(head_defs["boot.up"])

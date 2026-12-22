@@ -14,6 +14,93 @@ class ChangePolicyTest < Minitest::Test
     end
   end
 
+  FP_A = "sha256:#{'a' * 64}"
+  FP_B = "sha256:#{'b' * 64}"
+
+  def approver(id, rp_id, fingerprint) = { "id" => id, "rp_id" => rp_id, "receipt_key_fingerprint" => fingerprint }
+
+  def two_approvers = [ approver("alice", "a.example.com", FP_A), approver("bob", "b.example.com", FP_B) ]
+
+  def test_approvers_normalize_to_approver_values
+    policy = ChangePolicy.new({ "approvers" => two_approvers }, nil)
+    assert_equal [ ChangePolicy::Approver.new(id: "alice", rp_id: "a.example.com", receipt_key_fingerprint: FP_A),
+                   ChangePolicy::Approver.new(id: "bob", rp_id: "b.example.com", receipt_key_fingerprint: FP_B) ], policy.approvers
+    assert_empty ChangeSchema.approval_proof_errors({ "require_approval_proof" => "passkey", "approvers" => two_approvers })
+  end
+
+  def test_legacy_pins_are_one_default_approver
+    policy = ChangePolicy.new({ "approval_pins" => { "rp_id" => "a.example.com", "receipt_key_fingerprint" => FP_A } }, nil)
+    assert_equal [ ChangePolicy::Approver.new(id: "default", rp_id: "a.example.com", receipt_key_fingerprint: FP_A) ], policy.approvers
+    assert_equal "a.example.com", policy.approval_pins["rp_id"]
+  end
+
+  def test_neither_key_means_no_approvers
+    policy = ChangePolicy.new({}, nil)
+    assert_empty policy.approvers
+    assert_nil policy.approval_pins
+  end
+
+  def test_an_approvers_only_policy_never_reads_as_unpinned
+    policy = ChangePolicy.new({ "approvers" => two_approvers }, nil)
+    assert_raises(ChangePolicy::ApproversRequireMultiPin) { policy.approval_pins }
+  end
+
+  def test_both_keys_are_a_schema_error_and_every_read_raises
+    raw = { "approvers" => two_approvers, "approval_pins" => { "rp_id" => "a.example.com", "receipt_key_fingerprint" => FP_A } }
+    assert_includes ChangeSchema.approval_proof_errors(raw), "change_policy: approvers and approval_pins are mutually exclusive"
+    policy = ChangePolicy.new(raw, nil)
+    assert_includes policy.gate_errors, "change_policy: approvers and approval_pins are mutually exclusive"
+    assert_raises(ChangePolicy::InvalidApprovers) { policy.approvers }
+    assert_raises(ChangePolicy::InvalidApprovers) { policy.approval_pins }
+  end
+
+  def test_approvers_shape_errors_are_distinct
+    errors = ->(list) { ChangeSchema.approvers_errors(list) }
+    assert_equal [ "change_policy.approvers must be a non-empty list" ], errors.call([])
+    assert_equal [ "change_policy.approvers must be a non-empty list" ], errors.call("x")
+    assert_equal [ "change_policy.approvers[0] must be a mapping" ], errors.call([ "x" ])
+    assert_equal [ "change_policy.approvers[0] must have exactly the keys id, rp_id, receipt_key_fingerprint" ],
+                 errors.call([ approver("a", "a.example.com", FP_A).merge("extra" => 1) ])
+    assert_equal [ "change_policy.approvers[0] must have exactly the keys id, rp_id, receipt_key_fingerprint" ],
+                 errors.call([ approver("a", "a.example.com", FP_A).except("id") ])
+    assert_equal [ "change_policy.approvers[0].id must be a lowercase slug of up to 32 characters" ],
+                 errors.call([ approver("Alice", "a.example.com", FP_A) ])
+    assert_equal [ "change_policy.approvers[0].id must be a lowercase slug of up to 32 characters" ],
+                 errors.call([ approver("a" * 33, "a.example.com", FP_A) ])
+    assert_equal [ "change_policy.approvers[0].rp_id must be a host name" ], errors.call([ approver("a", "A_B", FP_A) ])
+    assert_equal [ "change_policy.approvers[0].receipt_key_fingerprint must be sha256:<64 hex>" ],
+                 errors.call([ approver("a", "a.example.com", "md5:x") ])
+  end
+
+  def test_approvers_fields_are_unique
+    errors = ->(list) { ChangeSchema.approvers_errors(list) }
+    assert_equal [ "change_policy.approvers[].id must be unique (repeated: a)" ],
+                 errors.call([ approver("a", "a.example.com", FP_A), approver("a", "b.example.com", FP_B) ])
+    assert_equal [ "change_policy.approvers[].rp_id must be unique (repeated: a.example.com)" ],
+                 errors.call([ approver("a", "a.example.com", FP_A), approver("b", "a.example.com", FP_B) ])
+    assert_equal [ "change_policy.approvers[].receipt_key_fingerprint must be unique (repeated: #{FP_A})" ],
+                 errors.call([ approver("a", "a.example.com", FP_A), approver("b", "b.example.com", FP_A) ])
+  end
+
+  def test_a_malformed_approvers_list_raises_rather_than_reading_as_empty
+    policy = ChangePolicy.new({ "approvers" => [] }, nil)
+    assert_raises(ChangePolicy::InvalidApprovers) { policy.approvers }
+    assert_includes policy.gate_errors, "change_policy.approvers must be a non-empty list"
+  end
+
+  def test_approvers_load_from_change_md
+    front = <<~YAML
+      change_policy:
+        require_approval_proof: passkey
+        approvers:
+          - { id: alice, rp_id: a.example.com, receipt_key_fingerprint: "#{FP_A}" }
+    YAML
+    policy(front) do |p|
+      assert_equal [ "alice" ], p.approvers.map(&:id)
+      assert_empty p.gate_errors
+    end
+  end
+
   def test_absent_change_md_is_ungoverned
     Dir.mktmpdir { |root| assert_nil ChangePolicy.for_repo(root) }
   end

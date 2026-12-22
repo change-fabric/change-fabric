@@ -198,6 +198,15 @@ class ApprovalConsoleRecorderTest < Minitest::Test
     assert_match(/no approval_pins/, recorder(auth: authority(pins: nil)).record(proof, expected: expected(override_attrs)).error)
   end
 
+  # 0.41.0: an approvers-only policy is never read as unpinned.
+  def test_an_approvers_only_policy_records_nothing
+    proof = phone_proof(override_attrs)
+    assert_raises(ChangePolicy::ApproversRequireMultiPin) do
+      recorder(auth: approvers_authority).record(proof, expected: expected(override_attrs))
+    end
+    refute ChangeOverrideStore.new(SHA, profile: "prod").authorized?
+  end
+
   def test_a_terminal_minted_proof_and_an_unknown_type_are_refused
     proof = phone_proof(override_attrs).merge("kind" => "totp-terminal")
     assert_match(/not a phone passkey approval/, record(override_attrs, proof: proof).error)

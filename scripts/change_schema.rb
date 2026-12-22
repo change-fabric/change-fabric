@@ -18,7 +18,7 @@
 require_relative 'figma_url'
 
 module ChangeSchema
-  VERSION = '0.40.0'
+  VERSION = '0.41.0'
 
   # The six lanes, the authoritative list the config validator enforces: five
   # dockerized audit lanes plus a host-run command lane (0.17.0).
@@ -627,6 +627,12 @@ module ChangeSchema
     # default branch, never the working tree.
     'change_policy.approval_pins.receipt_key_fingerprint',
     'change_policy.approval_pins.rp_id',
+    # approvers (0.41.0): several approval consoles, each its own rp_id and
+    # receipt key; any listed approver satisfies the gate. Mutually exclusive
+    # with approval_pins, which stays the one-approver shorthand.
+    'change_policy.approvers[].id',
+    'change_policy.approvers[].rp_id',
+    'change_policy.approvers[].receipt_key_fingerprint',
     'change_policy.admin_bypass.allowed',
     'change_policy.admin_bypass.require_change_pass',
     'change_policy.admin_bypass.conditions',
@@ -865,8 +871,13 @@ module ChangeSchema
   end
 
   # change_policy.approval_pins (0.26.0): required under passkey, and when
-  # present both fields must be well formed.
+  # present both fields must be well formed. change_policy.approvers (0.41.0)
+  # satisfies the passkey requirement in its place; the two are mutually
+  # exclusive.
   def self.approval_pins_errors(policy)
+    return [ 'change_policy: approvers and approval_pins are mutually exclusive' ] if policy.key?('approvers') && policy.key?('approval_pins')
+    return approvers_errors(policy['approvers']) if policy.key?('approvers')
+
     pins = policy['approval_pins']
     if pins.nil?
       return policy['require_approval_proof'] == 'passkey' ? [ 'change_policy.approval_pins is required by require_approval_proof: passkey' ] : []
@@ -874,8 +885,39 @@ module ChangeSchema
     return [ 'change_policy.approval_pins must be a mapping' ] unless pins.is_a?(Hash)
 
     errors = []
-    errors << 'change_policy.approval_pins.receipt_key_fingerprint must be sha256:<64 hex>' unless pins['receipt_key_fingerprint'].to_s.match?(RECEIPT_KEY_FINGERPRINT)
-    errors << 'change_policy.approval_pins.rp_id must be a host name' unless pins['rp_id'].is_a?(String) && pins['rp_id'].match?(/\A[a-z0-9.-]+\z/)
+    errors << 'change_policy.approval_pins.receipt_key_fingerprint must be sha256:<64 hex>' unless receipt_key_fingerprint?(pins['receipt_key_fingerprint'])
+    errors << 'change_policy.approval_pins.rp_id must be a host name' unless approval_rp_id?(pins['rp_id'])
+    errors
+  end
+
+  APPROVER_KEYS = %w[id rp_id receipt_key_fingerprint].freeze
+  APPROVER_ID = /\A[a-z0-9][a-z0-9_-]{0,31}\z/
+
+  def self.receipt_key_fingerprint?(value) = value.is_a?(String) && value.match?(RECEIPT_KEY_FINGERPRINT)
+  def self.approval_rp_id?(value) = value.is_a?(String) && value.match?(/\A[a-z0-9.-]+\z/)
+
+  # change_policy.approvers (0.41.0): a non-empty list of { id, rp_id,
+  # receipt_key_fingerprint }, each field unique across the list.
+  def self.approvers_errors(list)
+    return [ 'change_policy.approvers must be a non-empty list' ] unless list.is_a?(Array) && !list.empty?
+
+    errors = list.each_with_index.flat_map { |entry, index| approver_errors(entry, "change_policy.approvers[#{index}]") }
+    return errors unless errors.empty?
+
+    APPROVER_KEYS.filter_map do |key|
+      dupes = list.map { |entry| entry[key] }.tally.select { |_, count| count > 1 }.keys
+      "change_policy.approvers[].#{key} must be unique (repeated: #{dupes.join(', ')})" unless dupes.empty?
+    end
+  end
+
+  def self.approver_errors(entry, field)
+    return [ "#{field} must be a mapping" ] unless entry.is_a?(Hash)
+    return [ "#{field} must have exactly the keys #{APPROVER_KEYS.join(', ')}" ] unless entry.keys.map(&:to_s).sort == APPROVER_KEYS.sort
+
+    errors = []
+    errors << "#{field}.id must be a lowercase slug of up to 32 characters" unless entry['id'].is_a?(String) && entry['id'].match?(APPROVER_ID)
+    errors << "#{field}.rp_id must be a host name" unless approval_rp_id?(entry['rp_id'])
+    errors << "#{field}.receipt_key_fingerprint must be sha256:<64 hex>" unless receipt_key_fingerprint?(entry['receipt_key_fingerprint'])
     errors
   end
 

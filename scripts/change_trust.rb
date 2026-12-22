@@ -374,6 +374,8 @@ module ChangeTrust
     approvals = entries.empty? ? nil : check.approvals_problem(entries, repo: repo, sha: head_sha)
     { approvals: approvals && "#{approvals}; no approval counts (policy #{authority.policy_sha.to_s[0, 12]})",
       override: override && override_problem(check, override, repo, head_sha, profile) }
+  rescue ChangePolicy::ApproversRequireMultiPin, ChangePolicy::InvalidApprovers => e
+    { approvals: "#{e.message}; no approval counts", override: override && e.message }
   end
 
   def override_problem(check, record, repo, sha, profile)

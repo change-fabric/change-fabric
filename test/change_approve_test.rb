@@ -279,4 +279,15 @@ class ChangeApproveRemoteTest < Minitest::Test
     assert_match(/no approval_pins.*nothing recorded/, err)
     assert_empty ChangeApprovalStore.new(@sha).approvals
   end
+
+  # 0.41.0: an approvers-only policy is never read as unpinned.
+  def test_remote_refuses_an_approvers_only_policy
+    begin
+      status, = approve([ @sha, "--repo", @repo, "--remote" ], auth: approvers_authority)
+      refute_equal 0, status
+    rescue ChangePolicy::ApproversRequireMultiPin
+      nil
+    end
+    assert_empty ChangeApprovalStore.new(@sha).approvals
+  end
 end

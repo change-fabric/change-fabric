@@ -129,6 +129,18 @@ class PulseGrantsTest < Minitest::Test
     refute grants(pins: nil).allows?("nudge_worker"), "no authoritative policy means no grant"
   end
 
+  # 0.41.0: the authoritative path never reads an approvers-only policy as
+  # unpinned (StandingReceipt, shared with autopilot windows).
+  def test_an_approvers_only_authoritative_policy_vouches_for_no_grant
+    record
+    auth = approvers_authority
+    original = ApprovalConsole::Recorder.method(:authority_for)
+    ApprovalConsole::Recorder.define_singleton_method(:authority_for) { |_root| auth }
+    refute grants(pins: :authoritative).allows?("nudge_worker")
+  ensure
+    ApprovalConsole::Recorder.define_singleton_method(:authority_for, original) if original
+  end
+
   def test_a_malformed_proof_object_is_rejected_without_aborting_the_scan
     record
     store = ChangeGrantStore.new

@@ -156,6 +156,17 @@ class ChangeTagGuardTest < Minitest::Test
     assert_nil release_verdict("git push origin refs/tags/skills/v1.0.0")
   end
 
+  # 0.41.0: an approvers-only policy is never read as unpinned.
+  def test_an_approvers_only_policy_denies_a_phone_approved_release
+    start_phone_console
+    write_change_md(passkey_policy.sub("approval_pins:\n", "approvers:\n    - id: a\n").gsub("    receipt_key", "      receipt_key")
+                                  .gsub("    rp_id", "      rp_id"))
+    git("tag", "skills/v1.0.0")
+    record_pass
+    approve_release
+    refute_nil release_verdict
+  end
+
   def test_the_release_approval_binds_the_exact_commit
     release_fixture
     approve_release

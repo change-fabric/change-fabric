@@ -103,4 +103,13 @@ module PhoneConsole
   def authority(pins: authoritative_pins)
     ChangePolicy::Authority.new(policy: FakePolicy.new(pins), policy_sha: POLICY_SHA, ref: "origin/main")
   end
+
+  # A real policy listing this console under change_policy.approvers (0.41.0),
+  # which no single-pin call site can verify yet: every approval must deny.
+  def approvers_policy
+    ChangePolicy.new({ "require_approval_proof" => "passkey",
+                       "approvers" => [ authoritative_pins.merge("id" => "a") ] }, nil)
+  end
+
+  def approvers_authority = ChangePolicy::Authority.new(policy: approvers_policy, policy_sha: POLICY_SHA, ref: "origin/main")
 end

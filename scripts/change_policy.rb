@@ -31,6 +31,16 @@ class ChangePolicy
   # rather than rescue it into nil.
   class Unreadable < StandardError; end
 
+  # change_policy.approvers (0.41.0) is malformed, or set together with
+  # approval_pins. Never rescued into "unpinned".
+  class InvalidApprovers < StandardError; end
+
+  # Raised by `approval_pins` on an approvers-only policy: a single-pin call
+  # site cannot verify it and must deny, never read it as unpinned.
+  class ApproversRequireMultiPin < StandardError; end
+
+  Approver = Data.define(:id, :rp_id, :receipt_key_fingerprint)
+
   DEFAULT_PROTECTED = %w[staging production].freeze
 
   # Prefixes that disambiguate a promotion: key. A git refname cannot contain
@@ -424,12 +434,40 @@ class ChangePolicy
 
   # change_policy.approval_pins (0.26.0): { 'receipt_key_fingerprint',
   # 'rp_id' }, or nil when absent or malformed. Only meaningful on a policy
-  # read through `authoritative`.
+  # read through `authoritative`. A policy that sets approvers (0.41.0) raises
+  # ApproversRequireMultiPin rather than returning nil, so no single-pin caller
+  # can read an approvers-only repo as unpinned.
   def approval_pins
+    approvers_conflict!
+    raise ApproversRequireMultiPin, 'this repo lists change_policy.approvers, which this toolkit cannot verify yet; every approval is refused' if @policy.key?('approvers')
+
     pins = @policy['approval_pins']
     return nil unless pins.is_a?(Hash)
 
     { 'receipt_key_fingerprint' => pins['receipt_key_fingerprint'].to_s, 'rp_id' => pins['rp_id'].to_s }
+  end
+
+  # change_policy.approvers (0.41.0) as Approver values, or the legacy
+  # approval_pins as one approver with id 'default', or [] when neither is set.
+  # Both set, or a malformed list, raises: no caller may read either as unset.
+  def approvers
+    approvers_conflict!
+    if @policy.key?('approvers')
+      errors = ChangeSchema.approvers_errors(@policy['approvers'])
+      raise InvalidApprovers, errors.join('; ') unless errors.empty?
+
+      @policy['approvers'].map { |h| Approver.new(id: h['id'], rp_id: h['rp_id'], receipt_key_fingerprint: h['receipt_key_fingerprint']) }
+    elsif (pins = approval_pins)
+      [ Approver.new(id: 'default', rp_id: pins['rp_id'], receipt_key_fingerprint: pins['receipt_key_fingerprint']) ]
+    else
+      []
+    end
+  end
+
+  def approvers_conflict!
+    return unless @policy.key?('approvers') && @policy.key?('approval_pins')
+
+    raise InvalidApprovers, 'change_policy: approvers and approval_pins are mutually exclusive'
   end
 
   # change_policy.required_checks (0.40.0): the check run names GitHub CI must

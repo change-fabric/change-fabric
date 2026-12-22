@@ -559,6 +559,19 @@ class ChangeMergeGuardCarveOutTest < Minitest::Test
                  JSON.parse(io.string).dig("hookSpecificOutput", "permissionDecisionReason"))
   end
 
+  # 0.41.0: an approvers-only base policy is never read as unpinned; with no
+  # verifier for it yet, even an ordinary merge denies. Both keys set denies.
+  def test_an_approvers_only_or_conflicting_base_policy_denies
+    entry = authoritative_pins.merge("id" => "a")
+    only = ChangePolicy.new({ "approvers" => [ entry ], "promotion" => { "main" => { "require_change_pass" => false } } }, nil)
+    both = ChangePolicy.new({ "approvers" => [ entry ], "approval_pins" => authoritative_pins,
+                              "promotion" => { "main" => { "require_change_pass" => false } } }, nil)
+    [ only, both ].each do |base_policy|
+      refute_nil unlisted_verdict([ "README.md" ], base_policy: base_policy)
+      refute_nil unlisted_verdict([ "CHANGE.md" ], base_policy: base_policy)
+    end
+  end
+
   # An empty carve-out list still leaves an ordinary file alone; only a pinned
   # never-waived file is a carve-out there (see the pinned tests below).
   def test_a_repo_without_a_carve_out_list_is_unaffected

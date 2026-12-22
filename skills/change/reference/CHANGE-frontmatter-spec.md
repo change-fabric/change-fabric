@@ -1,6 +1,6 @@
 # CHANGE.md frontmatter specification
 
-Schema version: 0.40.0
+Schema version: 0.41.0
 
 Status: stable. This is the golden reference for authoring a repo's
 `CHANGE.md` frontmatter. A maintainer or an AI agent creating a new repo's
@@ -1219,6 +1219,9 @@ rules in a form the gate can enforce, and the body is expected to explain it.
 | `change_policy.require_approval_proof` | `local`, `remote` or `passkey` | no (default unset) | (0.25.0; `passkey` 0.26.0) What the merge and tag gates require of the approval records (`change_approve.rb`) and overrides (`change_override.rb`) for the commit. An invalid, tampered or sync-conflicted proof is refused at every setting. `local` also refuses a record with no proof and accepts any proof that verifies, terminal TOTP included. `remote` accepts only a proof carrying a signed approval console receipt: a phone passkey approval, or a terminal approval the console accepted live or on sync. `passkey` (0.26.0) accepts only a phone passkey approval (kind `webauthn+totp`, receipt channel `console`), checks the local pins against `approval_pins`, refuses an override whose reason is under 20 characters or whose receipt is 24h old or older when it is used, and is read from the default branch (or the PR base), never the working tree; step approvals never expire. Unset is the compatibility window: a record with no proof still passes, with a warning. Any other value is a schema error. |
 | `change_policy.approval_pins.receipt_key_fingerprint` | string | required by `passkey` | (0.26.0) `sha256:<64 hex>` of the approval console receipt public key's SubjectPublicKeyInfo DER. The machine's pinned receipt key must hash to it, or every proof is refused. |
 | `change_policy.approval_pins.rp_id` | string | required by `passkey` | (0.26.0) The approval console's WebAuthn rpId. The machine's pinned rpId must equal it, or every proof is refused. |
+| `change_policy.approvers[].id` | string | yes, per entry | (0.41.0) The approver's label: a lowercase slug (`[a-z0-9][a-z0-9_-]`, up to 32 characters), unique in the list. Recorded beside each receipt for display only; gates re-derive it from the console that verified the proof and never trust a stored label. |
+| `change_policy.approvers[].rp_id` | string | yes, per entry | (0.41.0) That approver's console WebAuthn rpId, unique in the list. `approvers` is a non-empty list of entries with exactly `id`, `rp_id` and `receipt_key_fingerprint`; a receipt from any listed console satisfies the gate. It satisfies `passkey` in place of `approval_pins`, and setting both is a schema error every guard refuses. |
+| `change_policy.approvers[].receipt_key_fingerprint` | string | yes, per entry | (0.41.0) `sha256:<64 hex>` of that console's receipt public key SubjectPublicKeyInfo DER, unique in the list. |
 | `change_policy.admin_bypass.allowed` | boolean | no (default false) | Whether admin-bypass merging (`gh pr merge --admin`) is permitted at all for a protected branch. |
 | `change_policy.admin_bypass.require_change_pass` | boolean | no (default true) | Whether an allowed admin bypass still requires the cf:change gate to have passed. |
 | `change_policy.admin_bypass.conditions` | string | no | The repo's stated condition for an acceptable admin bypass, surfaced in the gate's deny reason. |
@@ -2229,3 +2232,9 @@ root `RELEASING.md`.
   `required_checks`; when
   neither names one the check is skipped. An unreadable protection with the
   key absent denies; `required_checks: []` opts out.
+- 0.41.0: additive. `change_policy.approvers`: a list of
+  `{id, rp_id, receipt_key_fingerprint}`, one per approval console. Any listed
+  approver's receipt satisfies the gate. Mutually exclusive with
+  `approval_pins`, which stays valid as the one-approver shorthand. A toolkit
+  that cannot verify `approvers` yet refuses every approval in a repo that
+  lists them, so switch only after installing a release that can.

@@ -28,6 +28,19 @@ export interface ReleaseNote {
 }
 
 export const RELEASE_NOTES: Record<string, ReleaseNote> = {
+  "0.41.0": {
+    version: "0.41.0",
+    date: "2026-12-22",
+    headline: "A repo can list several approvers.",
+    highlights: [
+      {
+        title: "change_policy.approvers",
+        body:
+          "A list of approval consoles, each with its own id, rpId and receipt key fingerprint. A receipt from any listed approver satisfies the gate. It replaces approval_pins, which stays valid as the one-approver shorthand; setting both is a schema error.",
+      },
+    ],
+    upgrade: "Nothing for an existing CHANGE.md. Switch approval_pins to approvers only after installing a toolkit release that verifies several approvers; an older toolkit refuses every approval in a repo that lists them.",
+  },
   "0.40.0": {
     version: "0.40.0",
     date: "2026-12-09",
