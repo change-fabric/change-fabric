@@ -75,11 +75,11 @@ class ChangeAutopilot
                      scripts/contributors_team.rb scripts/docker_doctrine_guard.rb scripts/emit_digest.rb
                      scripts/execution_config_schema.rb scripts/figma_url.rb scripts/guarded_command.rb
                      scripts/merge_mode_slug.rb scripts/model_roles.rb scripts/path_canon.rb scripts/review_key.rb
-                     scripts/shell_git.rb scripts/tap_ledger.rb scripts/tracker_policy.rb
-                     .github/cf-prod-approval-credentials.json .github/cf-prod/scripts/**].freeze
+                     scripts/shell_git.rb scripts/tap_ledger.rb scripts/tracker_policy.rb].freeze
 
   NEVER_WAIVED = (%w[.github/workflows/** Rakefile scripts/test_shards.rb scripts/ci_local.rb scripts/ready_bar.rb
                     scripts/changed_tests.rb .githooks/** scripts/required_ci.rb
+                    .github/cf-prod-approval-credentials.json .github/cf-prod/scripts/**
                     scripts/suite_pass_cache.rb scripts/test_manifest.rb scripts/test_run.rb
                     test/run_report.rb test/test_caps.rb test/git_fixture.rb test/hang_watchdog.rb
                     scripts/change_autopilot*.rb scripts/change_merge_guard.rb scripts/change_pr_facts.rb

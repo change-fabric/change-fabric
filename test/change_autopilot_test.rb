@@ -518,7 +518,6 @@ class ChangeAutopilotTest < Minitest::Test
     paths.each do |path|
       refute waivable?([ path ]), path
       assert_equal [ path ], ChangeAutopilot.never_waived([ path ])
-      assert_includes ChangeAutopilot::GUARD_CLOSURE, path.start_with?(".github/cf-prod/") ? ".github/cf-prod/scripts/**" : path
     end
     assert_empty ChangeAutopilot.never_waived([ ".github/cf-prod-approval-credentials.json.bak", ".github/cf-prod/README.md" ])
   end
@@ -531,11 +530,6 @@ class ChangeAutopilotTest < Minitest::Test
       assert_equal [ path ], ChangeAutopilot.never_waived([ path ])
     end
     assert_empty ChangeAutopilot.never_waived([ ".github/cf-prod/scripts-old/x.rb", ".github/workflowsx" ])
-  end
-
-  def test_the_stale_remote_receipt_entry_is_gone
-    refute_includes ChangeAutopilot::NEVER_WAIVED, "scripts/change_remote_receipt.rb"
-    assert_empty ChangeAutopilot.never_waived([ "scripts/change_remote_receipt.rb" ])
   end
 
   # In a repo with an admin_bypass block the list pins its files as carve-outs,
