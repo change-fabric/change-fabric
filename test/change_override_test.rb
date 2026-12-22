@@ -208,7 +208,7 @@ class ChangeOverrideRemoteTest < Minitest::Test
     wrong = authority(pins: authoritative_pins.merge("rp_id" => "evil.example.com"))
     status, _out, err = run_remote([ SHA, "--remote", "--reason", REASON ], auth: wrong)
     assert_equal 1, status
-    assert_match(/"evil.example.com" is not enrolled on this machine.*nothing recorded/, err)
+    assert_match(/no listed approver console is enrolled on this machine. Listed: evil.example.com.*nothing recorded/, err)
     refute ChangeOverrideStore.new(SHA).authorized?
   end
 

@@ -25,7 +25,9 @@ class ChangeProdRunnerGenTest < Minitest::Test
   end
 
   def test_matches_the_golden_file
-    assert_equal File.read(GOLDEN), generate
+    # The two digest lines change with any runner script, so they are masked.
+    mask = ->(text) { text.gsub(/^(# (?:digest|scripts): sha256:)[0-9a-f]{64}$/, "\\1<sha>") }
+    assert_equal File.read(GOLDEN), mask.call(generate)
   end
 
   def test_production_is_not_emitted_while_anything_blocks_it
@@ -203,6 +205,50 @@ class ChangeProdRunnerGenTest < Minitest::Test
       err = StringIO.new
       assert_equal 1, Gen.run([ "--check", "--root", root ], stderr: err)
       assert_match(/vendored scripts are missing or differ/, err.string)
+    end
+  end
+
+  # In the consumer's CI the generator runs from the vendored copy, so it has
+  # no toolkit to compare with; the digest in the workflow catches the edit.
+  def test_the_vendored_check_fails_on_a_hand_edited_or_missing_script
+    Dir.mktmpdir do |root|
+      assert_equal 0, Gen.run([ "--config", FIXTURE, "--root", root ], stdout: StringIO.new)
+      scripts = File.join(root, Gen::SCRIPTS)
+      run = ->(*args) { Open3.capture2e(RbConfig.ruby, File.join(scripts, "change_prod_runner_gen.rb"), "--check", "--root", root, *args) }
+      check = -> { run.call("--config", FIXTURE) }
+      assert_predicate run.call.last, :success?
+      out, status = check.call
+      assert_predicate status, :success?, out
+      target = File.join(scripts, "change_prod_sql.rb")
+      File.write(target, "#{File.read(target)}# edited\n")
+      assert_equal 1, Gen.run([ "--check", "--root", root ], stderr: StringIO.new)
+      out, status = run.call
+      assert_equal 1, status.exitstatus, "no config: #{out}"
+      assert_match(/do not match the digest/, out)
+      out, status = check.call
+      assert_equal 1, status.exitstatus, out
+      assert_match(/vendored scripts/, out)
+      File.delete(target)
+      out, status = check.call
+      assert_equal 1, status.exitstatus, out
+    end
+  end
+
+  def test_cli_prints_the_credentials_shape_for_the_listed_approvers
+    Dir.mktmpdir do |root|
+      cfg = config
+      cfg["change_policy"]["approvers"] = %w[a b].map { |id| { "id" => id, "rp_id" => "#{id}.example", "receipt_key_fingerprint" => "sha256:#{id * 64}" } }
+      path = File.join(root, "config.yml")
+      File.write(path, YAML.dump(cfg))
+      out = StringIO.new
+      assert_equal 0, Gen.run([ "--config", path, "--root", root, "--repo", "acme/app" ], stdout: out)
+      shape = JSON.parse(out.string[/^\{\n.*?^\}/m])
+      assert_equal [ 2, "repo:github.com/acme/app", %w[a b] ], [ shape["schema_version"], shape["repo"], shape["approvers"].map { |entry| entry["id"] } ]
+      assert_equal ChangeProdGate::ENTRY_KEYS, shape["approvers"].first.keys.sort
+      refute_path_exists File.join(root, Gen::CREDENTIALS)
+      out = StringIO.new
+      Gen.run([ "--config", FIXTURE, "--root", root ], stdout: out)
+      assert_match(/warning: the gate will refuse every run: base CHANGE.md lists no approver/, out.string)
     end
   end
 

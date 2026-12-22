@@ -1,9 +1,11 @@
 # frozen_string_literal: true
 
+require 'json'
 require_relative 'approval_console/canonical'
 require_relative 'change_autopilot_store'
 require_relative 'change_prod_envelope'
 require_relative 'change_prod_gate'
+require_relative 'change_prod_runner_gen'
 require_relative 'change_prod_store'
 
 # Publishes an autopilot to the prod runner, from Ruby only (the hooks deny raw
@@ -44,12 +46,24 @@ module ChangeProdAutopilotRef
     receipts.mark_published(id, root: root)
     store ||= ChangeProdStore.new(root)
     store.create('autopilots', id, { 'protocol' => ChangeProdGate::AUTOPILOT_PROTOCOL, 'autopilot_id' => id, 'proof' => proof })
-    "published to the prod runner (refs/cf-prod/autopilots/#{id[0, 12]})"
+    "published to the prod runner (refs/cf-prod/autopilots/#{id[0, 12]}), #{approver_note(root, proof)}"
   rescue ChangeProdStore::Exists => e
     # A failed push removes the local ref, so a ref still here means it was published before.
     store.exists?('autopilots', id) ? 'already published to the prod runner' : not_published(e)
   rescue StandardError => e
     not_published(e)
+  end
+
+  # Which approver the runner will attribute this autopilot to, derived as the
+  # gate does but from the working tree. For the human only: the record carries
+  # no approver, and the gate derives it again from the base branch.
+  def approver_note(root, proof)
+    config = ChangeProdEnvelope.load_config(File.join(root, 'CHANGE.md'))
+    credentials = JSON.parse(File.read(File.join(root, ChangeProdRunnerGen::CREDENTIALS)))
+    pinned = ChangeProdGate.pinned(credentials, config)
+    "approver #{ChangeProdGate.approver_for(pinned, ChangeProdGate.parse_body(proof)['machine_id']).id}"
+  rescue StandardError => e
+    "but no approver matches it here, so the runner may refuse it: #{e.message}"
   end
 
   # Outcome. ok means the runner can no longer honor the autopilot, or it was

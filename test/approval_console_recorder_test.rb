@@ -198,6 +198,16 @@ class ApprovalConsoleRecorderTest < Minitest::Test
     assert_match(/no approval_pins/, recorder(auth: authority(pins: nil)).record(proof, expected: expected(override_attrs)).error)
   end
 
+  # 0.41.0: a listed approver records, labelled; an unlisted console does not.
+  def test_an_approvers_only_policy_records_only_a_listed_console
+    proof = phone_proof(override_attrs)
+    result = recorder(auth: unlisted_authority).record(proof, expected: expected(override_attrs))
+    assert_match(/not a listed approver/, result.error)
+    refute ChangeOverrideStore.new(SHA, profile: "prod").authorized?
+    assert recorder(auth: approvers_authority).record(proof, expected: expected(override_attrs)).ok?
+    assert_equal "a", ChangeOverrideStore.new(SHA, profile: "prod").read["approver"]
+  end
+
   def test_a_terminal_minted_proof_and_an_unknown_type_are_refused
     proof = phone_proof(override_attrs).merge("kind" => "totp-terminal")
     assert_match(/not a phone passkey approval/, record(override_attrs, proof: proof).error)

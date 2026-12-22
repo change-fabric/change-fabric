@@ -20,3 +20,6 @@
 - file: test/path_canon_test.rb
   test: test_wrong_case_returns_on_disk_case
   reason: platform alias, case-sensitive volume on Linux
+- file: test/change_prod_gate_test.rb
+  test: test_the_previous_release_gate_refuses_the_new_file
+  reason: reads the gate from the skills/v0.70.0 tag, and CI checks out no tags

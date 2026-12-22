@@ -138,6 +138,14 @@ class ChangeApproveTest < Minitest::Test
     assert_equal [ [ "web/boot.up", "staging" ] ], pending.map { |item| [ item.step, item.profile ] }
   end
 
+  def test_refuses_an_oversized_change_md_instead_of_reading_no_policy
+    File.write(File.join(@repo, "CHANGE.md"), "x" * (ChangeFrontmatter::MAX_BYTES + 1))
+    result, _out, output = approve(tty: true)
+    assert_equal 1, result
+    assert_match(/too large/, output)
+    refute_path_exists ChangeApprovalStore.new(@sha).path
+  end
+
   def test_usage_error_without_a_sha
     err = StringIO.new
     status = ChangeApprove.run([], stdin: FakeStdin.new(true, [ "" ]), stdout: StringIO.new, stderr: err)
@@ -277,6 +285,29 @@ class ChangeApproveRemoteTest < Minitest::Test
     status, _out, err = approve([ @sha, "--repo", @repo, "--remote" ], auth: authority(pins: nil))
     assert_equal 1, status
     assert_match(/no approval_pins.*nothing recorded/, err)
+    assert_empty ChangeApprovalStore.new(@sha).approvals
+  end
+
+  # Route refuses rather than guessing; that is an exit 1, never a crash.
+  def test_remote_refuses_cleanly_when_no_listed_console_can_be_routed_to
+    _status, _out, err = approve([ @sha, "--repo", @repo, "--remote" ], auth: unlisted_authority)
+    assert_match(/refusing: no listed approver console is enrolled on this machine.*nothing recorded/, err)
+    status, _out, err = approve([ @sha, "--repo", @repo, "--remote", "--approver", "nobody" ], auth: approvers_authority)
+    assert_equal 1, status
+    assert_match(/refusing: --approver nobody is not listed.*nothing recorded/, err)
+    assert_empty ChangeApprovalStore.new(@sha).approvals
+  end
+
+  def test_remote_records_through_the_approver_asked_for
+    status, _out, err = approve([ @sha, "--repo", @repo, "--remote", "--approver", "a" ], auth: approvers_authority)
+    assert_equal 0, status, err
+    assert_equal "a", ChangeApprovalStore.new(@sha).entries.first["approver"]
+  end
+
+  # 0.41.0: the phone approval records only for a listed approver.
+  def test_remote_refuses_an_unlisted_console_under_approvers
+    status, = approve([ @sha, "--repo", @repo, "--remote" ], auth: unlisted_authority)
+    refute_equal 0, status
     assert_empty ChangeApprovalStore.new(@sha).approvals
   end
 end

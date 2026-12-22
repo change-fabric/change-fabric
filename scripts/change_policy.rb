@@ -31,6 +31,20 @@ class ChangePolicy
   # rather than rescue it into nil.
   class Unreadable < StandardError; end
 
+  # The ref does have a CHANGE.md, but it is too large or does not parse. The
+  # repo is known to be governed, so no caller may treat it as ungoverned.
+  class Broken < Unreadable; end
+
+  # change_policy.approvers (0.41.0) is malformed, or set together with
+  # approval_pins. Never rescued into "unpinned".
+  class InvalidApprovers < StandardError; end
+
+  # Raised by `approval_pins` on an approvers-only policy: a single-pin call
+  # site cannot verify it and must deny, never read it as unpinned.
+  class ApproversRequireMultiPin < StandardError; end
+
+  Approver = Data.define(:id, :rp_id, :receipt_key_fingerprint)
+
   DEFAULT_PROTECTED = %w[staging production].freeze
 
   # Prefixes that disambiguate a promotion: key. A git refname cannot contain
@@ -43,12 +57,16 @@ class ChangePolicy
   BRANCH_PREFIX = 'branch:'
 
   # Loads the policy from a repo root's CHANGE.md. Returns nil when no CHANGE.md
-  # exists (ungoverned repo).
+  # exists (ungoverned repo). Raises ChangeFrontmatter::TooLarge on an oversized
+  # one: the default policy would drop the repo's own protected branches, so a
+  # guard denies on it and a CLI refuses.
   def self.for_repo(root)
     path = File.join(root, 'CHANGE.md')
     return nil unless File.exist?(path)
 
     new(ChangeFrontmatter.parse_file(path)['change_policy'], path)
+  rescue ChangeFrontmatter::TooLarge
+    raise
   rescue StandardError
     # A malformed CHANGE.md must not wedge every merge; fall back to the
     # conservative default policy so the gate still protects the named branches.
@@ -78,7 +96,7 @@ class ChangePolicy
     out, ok, err = git_show_change_md(root, commit)
     return parse_ref_policy(out, ref) if ok
 
-    raise Unreadable, "cannot read CHANGE.md at #{ref} in #{root}: #{err.strip}"
+    raise Broken, "cannot read CHANGE.md at #{ref} in #{root}: #{err.strip}"
   end
 
   # The approval policy authority (0.26.0): the policy, the commit it was read
@@ -184,7 +202,7 @@ class ChangePolicy
     front = ChangeFrontmatter.parse(out)
     new(front['change_policy'], "#{ref}:CHANGE.md", app_configs: registered_app_configs(front['change_config']))
   rescue StandardError => e
-    raise Unreadable, "cannot parse CHANGE.md at #{ref}: #{e.class}: #{e.message}"
+    raise Broken, "cannot parse CHANGE.md at #{ref}: #{e.class}: #{e.message}"
   end
 
   # The repo-relative config paths change_config.apps registers (0.36.0
@@ -417,19 +435,51 @@ class ChangePolicy
 
   # change_policy.require_approval_proof (0.25.0): 'local', 'remote',
   # 'passkey' (0.26.0), or nil (unset or invalid) for the compatibility window.
+  # A policy listing approvers is always passkey: the schema requires it, and
+  # no weaker level may read such a repo as unpinned.
   def require_approval_proof
+    return 'passkey' if @policy.key?('approvers')
+
     value = @policy['require_approval_proof']
     ChangeSchema::APPROVAL_PROOF_LEVELS.include?(value) ? value : nil
   end
 
   # change_policy.approval_pins (0.26.0): { 'receipt_key_fingerprint',
   # 'rp_id' }, or nil when absent or malformed. Only meaningful on a policy
-  # read through `authoritative`.
+  # read through `authoritative`. A policy that sets approvers (0.41.0) raises
+  # ApproversRequireMultiPin rather than returning nil, so no single-pin caller
+  # can read an approvers-only repo as unpinned.
   def approval_pins
+    approvers_conflict!
+    raise ApproversRequireMultiPin, 'this repo lists change_policy.approvers, so a single approval_pins cannot be read' if @policy.key?('approvers')
+
     pins = @policy['approval_pins']
     return nil unless pins.is_a?(Hash)
 
     { 'receipt_key_fingerprint' => pins['receipt_key_fingerprint'].to_s, 'rp_id' => pins['rp_id'].to_s }
+  end
+
+  # change_policy.approvers (0.41.0) as Approver values, or the legacy
+  # approval_pins as one approver with id 'default', or [] when neither is set.
+  # Both set, or a malformed list, raises: no caller may read either as unset.
+  def approvers
+    approvers_conflict!
+    if @policy.key?('approvers')
+      errors = ChangeSchema.approvers_errors(@policy['approvers'])
+      raise InvalidApprovers, errors.join('; ') unless errors.empty?
+
+      @policy['approvers'].map { |h| Approver.new(id: h['id'], rp_id: h['rp_id'], receipt_key_fingerprint: h['receipt_key_fingerprint']) }
+    elsif (pins = approval_pins)
+      [ Approver.new(id: ChangeSchema::LEGACY_APPROVER_ID, rp_id: pins['rp_id'], receipt_key_fingerprint: pins['receipt_key_fingerprint']) ]
+    else
+      []
+    end
+  end
+
+  def approvers_conflict!
+    return unless @policy.key?('approvers') && @policy.key?('approval_pins')
+
+    raise InvalidApprovers, 'change_policy: approvers and approval_pins are mutually exclusive'
   end
 
   # change_policy.required_checks (0.40.0): the check run names GitHub CI must

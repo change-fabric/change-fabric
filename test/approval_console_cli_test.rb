@@ -627,7 +627,7 @@ class ApprovalConsoleRecordVerbTest < Minitest::Test
       assert_equal [ "grant", %w[nudge_worker stop_runaway], (@now + 8 * 3600).utc.iso8601 ], body.values_at("type", "scope_list", "grant_expires_at")
       assert_empty Dir.glob(File.join(@home, ".claude", "cf", "change", "grants", "*"))
       assert_equal 0, cli([ "record", rid, "--repo", checkout ]).first
-      grants = PulseGrants.new(project: checkout, store: @store, now: @now, pins: authoritative_pins)
+      grants = PulseGrants.new(project: checkout, store: @store, now: @now, approvers: approvers_for(authoritative_pins))
       assert grants.allows?("nudge_worker")
       refute grants.allows?("reorder_phase")
     end
@@ -1240,7 +1240,7 @@ class ApprovalConsoleRecordVerbTest < Minitest::Test
       status, out, err = cli([ "request", "--type", "release", "--tag", "skills/v1.0.0", "--sha", SHA, "--repo", grant_checkout, "--no-wait" ],
                              io: { ready_bar: ->(*_args, **_kw) { [] } })
       assert_equal [ 2, "" ], [ status, out ]
-      assert_includes err, "this machine routes to #{OTHER_RP}, the repo pins #{HOST}; enroll or route the repo's console first"
+      assert_includes err, "this machine routes to #{OTHER_RP}, the repo lists #{HOST}; enroll or route the repo's console first"
       assert_equal 0, requests_posted
     end
   end
@@ -1286,14 +1286,14 @@ class ApprovalConsoleRecordVerbTest < Minitest::Test
     misname_console_record
     status, out, = preflight("review")
     assert_equal 2, status
-    assert_includes out.lines, "console profile: refused: this machine routes to #{OTHER_RP}, the repo pins #{HOST}; enroll or route the repo's console first\n"
+    assert_includes out.lines, "console profile: refused: this machine routes to #{OTHER_RP}, the repo lists #{HOST}; enroll or route the repo's console first\n"
   end
 
   def test_preflight_refuses_when_the_pinned_console_is_not_enrolled
     FileUtils.rm_rf(File.join(@store.dir, "consoles", HOST))
     status, out, = preflight("review")
     assert_equal 2, status
-    assert_match(/\Aconsole profile: refused: this repo's approval_pins.rp_id "#{Regexp.escape(HOST)}" is not enrolled/, out.lines.last)
+    assert_match(/\Aconsole profile: refused: no listed approver console is enrolled on this machine. Listed: #{Regexp.escape(HOST)}/, out.lines.last)
   end
 
   def test_preflight_names_only_the_autopilot_type

@@ -48,6 +48,9 @@ class ForcePushGuard
     return 'a forced push that cannot be parsed' if unparseable? && forceish?
 
     push_violation || gh_api_violation || rewrite_violation
+  rescue ChangeFrontmatter::TooLarge => e
+    # Raised only while judging a rewrite or delete, by protected_branches.
+    "a branch rewrite or delete while CHANGE.md is too large to read its protected branches (#{e.message})"
   end
 
   private
@@ -125,7 +128,7 @@ class ForcePushGuard
       seg.each do |token|
         ref = token[%r{git/refs/heads/([^?\s]+)}, 1]
         return "deleting the protected branch '#{ref}' through gh api" if ref && verb == 'DELETE' && protected?(ref)
-        return "a forced ref update of '#{ref}' through gh api" if ref && verb == 'PATCH' && protected?(ref) && seg.any? { |t| t.match?(/\Aforce=true\z/i) }
+        return "a forced ref update of '#{ref}' through gh api" if ref && verb == 'PATCH' && seg.any? { |t| t.match?(/\Aforce=true\z/i) } && protected?(ref)
 
         protection = token[%r{branches/([^/\s]+)/protection}, 1]
         return "removing the protection of '#{protection}' through gh api" if protection && verb == 'DELETE' && protected?(protection)
@@ -156,6 +159,8 @@ class ForcePushGuard
     @protected_branches ||= begin
       root = git('rev-parse', '--show-toplevel')
       (root && ChangePolicy.for_repo(root)&.protected_branches) || []
+    rescue ChangeFrontmatter::TooLarge
+      raise
     rescue StandardError
       []
     end

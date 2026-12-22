@@ -166,9 +166,10 @@ class ChangeProdRecoveryTest < Minitest::Test
 
   def test_the_audit_record_carries_statements_counts_and_the_artifact_id
     statements = [ { sql_sha256: "a" * 64, kind: "delete", estimated_rows: 40, actual_rows: 38, extra: "dropped" } ]
-    record = Recovery.audit_record(request_id: ID, autopilot_id: "b" * 64, op: "purge", statements: statements,
+    record = Recovery.audit_record(request_id: ID, autopilot_id: "b" * 64, approver: "a", op: "purge", statements: statements,
                                    artifact: { "kind" => "rds_snapshot", "id" => "snap-1" }, result: "ok")
     assert_equal "cf.prod.audit/1", record["protocol"]
+    assert_equal "a", record["approver"]
     assert_equal [ { "sql_sha256" => "a" * 64, "kind" => "delete", "estimated_rows" => 40, "actual_rows" => 38 } ], record["statements"]
     assert_equal "snap-1", record.dig("artifact", "id")
     assert_equal "b" * 64, record["autopilot_id"]
@@ -178,7 +179,7 @@ class ChangeProdRecoveryTest < Minitest::Test
     dir = Dir.mktmpdir
     GitFixture.git_init(dir, "-b", "main")
     store = ChangeProdStore.new(dir)
-    record = Recovery.audit_record(request_id: ID, autopilot_id: "b" * 64, op: "purge", statements: [], artifact: nil, result: "refused")
+    record = Recovery.audit_record(request_id: ID, autopilot_id: "b" * 64, approver: "a", op: "purge", statements: [], artifact: nil, result: "refused")
     assert_equal "refs/cf-prod/audit/#{ID}", Recovery.write_audit(store, record, push: false)
     assert_equal "refused", store.read("audit", ID)["result"]
     assert_raises(ChangeProdStore::Exists) { Recovery.write_audit(store, record, push: false) }

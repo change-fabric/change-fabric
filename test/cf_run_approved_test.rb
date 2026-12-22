@@ -62,10 +62,10 @@ class CfRunApprovedTest < Minitest::Test
     proof
   end
 
-  def runner(at: @now, account: nil, run: nil, profile: nil, env: {})
+  def runner(at: @now, account: nil, run: nil, profile: nil, env: {}, auth: authority)
     @out = StringIO.new
     @err = StringIO.new
-    opts = { home: @home, store: @store, client: client, authority: authority, clock: -> { at }, out: @out, err: @err }
+    opts = { home: @home, store: @store, client: client, authority: auth, clock: -> { at }, out: @out, err: @err }
     @profiles = []
     opts[:account] = ->(used) { @profiles << used; account } if account
     opts[:profile] = profile
@@ -83,6 +83,15 @@ class CfRunApprovedTest < Minitest::Test
     assert_includes @out.string, "commit=#{@sha}"
     refute_path_exists @script
     assert_path_exists File.join(@queue, "done", "0001-hello.sh")
+  end
+
+  # 0.41.0: only a listed approver's receipt runs the script.
+  def test_an_approvers_only_policy_runs_only_a_listed_console
+    approve
+    refute_equal 0, runner(auth: unlisted_authority).run(@script, repo: @repo)
+    assert_match(/not a listed approver/, @err.string)
+    assert_path_exists @script
+    assert_equal 0, runner(auth: approvers_authority).run(@script, repo: @repo), @err.string
   end
 
   def test_a_tampered_script_is_refused_and_nothing_runs

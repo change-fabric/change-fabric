@@ -16,7 +16,7 @@ require 'time'
 # run attempt is the one that claimed.
 #
 # Item (the console's contract, #575): pk `CLAIM#<request_id>`, sk `CLAIM`, plus
-# digest, run_id, run_attempt, claimed_at and expires_at (epoch seconds,
+# digest, approver (the id the gate derived), run_id, run_attempt, claimed_at and expires_at (epoch seconds,
 # claimed_at plus 30 days, the table's TTL attribute). `DynamoStore` shells out
 # to the aws CLI with an argv array (never a shell string) using the ambient
 # credentials: the generated claim job assumes `claim_role` through OIDC before
@@ -45,8 +45,8 @@ module ChangeProdClaim
     { table: table, role: role, region: region }
   end
 
-  def item(request_id:, digest:, run_id:, attempt:, now:)
-    { 'pk' => { 'S' => "CLAIM##{request_id}" }, 'sk' => { 'S' => 'CLAIM' }, 'digest' => { 'S' => digest }, 'run_id' => { 'S' => run_id.to_s },
+  def item(request_id:, digest:, approver:, run_id:, attempt:, now:)
+    { 'pk' => { 'S' => "CLAIM##{request_id}" }, 'sk' => { 'S' => 'CLAIM' }, 'digest' => { 'S' => digest }, 'approver' => { 'S' => approver }, 'run_id' => { 'S' => run_id.to_s },
       'run_attempt' => { 'S' => attempt.to_s }, 'claimed_at' => { 'S' => now.utc.iso8601 },
       'expires_at' => { 'N' => (now.to_i + RETENTION).to_s } }
   end

@@ -7,18 +7,22 @@ require "base64"
 require_relative "git_fixture"
 require_relative "support/soft_authenticator"
 require_relative "support/fake_claim_store"
+require_relative "support/prod_approvers"
 require_relative "../scripts/change_prod_gate"
 
 # The runner accepts an autopilot ref in place of a per-action approval ref.
 # Proofs are real passkey assertions plus signed console receipts.
 class ChangeProdGateAutopilotTest < Minitest::Test
+  include ProdApprovers
+
   Gate = ChangeProdGate
   Canonical = ApprovalConsole::Canonical
   RP_ID = "abc123.lambda-url.us-east-1.on.aws"
   MACHINE = "11111111-2222-4333-8444-555555555555"
   REPO_ID = "repo:github.com/acme/app"
   NOW = Time.utc(2026, 11, 24, 15, 0, 0)
-  FIXTURE = File.expand_path("fixtures/prod/runner.yml", __dir__)
+  RP_B = "beta5678.lambda-url.us-east-2.on.aws"
+  MACHINE_B = "22222222-2222-4333-8444-555555555555"
 
   def setup
     @dir = Dir.mktmpdir
@@ -26,9 +30,9 @@ class ChangeProdGateAutopilotTest < Minitest::Test
     GitFixture.git(@dir, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "base")
     @sha = GitFixture.git(@dir, "rev-parse", "HEAD").strip
     @store = ChangeProdStore.new(@dir)
-    @config = YAML.safe_load_file(FIXTURE)
-    @passkey = SoftAuthenticator.new
-    @signer = SoftReceiptSigner.new
+    @a = Approver.make("a", rp_id: RP_ID, machine: MACHINE)
+    @b = Approver.make("b", rp_id: RP_B, machine: MACHINE_B)
+    @config = runner_config(@a, @b)
     @envelope = ChangeProdEnvelope.build(config: @config, op: "rotate_tenant_key", params: { "tenant_id" => "t_101" },
                                          profile: "staging", version: @sha, requested_by: "agent:s1")
     @id = @envelope["request_id"]
@@ -37,10 +41,7 @@ class ChangeProdGateAutopilotTest < Minitest::Test
 
   def teardown = FileUtils.remove_entry(@dir)
 
-  def credentials(overrides = {})
-    { "rp_id" => RP_ID, "repo" => REPO_ID, "machine_ids" => [ MACHINE ], "credentials" => @passkey.pinned,
-      "receipt_public_key" => @signer.public_pem }.merge(overrides)
-  end
+  def credentials = credentials_file(REPO_ID, @a.pinned, @b.pinned)
 
   def autopilot_body(created: "2026-11-24T14:00:00Z", ends: "2026-11-24T23:00:00Z", scope: %w[prod review], repo: REPO_ID, machine: MACHINE)
     Canonical.build("type" => "autopilot", "machine_id" => machine, "repo" => repo, "sha" => @sha, "profile" => nil,
@@ -48,15 +49,15 @@ class ChangeProdGateAutopilotTest < Minitest::Test
                     "summary" => "autopilot", "scope_list" => scope, "autopilot_expires_at" => ends)
   end
 
-  def passkey_proof(body, bare: false)
-    proof = { "kind" => "webauthn+totp", "body" => body, "totp_step" => 7 }.merge(@passkey.assert(body, rp_id: RP_ID))
+  def passkey_proof(body, bare: false, by: @a)
+    proof = { "kind" => "webauthn+totp", "body" => body, "totp_step" => 7 }.merge(by.passkey.assert(body, rp_id: by.rp_id))
     return proof if bare
 
     assertion = Digest::SHA256.hexdigest(%w[authenticator_data client_data_json signature].map { |key| Base64.urlsafe_decode64(proof[key]) }.join)
-    fields = { "v" => 1, "kind" => proof["kind"], "machine_id" => MACHINE, "request_id" => Canonical.parse(body)["request_id"],
+    fields = { "v" => 1, "kind" => proof["kind"], "machine_id" => Canonical.parse(body)["machine_id"], "request_id" => Canonical.parse(body)["request_id"],
                "body_sha256" => Canonical.body_sha256(body), "assertion_sha256" => assertion, "totp_step" => 7,
                "channel" => "console", "accepted_at" => "2026-11-24T14:05:00Z" }
-    proof.merge("receipt" => @signer.receipt(fields))
+    proof.merge("receipt" => by.signer.receipt(fields))
   end
 
   def publish(proof = passkey_proof(autopilot_body), id: nil, **fields)
@@ -81,7 +82,16 @@ class ChangeProdGateAutopilotTest < Minitest::Test
     assert_predicate result, :ok?, result.reason
     assert_equal :autopilot, result.level
     assert_equal id, result.autopilot_id
+    assert_equal "a", result.approver
     assert_equal @id, result.envelope["request_id"]
+  end
+
+  def test_a_second_approver_is_named_and_never_mixed_with_the_first
+    publish(passkey_proof(autopilot_body(machine: MACHINE_B), by: @a))
+    publish(passkey_proof(autopilot_body, by: @b))
+    assert_refused verify, /(autopilot proof refused.*){2}/
+    publish(passkey_proof(autopilot_body(machine: MACHINE_B), by: @b))
+    assert_equal "b", verify.approver
   end
 
   def test_with_neither_approval_nor_autopilot_it_refuses
@@ -196,16 +206,19 @@ class ChangeProdGateAutopilotTest < Minitest::Test
     GitFixture.git(origin, "clone", "-q", origin, clone)
     creds = File.join(clone, "creds.json")
     File.write(creds, JSON.generate(credentials))
-    base = [ "--request-id", @id, "--repo", clone, "--config", FIXTURE, "--credentials", creds, "--allow-environments", "staging",
+    config_path = File.join(clone, "config.yml")
+    File.write(config_path, YAML.dump(@config))
+    base = [ "--request-id", @id, "--repo", clone, "--config", config_path, "--credentials", creds, "--allow-environments", "staging",
              "--version-root", clone ]
     env = { "GITHUB_REF" => "refs/heads/main", "GITHUB_RUN_ID" => "5", "GITHUB_RUN_ATTEMPT" => "1" }
     out = StringIO.new
     claims = FakeClaimStore.new
     assert_equal 0, Gate.run([ "verify" ] + base, env: env, stdout: out, stderr: StringIO.new, now: NOW, claim_store: claims)
     assert_match(/autopilot_id=#{id}/, out.string)
-    assert_match(/proof level autopilot/, out.string)
+    assert_match(/proof level autopilot, approver a/, out.string)
     assert_equal 0, Gate.run([ "claim" ] + base, env: env, stdout: StringIO.new, stderr: StringIO.new, now: NOW, claim_store: claims)
     assert_equal 1, claims.items.size
+    assert_equal "a", claims.items.values.first["approver"]["S"]
     err = StringIO.new
     assert_equal 1, Gate.run([ "claim" ] + base, env: env, stdout: StringIO.new, stderr: err, now: NOW, claim_store: claims)
     assert_match(/already consumed/, err.string)

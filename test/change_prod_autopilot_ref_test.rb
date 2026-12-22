@@ -6,6 +6,7 @@ require "yaml"
 require "stringio"
 require_relative "git_fixture"
 require_relative "support/phone_console"
+require_relative "support/prod_approvers"
 require_relative "../scripts/approval_console"
 require_relative "../scripts/change_autopilot"
 require_relative "../scripts/change_prod_autopilot_ref"
@@ -13,6 +14,7 @@ require_relative "../scripts/change_prod_autopilot_ref"
 # Publishing an autopilot to the prod runner, and telling the runner it ended.
 class ChangeProdAutopilotRefTest < Minitest::Test
   include PhoneConsole
+  include ProdApprovers
 
   Ref = ChangeProdAutopilotRef
   ID = "a" * 64
@@ -65,6 +67,26 @@ class ChangeProdAutopilotRefTest < Minitest::Test
     assert_equal "already published to the prod runner", publish(expected: { "scope_list" => %w[prod] })
     # The ref reached the remote too.
     assert_match(/autopilots\/#{id}/, GitFixture.git(@origin, "for-each-ref", "refs/cf-prod/autopilots/"))
+  end
+
+  def test_publishing_names_the_approver_the_runner_will_derive
+    machine = "11111111-2222-4333-8444-555555555555"
+    approver = Approver.make("a", rp_id: HOST, machine: machine)
+    File.write(File.join(@dir, "CHANGE.md"), "#{YAML.dump(runner_config(approver))}---\n\n# CHANGE\n")
+    path = File.join(@dir, ChangeProdRunnerGen::CREDENTIALS)
+    FileUtils.mkdir_p(File.dirname(path))
+    File.write(path, JSON.generate(credentials_file("repo:github.com/acme/app", approver.pinned)))
+    body = lambda do |mid|
+      ApprovalConsole::Canonical.build("type" => "autopilot", "machine_id" => mid, "repo" => "repo:github.com/acme/app", "sha" => "a" * 40,
+                                       "profile" => nil, "request_id" => SecureRandom.uuid, "created_at" => "2026-11-24T14:00:00Z",
+                                       "expires_at" => "2026-11-24T14:15:00Z", "summary" => "autopilot", "scope_list" => %w[prod],
+                                       "autopilot_expires_at" => "2026-11-24T23:00:00Z")
+    end
+    expected = { "scope_list" => %w[prod] }
+    note = Ref.publish(root: @dir, proof: { "body" => body.call(machine) }, expected: expected, receipts: @receipts)
+    assert_match(/\Apublished to the prod runner .*, approver a\z/, note)
+    note = Ref.publish(root: @dir, proof: { "body" => body.call(SecureRandom.uuid) }, expected: expected, receipts: @receipts)
+    assert_match(/no approver matches it here, so the runner may refuse it: approver machine is not pinned/, note)
   end
 
   def test_a_failed_publish_says_so_without_raising

@@ -8,6 +8,7 @@ require 'open3'
 require 'tmpdir'
 require 'uri'
 require_relative 'cf_state'
+require_relative 'change_frontmatter'
 require_relative 'merge_command'
 
 # Shared plumbing for the two content-diff merge hooks (change_stale_remind.rb,
@@ -118,11 +119,14 @@ module ChangePrFacts
   PATCH_DIFF = %w[-c core.quotepath=true -c diff.algorithm=myers diff --no-ext-diff --no-textconv --no-color --no-renames --full-index -U3].freeze
   HUNK_HEADER = /\A@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@/
   GITLINK_MODE = '160000'
+  # A larger diff has no fingerprint: walking it is Ruby work no subprocess
+  # timeout bounds, and it runs before any approval is known.
+  MAX_PATCH_BYTES = 4 * 1024 * 1024
 
   # The fingerprint rule, in the scratch repository holding both commits.
   def fingerprint(git, dir, base, head_sha, left, net)
     diff = checked(git, dir, *net[:only_https], *PATCH_DIFF, base, head_sha, '--', strip: false, timeout: left.call, auth: net[:auth]).b
-    return nil if diff.empty? || diff.match?(/^(Binary files |GIT binary patch)/n)
+    return nil if diff.empty? || diff.bytesize > MAX_PATCH_BYTES || diff.match?(/^(Binary files |GIT binary patch)/n)
 
     raw = checked(git, dir, *net[:only_https], 'diff', '--raw', '-z', '--no-ext-diff', '--no-renames', '--full-index', base, head_sha, '--', strip: false, timeout: left.call, auth: net[:auth]).b
     entries = raw_entries(raw)
@@ -242,10 +246,30 @@ module ChangePrFacts
 
     def change_md
       prepare
-      listed = ChangePrFacts.checked(@git, @dir, 'ls-tree', '--name-only', @tip, '--', 'CHANGE.md', timeout: @budget.left)
-      return nil if listed.empty?
+      change_md_at(@tip)
+    end
 
-      ChangePrFacts.checked(@git, @dir, *@net[:only_https], 'show', "#{@tip}:CHANGE.md", strip: false, timeout: @budget.left, auth: @net[:auth])
+    # True when `path` differs between a merge base and the base tip: the base
+    # changed it after the PR branched, so what a merge produces is neither
+    # side's file and cannot be judged from the head alone.
+    def base_moved?(path)
+      raise Unreadable, 'no head was fetched' unless @head_sha
+
+      prepare
+      bases = ChangePrFacts.checked(@git, @dir, 'merge-base', '--all', @tip, @head_sha, timeout: @budget.left).split("\n")
+      raise Unreadable, 'the PR has no merge base' if bases.empty?
+
+      tip = tree_entry(@tip, path)
+      bases.any? { |base| tree_entry(base, path) != tip }
+    end
+
+    # CHANGE.md as the PR head carries it, or nil. Never a policy source: the
+    # guard only checks that it would still be readable once merged.
+    def head_change_md
+      raise Unreadable, 'no head was fetched' unless @head_sha
+
+      prepare
+      change_md_at(@head_sha)
     end
 
     # [base tip entry, head entry] for `path`: each its "mode type sha" from
@@ -255,11 +279,7 @@ module ChangePrFacts
       raise Unreadable, 'no head was fetched' unless @head_sha
 
       prepare
-      [ @tip, @head_sha ].map do |rev|
-        listed = ChangePrFacts.checked(@git, @dir, 'ls-tree', '-z', rev, '--', path, strip: false, timeout: @budget.left)
-        entry = listed.split("\0").find { |line| line.end_with?("\t#{path}") }
-        entry&.split("\t", 2)&.first
-      end
+      [ @tip, @head_sha ].map { |rev| tree_entry(rev, path) }
     end
 
     def close
@@ -267,6 +287,25 @@ module ChangePrFacts
     end
 
     private
+
+    def tree_entry(rev, path)
+      listed = ChangePrFacts.checked(@git, @dir, 'ls-tree', '-z', rev, '--', path, strip: false, timeout: @budget.left)
+      entry = listed.split("\0").find { |line| line.end_with?("\t#{path}") }
+      entry&.split("\t", 2)&.first
+    end
+
+    # The size is read before the content, so an oversized file is neither
+    # shown nor parsed; a size that cannot be read raises too.
+    def change_md_at(rev)
+      listed = ChangePrFacts.checked(@git, @dir, 'ls-tree', '--name-only', rev, '--', 'CHANGE.md', timeout: @budget.left)
+      return nil if listed.empty?
+
+      size = ChangePrFacts.checked(@git, @dir, *@net[:only_https], 'cat-file', '-s', "#{rev}:CHANGE.md", timeout: @budget.left, auth: @net[:auth])
+      raise Unreadable, 'the size of CHANGE.md could not be read' unless size.match?(/\A\d+\z/)
+      raise Unreadable, "CHANGE.md is #{size} bytes, over the #{ChangeFrontmatter::MAX_BYTES} byte limit" if size.to_i > ChangeFrontmatter::MAX_BYTES
+
+      ChangePrFacts.checked(@git, @dir, *@net[:only_https], 'show', "#{rev}:CHANGE.md", strip: false, timeout: @budget.left, auth: @net[:auth])
+    end
 
     # Once: a failure is remembered, so a second read never fetches again.
     def prepare

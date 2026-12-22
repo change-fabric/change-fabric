@@ -298,9 +298,10 @@ class ChangePrFactsLocalChangeTest < Minitest::Test
     fetches = []
     runner = lambda do |dir, *args, **kw|
       fetches << [ args, kw ] if args.include?("fetch")
-      case args.find { |arg| %w[init check-ref-format fetch rev-parse ls-tree show].include?(arg) }
+      case args.find { |arg| %w[init check-ref-format fetch rev-parse ls-tree cat-file show].include?(arg) }
       when "rev-parse" then [ "#{tip}\n", true ]
       when "ls-tree" then [ "CHANGE.md\n", true ]
+      when "cat-file" then [ "29\n", true ]
       when "show" then [ "---\nchange_policy: {}\n---\n", true ]
       else ChangePrFacts.run_git(dir, *args, **kw).then { |out, ok| args.include?("fetch") ? [ "", true ] : [ out, ok ] }
       end
@@ -442,6 +443,16 @@ class ChangePrFactsPatchSha256Test < Minitest::Test
     copy = "a\nb\nc\nX\nd\ne\nf\n"
     base = { "dup.txt" => "a\nb\nc\nd\ne\nf\n--\n#{copy}" }
     assert_nil fingerprint(fixture(base: base, pr_files: { "dup.txt" => "#{copy}--\n#{copy}" }))
+  end
+
+  # Bounded before any Ruby walks it: the diff of an unapproved PR is untrusted.
+  def test_a_diff_over_the_limit_has_no_fingerprint_and_is_never_walked
+    big = "-- a line of forty characters or thereabouts\n" * (ChangePrFacts::MAX_PATCH_BYTES / 40)
+    walked = ChangePrFacts.method(:hunk_blocks)
+    ChangePrFacts.define_singleton_method(:hunk_blocks) { |_chunk| raise "walked" }
+    assert_nil ChangePrFacts.fingerprint(->(*, **) { [ big, true ] }, @dir, "a" * 40, "b" * 40, -> { 1 }, { only_https: [], auth: nil })
+  ensure
+    ChangePrFacts.define_singleton_method(:hunk_blocks, walked)
   end
 
   def test_a_new_file_has_a_fingerprint_with_the_pre_image_side_skipped

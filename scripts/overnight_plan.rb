@@ -540,7 +540,7 @@ module OvernightPlan
     print dry_run(repo: opts[:repo], plan_dir: opts[:plan], mode: opts[:mode], budget: opts[:budget],
                   walkthrough: opts[:walkthrough])
     0
-  rescue OvernightStore::Disabled, ArgumentError, OptionParser::ParseError => e
+  rescue OvernightStore::Disabled, ArgumentError, OptionParser::ParseError, ChangeFrontmatter::TooLarge => e
     warn e.message
     3
   end

@@ -7,6 +7,7 @@ require 'optparse'
 require 'time'
 require_relative 'approval_console/canonical'
 require_relative 'approval_console/local_store'
+require_relative 'approval_console/route'
 require_relative 'approval_console/standing_receipt'
 require_relative 'change_autopilot_store'
 require_relative 'change_prod_autopilot_ref'
@@ -26,7 +27,7 @@ require_relative 'tap_ledger'
 # tag guard skip the per-tag phone tap for skills, spec, site and app tags.
 #
 # An autopilot covers a gate only when all of these hold (StandingReceipt plus):
-#   - the receipt verifies, for this machine, against the authoritative pins;
+#   - the receipt verifies, for this machine, against the authoritative approvers;
 #   - the signed repo is this project and the record's repo; the file's id is
 #     the body hash;
 #   - now is before autopilot_expires_at (lazy expiry: checked on every call);
@@ -93,7 +94,7 @@ class ChangeAutopilot
                     test/change_merge_guard*_test.rb test/change_policy*_test.rb test/ready_bar*_test.rb
                     test/required_ci*_test.rb] + GUARD_CLOSURE).freeze
 
-  Active = Struct.new(:id, :repo, :scope_list, :expires_at, :narrowing, keyword_init: true) do
+  Active = Struct.new(:id, :repo, :scope_list, :expires_at, :narrowing, :approver, keyword_init: true) do
     # Tag families a release scope is narrowed to, or nil for every family.
     def release_tags = narrowing && narrowing['release_tags']
 
@@ -115,7 +116,7 @@ class ChangeAutopilot
 
   # One renewal question, for one active window. `due` is the only actionable
   # state; the others say why a window needs nothing now.
-  Renewal = Struct.new(:id, :gates, :narrowing, :ends_at, :ends_within_lead, :covered, :pending, :backoff_until, :renewable,
+  Renewal = Struct.new(:id, :gates, :narrowing, :ends_at, :ends_within_lead, :covered, :pending, :backoff_until, :renewable, :approver,
                        keyword_init: true) do
     def due = ends_within_lead && renewable && !covered && !pending && backoff_until.nil?
 
@@ -188,13 +189,13 @@ class ChangeAutopilot
   attr_reader :rejected
 
   def initialize(project: Dir.pwd, store: ApprovalConsole::LocalStore.new, autopilots: ChangeAutopilotStore.new, now: Time.now,
-                 project_id: nil, pins: :authoritative)
+                 project_id: nil, approvers: :authoritative)
     @project = project
     @project_id = project_id
     @store = store
     @autopilots = autopilots
     @now = now
-    @receipts = ApprovalConsole::StandingReceipt.new(project: project, store: store, now: now, pins: pins)
+    @receipts = ApprovalConsole::StandingReceipt.new(project: project, store: store, now: now, approvers: approvers)
     @rejected = {}
   end
 
@@ -223,8 +224,16 @@ class ChangeAutopilot
       Renewal.new(id: window.id, gates: window.scope_list, narrowing: window.narrowing, ends_at: window.expires_at,
                   ends_within_lead: window.expires_at <= @now + lead, covered: covered?(window, windows, lead),
                   pending: renewal_pending?(marker), backoff_until: backoff_until(marker),
-                  renewable: (window.scope_list & SHORT_CEILING_GATES.keys).empty?)
+                  renewable: (window.scope_list & SHORT_CEILING_GATES.keys).empty?, approver: window.approver)
     end
+  end
+
+  # The approver whose console a request from this machine goes to, or nil
+  # when the repo lists none. Raises Route::Refused when there is no single one.
+  def routed_approver
+    listed = @receipts.approvers
+    rp_id = ApprovalConsole::Route.choose(listed, nil, @store)
+    listed.find { |entry| entry.rp_id == rp_id }&.id
   end
 
   # The marker a successful renewal request left, keyed by the window id.
@@ -246,6 +255,7 @@ class ChangeAutopilot
     begin
       @autopilots.append_ledger(autopilot.id, { 'at' => @now.utc.iso8601, 'gate' => gate.to_s, 'guard' => guard.to_s,
                                                 'command_sha256' => command && Digest::SHA256.hexdigest(command.to_s),
+                                                'approver' => autopilot.approver,
                                                 'detail' => detail, 'session' => session })
     rescue StandardError => e
       # No ledger row, no waiver: the action taps as it would with no window.
@@ -275,12 +285,13 @@ class ChangeAutopilot
   # metric); `taps` counts the window's own approval. Raises when this repo
   # has no receipt for the id.
   def report(autopilot_id)
-    body = receipt_body(autopilot_id) or raise ArgumentError, "no autopilot #{autopilot_id.to_s[0, 12]} for this repo"
+    record, body = receipt(autopilot_id)
+    body or raise ArgumentError, "no autopilot #{autopilot_id.to_s[0, 12]} for this repo"
     window = TapLedger.new(repo_id: project_id, change_dir: @autopilots.change_dir).report['windows'].find { |w| w['id'] == autopilot_id }
     rows = ledger(autopilot_id)
     waivers = rows.reject { |row| row['corrupt'] }.group_by { |row| row.values_at('gate', 'guard') }
                   .map { |(gate, guard), each| { 'gate' => gate, 'guard' => guard, 'count' => each.size } }
-    { 'id' => autopilot_id, 'gates' => body['scope_list'], 'narrowing' => body.slice(*ApprovalConsole::Canonical::OPTIONAL.fetch('autopilot', [])),
+    { 'id' => autopilot_id, 'gates' => body['scope_list'], 'approver' => derived_approver(record), 'narrowing' => body.slice(*ApprovalConsole::Canonical::OPTIONAL.fetch('autopilot', [])),
       'start' => window&.fetch('start'), 'end' => window ? window['end'] : body['autopilot_expires_at'], 'ended' => @autopilots.ended?(autopilot_id),
       'waivers' => waivers, 'chain' => verify_ledger(autopilot_id).to_h.transform_keys(&:to_s),
       'taps_inside' => window && (window['taps'] - 1), 'taps' => window&.fetch('count'),
@@ -332,14 +343,20 @@ class ChangeAutopilot
 
   # The signed body of this repo's receipt whose body hash is the id, verified
   # or not: a report reads what the store holds, as the tap ledger does.
-  def receipt_body(autopilot_id)
+  def receipt(autopilot_id)
     @autopilots.all.each do |record|
       body = ApprovalConsole::StandingReceipt.body_of(record, 'autopilot')
       next unless body && record['repo'] == project_id && body['repo'] == project_id
 
-      return body if ApprovalConsole::Canonical.body_sha256(record['proof']['body']) == autopilot_id
+      return [ record, body ] if ApprovalConsole::Canonical.body_sha256(record['proof']['body']) == autopilot_id
     end
     nil
+  end
+
+  # nil when the receipt does not verify here.
+  def derived_approver(record)
+    @receipts.verification_problem(record['proof'])
+    @receipts.approver_id
   end
 
   def load(record, index)
@@ -347,7 +364,8 @@ class ChangeAutopilot
     id = body ? ApprovalConsole::Canonical.body_sha256(record['proof']['body']) : "record-#{index}"
     reason = body ? problem(record, body, id) : 'malformed'
     return Active.new(id: id, repo: body['repo'], scope_list: body['scope_list'], expires_at: Time.iso8601(body['autopilot_expires_at']),
-                          narrowing: body.slice(*ApprovalConsole::Canonical::OPTIONAL.fetch('autopilot', []))) unless reason
+                          narrowing: body.slice(*ApprovalConsole::Canonical::OPTIONAL.fetch('autopilot', [])),
+                          approver: @receipts.approver_id) unless reason
 
     @rejected[id] = reason
     nil
@@ -394,7 +412,7 @@ class ChangeAutopilotCLI
     autopilot ||= ChangeAutopilot.new
     case verb
     when 'status' then status(autopilot, out, opts[:json])
-    when 'renew-check' then renew_check(autopilot, out, opts)
+    when 'renew-check' then renew_check(autopilot, out, err, opts)
     when 'end' then finish(autopilot, out, err, by, opts[:reason] || 'ended early', root || CfProjectIdentity.for(Dir.pwd).root, ender)
     when 'ledger' then opts[:verify] ? verify(autopilot, out, err, rest.first) : ledger(autopilot, out, rest.first)
     when 'report' then report(autopilot, out, err, rest.first, opts[:json])
@@ -412,7 +430,7 @@ class ChangeAutopilotCLI
     active = autopilot.active
     renewals = autopilot.renewals.to_h { |renewal| [ renewal.id, renewal ] }
     rows = active.map do |a|
-      { 'id' => a.id, 'gates' => a.scope_list, 'ends_at' => a.expires_at.utc.iso8601, 'renewal' => renewals[a.id]&.state }
+      { 'id' => a.id, 'approver' => a.approver, 'gates' => a.scope_list, 'ends_at' => a.expires_at.utc.iso8601, 'renewal' => renewals[a.id]&.state }
         .merge(a.release_tags ? { 'release_tags' => a.release_tags } : {})
     end
     waiting = autopilot.unannounced.map { |row| row['id'] }
@@ -423,16 +441,19 @@ class ChangeAutopilotCLI
       out.puts EXPIRED_NOTICE if rows.empty? && autopilot.rejected.value?('expired')
       rows.each do |row|
         tags = row['release_tags'] ? " (release tags: #{row['release_tags'].join(', ')})" : ''
-        out.puts "autopilot #{row['id'][0, 12]}: #{row['gates'].join(', ')}#{tags} until #{row['ends_at']}"
-        out.puts "  renewal due: #{renew_command(row['id'])}" if row['renewal'] == 'due'
+        out.puts "autopilot #{row['id'][0, 12]}: #{row['gates'].join(', ')}#{tags} until #{row['ends_at']} (approver #{row['approver']})"
+        out.puts "  renewal due: #{renew_command(row['id'], row['approver'])}" if row['renewal'] == 'due'
       end
       waiting.each { |id| out.puts "autopilot #{id[0, 12]}: ended locally, runner not yet told (run `end` to retry)" }
     end
     0
   end
 
-  def self.renew_command(id)
-    "ruby ~/.claude/cf/bin/approval_console.rb request --type autopilot --renew #{id} --expires #{RENEW_EXPIRES} --no-wait"
+  # Names the approver, so the renewal goes to the console that approved the
+  # window; a legacy approval_pins repo has only `default`.
+  def self.renew_command(id, approver)
+    route = [ nil, 'default' ].include?(approver) ? '' : " --approver #{approver}"
+    "ruby ~/.claude/cf/bin/approval_console.rb request --type autopilot --renew #{id} --expires #{RENEW_EXPIRES}#{route} --no-wait"
   end
 
   def self.parse_lead(text)
@@ -448,23 +469,36 @@ class ChangeAutopilotCLI
   end
 
   # Judges every window on its own. Exit 0 when none is due, 10 when one is.
-  def self.renew_check(autopilot, out, opts)
+  # Only windows approved on the console this machine routes to are listed; a
+  # machine with no single routable console lists none and warns, rather than
+  # renewing another approver's window. Coverage still counts every window.
+  def self.renew_check(autopilot, out, err, opts)
     lead = parse_lead(opts[:lead])
-    renewals = autopilot.renewals(lead: lead)
+    renewals = routed_renewals(autopilot, autopilot.renewals(lead: lead), err)
     due = renewals.select(&:due)
     if opts[:json]
       out.puts JSON.generate('windows' => renewals.map { |r| renewal_row(r) }, 'due' => due.map(&:id))
     else
       out.puts 'no autopilot is active for this repo' if renewals.empty?
       renewals.each { |r| out.puts renewal_line(r) }
-      due.each { |r| out.puts renew_command(r.id) }
+      due.each { |r| out.puts renew_command(r.id, r.approver) }
     end
     due.empty? ? 0 : EXIT_RENEWAL_DUE
   end
 
+  def self.routed_renewals(autopilot, renewals, err)
+    return renewals if renewals.empty?
+
+    routed = autopilot.routed_approver
+    renewals.select { |renewal| renewal.approver == routed }
+  rescue ApprovalConsole::Route::Refused => e
+    err.puts "change_autopilot: renew-check skipped #{renewals.size} window(s): #{e.message}"
+    []
+  end
+
   def self.renewal_row(renewal)
     { 'id' => renewal.id, 'gates' => renewal.gates, 'ends_at' => renewal.ends_at.utc.iso8601, 'state' => renewal.state,
-      'due' => renewal.due, 'command' => renewal.due ? renew_command(renewal.id) : nil }
+      'due' => renewal.due, 'command' => renewal.due ? renew_command(renewal.id, renewal.approver) : nil }
   end
 
   def self.renewal_line(renewal)
@@ -536,7 +570,8 @@ class ChangeAutopilotCLI
       "  waivers: #{waivers.empty? ? 'none' : waivers.join(', ')}",
       "  #{chain_line(result['chain'])}",
       "  console taps inside the window: #{result['taps_inside'] || 'unknown'}",
-      "  taps for this window: #{taps}" ]
+      "  taps for this window: #{taps}",
+      "  approver: #{result['approver'] || 'unverified'}" ]
   end
 end
 

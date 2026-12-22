@@ -37,8 +37,8 @@ class PulseAct
   end
   prepend Serialized
 
-  def initialize(session, project: Dir.pwd, now: Time.now, inbox: nil, wall_clock: false, grant_pins: :authoritative)
-    @grant_pins = grant_pins
+  def initialize(session, project: Dir.pwd, now: Time.now, inbox: nil, wall_clock: false, grant_approvers: :authoritative)
+    @grant_approvers = grant_approvers
     @session = session
     @wall_clock = wall_clock
     @project = project
@@ -217,7 +217,7 @@ class PulseAct
   # Phone-approved console receipts only (pulse_grants.rb); re-verified on
   # every call, so authorize and begin both see an expiry the moment it lands.
   def grants
-    @grants ||= PulseGrants.new(project: @project, now: @wall_clock ? Time.now : @now, project_id: session_project_id.to_s, pins: @grant_pins)
+    @grants ||= PulseGrants.new(project: @project, now: @wall_clock ? Time.now : @now, project_id: session_project_id.to_s, approvers: @grant_approvers)
   end
 
   # The project the session was stamped with (pulse_stamp.rb, from the first

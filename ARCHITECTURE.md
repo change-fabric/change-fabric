@@ -99,11 +99,12 @@ Terminal approvals add a TOTP second factor: `scripts/approval_console.rb`
 (`totp-enroll`, `status`, `unlock`) and `scripts/approval_console/` keep the seed
 and replay fence under the cf secret store; `change_approve.rb` and
 `change_override.rb` store a `totp-terminal` proof beside the record.
+Phone approvals: `scripts/approval_console/route.rb` sends a request to one console in `change_policy.approvers` enrolled on this machine, and `ProofCheck` verifies the receipt against that same console's approver, deriving the approver id on every read.
 Bounded prod ops: an agent files a cf.prod.request/1 envelope
 (`change_prod_request.rb`, state in refs/cf-prod git refs); a human approves
 its digest (`change_prod_approve.rb`); `change_prod_runner_gen.rb` generates
 the cf-prod workflow, whose jobs verify the approval offline through
-`change_prod_gate.rb` and claim it once (a conditional put in the approval console's table, never a git ref) before any credential. This release
+`change_prod_gate.rb` and claim it once (a conditional put in the approval console's table, never a git ref) before any credential, mapping the approving machine to one committed credentials entry that must match `approvers`. This release
 emits staging only and has no op executor; `prod_approval_guard.rb` denies the
 agent the approval paths. `change_prod_classes.rb` reports op classes for doctor
 and the request notice, and links them to `one_way_doors` paths.

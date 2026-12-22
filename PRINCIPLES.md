@@ -105,9 +105,9 @@ Enforcer: scripts/change_tag_guard.rb, scripts/cf_run_approved.rb, scripts/prod_
 Pins, proof level and carve-out paths come from the fetched base or default
 branch after an origin repo check, never the working tree; failure fails closed.
 Receipts are under 24h old when recorded; override, carve-out and release ones
-also when used. Only step approvals never expire (bound to sha and step digest).
+also when used. Only step approvals never expire (bound to sha and step digest). Any listed approver satisfies a gate: a receipt verifies only against the listed console its request went to, the approver id is derived on every read and a stored one never trusted, and an ambiguous route refuses rather than asking several.
 
-Enforcer: scripts/change_policy.rb, scripts/approval_console/local_store.rb, scripts/approval_console/proof_check.rb, scripts/change_trust.rb
+Enforcer: scripts/change_policy.rb, scripts/approval_console/local_store.rb, scripts/approval_console/proof_check.rb, scripts/approval_console/route.rb, scripts/change_trust.rb, test/approval_console_approvers_e2e_test.rb
 
 ## Human gates are watched by a background task
 

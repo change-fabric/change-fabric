@@ -179,6 +179,8 @@ class ChangeRun
     run_sweep
   rescue ChangeConfig::ConfigError => e
     abort_setup(e.message)
+  rescue ChangeFrontmatter::TooLarge => e
+    abort_setup("CHANGE.md is too large: #{e.message}")
   end
 
   private
@@ -491,12 +493,16 @@ class ChangeRun
   def report_rule_status(policy, root, sha, kind, pattern, rule)
     profile = policy.profile_for_rule(rule)
     apps = ChangeGateCheck.required_apps(root, policy.apps_for_rule(rule))
-    check = ChangeGateCheck.new(sha: sha, profile: profile, apps: apps, root: root)
+    check = ChangeGateCheck.new(sha: sha, profile: profile, apps: apps, root: root, proof_level: policy.require_approval_proof,
+                                proof_approvers: policy.approvers)
     satisfied = check.satisfied?
     status = satisfied ? 'SATISFIED' : 'NOT SATISFIED'
     log("[change] gate-status: #{kind} rule '#{pattern}' (profile=#{profile || '(none)'}): " \
         "#{status}#{check.missing_apps_clause}#{check.trust_clause}")
     satisfied
+  rescue ChangePolicy::InvalidApprovers => e
+    log("[change] gate-status: #{kind} rule '#{pattern}': NOT SATISFIED (#{e.message})")
+    false
   end
 
   def resolve_ref_sha(ref)

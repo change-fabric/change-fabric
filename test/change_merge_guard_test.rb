@@ -421,6 +421,8 @@ class ChangeMergeGuardCarveOutTest < Minitest::Test
       entries = @ci_entries
       Object.new.tap do |fake|
         fake.define_singleton_method(:tree_entries) { |_path| entries.is_a?(Exception) ? raise(entries) : entries }
+        fake.define_singleton_method(:head_change_md) { nil }
+        fake.define_singleton_method(:base_moved?) { |_path| false }
       end
     end
 
@@ -557,6 +559,30 @@ class ChangeMergeGuardCarveOutTest < Minitest::Test
     refute_empty io.string
     assert_match(/carve-out \(Rakefile\): .*no phone-approved carve-out is recorded/,
                  JSON.parse(io.string).dig("hookSpecificOutput", "permissionDecisionReason"))
+  end
+
+  # 0.41.0: a base policy with both keys denies even an ordinary merge; an
+  # approvers-only one leaves it alone.
+  def test_a_conflicting_base_policy_denies_and_an_approvers_only_one_reads
+    entry = authoritative_pins.merge("id" => "a")
+    only = ChangePolicy.new({ "approvers" => [ entry ], "promotion" => { "main" => { "require_change_pass" => false } } }, nil)
+    both = ChangePolicy.new({ "approvers" => [ entry ], "approval_pins" => authoritative_pins,
+                              "promotion" => { "main" => { "require_change_pass" => false } } }, nil)
+    assert_nil unlisted_verdict([ "README.md" ], base_policy: only)
+    refute_nil unlisted_verdict([ "README.md" ], base_policy: both)
+    refute_nil unlisted_verdict([ "CHANGE.md" ], base_policy: both)
+  end
+
+  def test_a_carve_out_receipt_from_an_unlisted_console_is_denied
+    approve
+    { "evil.example.com" => false, HOST => true }.each do |rp, allowed|
+      entry = authoritative_pins.merge("id" => "a", "rp_id" => rp)
+      listed = ChangePolicy.new({ "approvers" => [ entry ], "admin_bypass" => { "carve_out_paths" => [ "scripts/*guard*.rb", "CHANGE.md" ] },
+                                  "promotion" => { "main" => { "require_change_pass" => false } } }, nil)
+      reason = unlisted_verdict(CARVE, base_policy: listed)
+      assert_equal allowed, reason.nil?, rp
+      assert_match(/not a listed approver/, reason) unless allowed
+    end
   end
 
   # An empty carve-out list still leaves an ordinary file alone; only a pinned
@@ -1033,6 +1059,120 @@ class ChangeMergeGuardHeadBoundTest < Minitest::Test
     head = head_touching_the_guard
     approve(head, [ GUARD_FILE ])
     assert_match(/files does not match/, verdict(head, reads: [ read(head, count: 2) ]))
+  end
+
+  # A PR head whose CHANGE.md holds `change_policy`, phone-approved.
+  def approved_policy_head(change_policy)
+    git!(@fx[:origin], "checkout", "-q", "pr")
+    write_files!(@fx[:origin], "CHANGE.md" => "---\n#{change_policy}\n---\n")
+    git!(@fx[:origin], "add", "-A")
+    git!(@fx[:origin], "commit", "-q", "-m", "policy")
+    head = git!(@fx[:origin], "rev-parse", "HEAD")
+    git!(@fx[:origin], "checkout", "-q", "main")
+    approve(head, [ "CHANGE.md", "docs/a.md" ])
+    head
+  end
+
+  def policy_front(change_policy) = YAML.dump("change_policy" => change_policy).delete_prefix("---\n")
+  def policy_verdict(head) = verdict(head, reads: [ read(head, count: 2) ])
+
+  # Merged, each of these would refuse every later approval, so even an
+  # approved carve-out is denied.
+  def test_an_approved_pr_whose_own_change_md_breaks_the_approvers_is_denied
+    entry = authoritative_pins.merge("id" => "a")
+    passkey = { "require_approval_proof" => "passkey" }
+    { policy_front(passkey.merge("approvers" => [ entry ], "approval_pins" => authoritative_pins)) => /mutually exclusive/,
+      policy_front(passkey.merge("approvers" => [])) => /non-empty list/,
+      policy_front(passkey.merge("approvers" => [ entry.merge("id" => "default") ])) => /must not be default/,
+      policy_front("approvers" => [ entry ]) => /requires require_approval_proof: passkey/,
+      policy_front(passkey.merge("approval_pins" => authoritative_pins.merge("rp_id" => 3))) => /rp_id must be a host name/,
+      policy_front(passkey) => /approval_pins is required/,
+      "change_policy: [ unclosed" => /cannot be parsed/ }.each do |front, reason|
+      denied = policy_verdict(approved_policy_head(front))
+      assert_match(/unable to approve anything/, denied, front)
+      assert_match(reason, denied)
+    end
+  end
+
+  # The base policy still judges the PR: a sound list in the head neither
+  # helps nor hurts, and the tap is still required.
+  def test_an_approved_pr_that_lists_approvers_soundly_merges_and_an_unapproved_one_does_not
+    sound = policy_front("require_approval_proof" => "passkey", "approvers" => [ authoritative_pins.merge("id" => "a") ])
+    head = approved_policy_head(sound)
+    assert_nil policy_verdict(head)
+    FileUtils.rm_rf(File.join(@home, ".claude", "cf", "change", ChangeCarveOutStore::DIR))
+    assert_match(/no phone-approved carve-out is recorded/, policy_verdict(head))
+  end
+
+  # Counts what would hand PR content to the YAML parser: `git show` of a
+  # CHANGE.md, and the parser itself on anything the marker is in.
+  def watching_the_parser
+    seen = { shown: 0, parsed: 0 }
+    git = ChangePrFacts.method(:run_git)
+    yaml = YAML.method(:safe_load)
+    ChangePrFacts.define_singleton_method(:run_git) do |dir, *args, **kw|
+      seen[:shown] += 1 if args.include?("show") && args.any? { |arg| arg.to_s.end_with?(":CHANGE.md") }
+      git.call(dir, *args, **kw)
+    end
+    YAML.define_singleton_method(:safe_load) do |text, **kw|
+      seen[:parsed] += 1 if text.to_s.include?("head-marker")
+      yaml.call(text, **kw)
+    end
+    [ yield, seen ]
+  ensure
+    ChangePrFacts.define_singleton_method(:run_git, git)
+    YAML.define_singleton_method(:safe_load, yaml)
+  end
+
+  def test_an_oversized_change_md_is_denied_without_being_shown_or_parsed
+    padding = "# head-marker #{'x' * 100}\n" * 3000
+    head = approved_policy_head("#{padding}#{policy_front({})}")
+    denied, seen = watching_the_parser { policy_verdict(head) }
+    assert_match(/CHANGE\.md is \d+ bytes, over the 262144 byte limit/, denied)
+    assert_equal({ shown: 0, parsed: 0 }, seen)
+  end
+
+  def test_an_unapproved_pr_never_reaches_the_parser_and_an_approved_one_does
+    head = approved_policy_head("# head-marker\n#{policy_front({})}")
+    allowed, seen = watching_the_parser { policy_verdict(head) }
+    assert_nil allowed
+    assert_equal({ shown: 1, parsed: 1 }, seen)
+
+    FileUtils.rm_rf(File.join(@home, ".claude", "cf", "change", ChangeCarveOutStore::DIR))
+    denied, seen = watching_the_parser { policy_verdict(head) }
+    assert_match(/no phone-approved carve-out is recorded/, denied)
+    # The diff fingerprint may compare its raw text; nothing parses it.
+    assert_equal 0, seen[:parsed]
+  end
+
+  def test_a_change_md_whose_size_cannot_be_read_is_denied
+    head = approved_policy_head(policy_front({}))
+    git = ChangePrFacts.method(:run_git)
+    ChangePrFacts.define_singleton_method(:run_git) { |dir, *args, **kw| args.include?("cat-file") ? [ "", false ] : git.call(dir, *args, **kw) }
+    assert_match(/cat-file.* failed|could not be read|fails closed/, policy_verdict(head))
+  ensure
+    ChangePrFacts.define_singleton_method(:run_git, git)
+  end
+
+  # Two sound edits git would merge into one file with both keys.
+  def test_a_change_md_edited_on_both_sides_needs_a_rebase
+    pad = (1..12).map { |i| "  # pad #{i}\n" }.join
+    front = ->(top, bottom) { "change_policy:\n  require_approval_proof: passkey\n#{top}#{pad}#{bottom}  z: 1" }
+    pins = "  approval_pins: #{JSON.generate(authoritative_pins)}\n"
+    list = "  approvers: #{JSON.generate([ authoritative_pins.merge('id' => 'a') ])}\n"
+    head = approved_policy_head(front.call("", list))
+    write_files!(@fx[:origin], "CHANGE.md" => "---\n#{front.call(pins, '')}\n---\n")
+    git!(@fx[:origin], "add", "-A")
+    git!(@fx[:origin], "commit", "-q", "-m", "base policy")
+    denied, seen = watching_the_parser { policy_verdict(head) }
+    assert_match(/Rebase the PR on 'main'/, denied)
+    assert_equal 0, seen[:shown]
+
+    git!(@fx[:origin], "checkout", "-q", "pr")
+    git!(@fx[:origin], "reset", "-q", "--hard", "main")
+    write_files!(@fx[:origin], "docs/a.md" => "x\n")
+    git!(@fx[:origin], "checkout", "-q", "main")
+    assert_nil policy_verdict(approved_policy_head(front.call("", list)))
   end
 
   def test_a_pr_touching_no_carve_out_path_merges_with_no_carve_out_question

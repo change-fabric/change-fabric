@@ -23,7 +23,7 @@ class ChangeGateCheck
   # `proof_level` is change_policy.require_approval_proof: 'local', 'remote',
   # or nil for the compatibility window (a missing proof only warns). An
   # invalid proof is refused at every level.
-  def initialize(sha:, profile:, apps: nil, root: nil, proof_level: nil, proof_store: nil, proof_pins: nil, scope: nil)
+  def initialize(sha:, profile:, apps: nil, root: nil, proof_level: nil, proof_store: nil, proof_approvers: nil, scope: nil)
     @sha = sha
     @scope = scope
     @profile = profile
@@ -31,7 +31,7 @@ class ChangeGateCheck
     @root = root
     @proof_level = proof_level
     @proof_store = proof_store
-    @proof_pins = proof_pins
+    @proof_approvers = proof_approvers
   end
 
   # True when a human-recorded override covers this (sha, profile), or a
@@ -147,7 +147,7 @@ class ChangeGateCheck
   end
 
   def proof_check
-    @proof_check ||= ApprovalConsole::ProofCheck.new(level: @proof_level, pins: @proof_pins, **({ store: @proof_store }.compact))
+    @proof_check ||= ApprovalConsole::ProofCheck.new(level: @proof_level, approvers: @proof_approvers, **({ store: @proof_store }.compact))
   end
 
   def repo_id = CfProjectIdentity.for(@root || Dir.pwd).id
@@ -156,12 +156,15 @@ class ChangeGateCheck
   # rule, or nil in single-app mode (where `satisfied?` asks its original,
   # unscoped question). Registry read failures fail open (nil, meaning "do
   # not scope by app") rather than deny a promotion this check cannot
-  # actually evaluate.
+  # actually evaluate. An oversized CHANGE.md raises instead: unscoped, a pass
+  # for one app would satisfy a rule that needs them all.
   def self.required_apps(root, apps_from_rule)
     registry = ChangeAppRegistry.load(File.join(root, 'CHANGE.md'))
     return nil unless registry.multi_app?
 
     apps_from_rule || registry.enabled_entries.map(&:name)
+  rescue ChangeFrontmatter::TooLarge
+    raise
   rescue StandardError
     nil
   end

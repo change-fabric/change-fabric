@@ -2,6 +2,7 @@
 # frozen_string_literal: true
 
 require 'json'
+require 'yaml'
 require 'open3'
 require_relative 'hook_event'
 require_relative 'change_policy'
@@ -139,7 +140,7 @@ class ChangeMergeGuard
     # never reached): it is the phone-approved escape hatch for both.
     return nil if ChangeGateCheck.new(sha: sha, profile: policy.profile_for(base), root: root,
                                       proof_level: policy.require_approval_proof,
-                                      proof_pins: policy.approval_pins, scope: 'merge').overridden?
+                                      proof_approvers: policy.approvers, scope: 'merge').overridden?
 
     gate = admin? ? admin_violation(policy, base, sha) : normal_violation(policy, base, sha)
     gate || ci_violation(base, sha, policy)
@@ -185,7 +186,8 @@ class ChangeMergeGuard
     return nil if hits.empty?
 
     problem = carve_out_problem(policy, base, sha, url, files, pinned)
-    return nil unless problem
+    # Only an approved head is parsed: an untapped PR must not reach the parser.
+    return broken_head_policy(files, base, sha, url) unless problem
 
     "this PR is a carve-out (#{hits.first(3).join(', ')}#{hits.size > 3 ? ", and #{hits.size - 3} more" : ''}): #{problem} " \
       "Request Patrick's phone approval of the exact head with approval_console.rb request " \
@@ -193,6 +195,45 @@ class ChangeMergeGuard
       "--match-head-commit #{sha}. #{escape_note}"
   rescue StandardError => e
     "the PR could not be classified (#{e.message}) against the carve-out paths; the guard fails closed. #{escape_note}"
+  end
+
+  # A PR that edits CHANGE.md into one whose approvers or approval_pins fail
+  # the schema check: once merged it would refuse every later approval, its
+  # own fix included. Only ever a denial, asked after the carve-out approval
+  # stands; no receipt or window waives it, and the policy that judges the PR
+  # is still the base's. When the base changed CHANGE.md too, two sound edits
+  # can merge into a file with both keys, so the PR must be rebased first.
+  def broken_head_policy(files, base, sha, url)
+    return nil unless files.include?('CHANGE.md')
+
+    pr = facts(url, base, sha)
+    if pr.base_moved?('CHANGE.md')
+      return "this PR changes CHANGE.md and so did '#{base}' after the PR branched, so the merged policy cannot be checked. Rebase the PR on " \
+             "'#{base}' and request approval of the new head. #{escape_note}"
+    end
+
+    text = pr.head_change_md or return nil
+    errors = head_policy_errors(text)
+    return nil if errors.empty?
+
+    "this PR's CHANGE.md would leave the repo unable to approve anything (#{errors.join('; ')}). Fix change_policy in the PR and request " \
+      "approval of the new head. #{escape_note}"
+  end
+
+  def head_policy_errors(text)
+    ChangeFrontmatter.check_size!(text.bytesize)
+    # Not ChangeFrontmatter.parse: it reads broken YAML as an empty policy.
+    block = text[ChangeFrontmatter::PATTERN, 1] or return []
+    front = YAML.safe_load(block)
+    return [ 'its frontmatter must be a mapping' ] unless front.nil? || front.is_a?(Hash)
+
+    policy = front && front['change_policy']
+    return [] if policy.nil?
+    return [ 'change_policy must be a mapping' ] unless policy.is_a?(Hash)
+
+    ChangeSchema.approval_pins_errors(policy)
+  rescue StandardError => e
+    [ "it cannot be parsed: #{e.message}" ]
   end
 
   def carve_out_problem(policy, base, sha, url, files, pinned)
@@ -247,7 +288,7 @@ class ChangeMergeGuard
     expected = { 'type' => 'carve-out', 'repo' => repo, 'sha' => sha, 'profile' => signed['profile'], 'summary' => signed['summary'],
                  'pr_url' => url, 'pr_title' => signed['pr_title'], 'base' => base, 'files' => files,
                  'patch_sha256' => patch == :signed ? signed['patch_sha256'] : patch }
-    check = ApprovalConsole::ProofCheck.new(level: 'passkey', store: proof_store, pins: policy.approval_pins, now: Time.now)
+    check = ApprovalConsole::ProofCheck.new(level: 'passkey', store: proof_store, approvers: policy.approvers, now: Time.now)
     problem = check.receipt_problem(proof, expected)
     return "the recorded carve-out receipt is refused: #{problem}." if problem
     return nil if ApprovalConsole::ProofCheck.fresh?(proof, at: Time.now)
@@ -406,7 +447,7 @@ class ChangeMergeGuard
     profile = policy.profile_for(base)
     apps = ChangeGateCheck.required_apps(repo_root, policy.apps_for(base))
     check = ChangeGateCheck.new(sha: sha, profile: profile, apps: apps, root: repo_root, proof_level: policy.require_approval_proof,
-                                      proof_pins: policy.approval_pins, scope: 'merge')
+                                      proof_approvers: policy.approvers, scope: 'merge')
     return check.overridden? ? nil : testcases_violation(base, sha, policy, check, kind: kind) if check.satisfied?
 
     conditions = policy.admin_bypass_conditions

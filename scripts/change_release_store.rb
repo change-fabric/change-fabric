@@ -9,8 +9,8 @@ require_relative 'change_receipt_store'
 class ChangeReleaseStore < ChangeReceiptStore
   DIR = 'releases'
 
-  def record(repo:, tag:, sha:, proof:, policy_sha:, recorded_by:)
-    write({ repo: repo, tag: tag, sha: sha }, proof: proof, policy_sha: policy_sha, recorded_by: recorded_by)
+  def record(repo:, tag:, sha:, proof:, policy_sha:, recorded_by:, approver: nil)
+    write({ repo: repo, tag: tag, sha: sha }, proof: proof, policy_sha: policy_sha, recorded_by: recorded_by, approver: approver)
   end
 
   def lookup(repo:, tag:, sha:) = read(repo: repo, tag: tag, sha: sha)

@@ -22,7 +22,9 @@ module PhoneConsole
   HOST = "abc123.lambda-url.us-east-1.on.aws"
   POLICY_SHA = "c" * 40
 
-  FakePolicy = Struct.new(:approval_pins)
+  FakePolicy = Struct.new(:approval_pins) do
+    def approvers = approval_pins ? [ ChangePolicy::Approver.new(id: "default", **approval_pins.transform_keys(&:to_sym)) ] : []
+  end
 
   def start_phone_console(now: Time.now.utc)
     @now = Time.at(now.to_i).utc
@@ -102,5 +104,25 @@ module PhoneConsole
 
   def authority(pins: authoritative_pins)
     ChangePolicy::Authority.new(policy: FakePolicy.new(pins), policy_sha: POLICY_SHA, ref: "origin/main")
+  end
+
+  # `pins` as the one-approver list ChangePolicy#approvers returns for it.
+  def approvers_for(pins) = FakePolicy.new(pins).approvers
+
+  def approver(id, pins = authoritative_pins) = ChangePolicy::Approver.new(id: id, **pins.transform_keys(&:to_sym))
+
+  # A real policy listing this console under change_policy.approvers (0.41.0).
+  def approvers_policy(*entries)
+    entries = [ authoritative_pins.merge("id" => "a") ] if entries.empty?
+    ChangePolicy.new({ "require_approval_proof" => "passkey", "approvers" => entries }, nil)
+  end
+
+  # An authority listing only a console this receipt did not come from.
+  def unlisted_authority
+    approvers_authority(authoritative_pins.merge("id" => "z", "rp_id" => "evil.example.com"))
+  end
+
+  def approvers_authority(*entries)
+    ChangePolicy::Authority.new(policy: approvers_policy(*entries), policy_sha: POLICY_SHA, ref: "origin/main")
   end
 end

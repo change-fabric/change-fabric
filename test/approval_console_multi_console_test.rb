@@ -10,7 +10,7 @@ require_relative "support/totp_enrollment"
 require_relative "../scripts/approval_console"
 
 # One machine enrolled on several self-hosted consoles: per-console pins and
-# queues, routing by the repo's authoritative approval_pins.rp_id, and the
+# queues, routing by the repo's authoritative approvers, and the
 # in-place move of a single-console enrollment.
 class ApprovalConsoleMultiConsoleTest < Minitest::Test
   include TotpEnrollment
@@ -18,7 +18,13 @@ class ApprovalConsoleMultiConsoleTest < Minitest::Test
   ALPHA = "alpha1234.lambda-url.us-east-1.on.aws"
   BETA = "beta5678.lambda-url.us-east-2.on.aws"
   Authority = Struct.new(:policy, :policy_sha)
-  Policy = Struct.new(:approval_pins)
+  Policy = Struct.new(:approval_pins, :listed) do
+    def approvers
+      return listed if listed
+
+      approval_pins ? [ ChangePolicy::Approver.new(id: "default", **approval_pins.transform_keys(&:to_sym)) ] : []
+    end
+  end
   NoTty = Struct.new(:tty?)
 
   def setup
@@ -299,7 +305,93 @@ class ApprovalConsoleMultiConsoleTest < Minitest::Test
     status, _out, err = request(authority(ALPHA), client)
     assert_equal 2, status
     assert_empty posted, "nothing reaches any console, so no phone approval is wasted"
-    assert_match(/#{Regexp.escape(ALPHA)}" is not enrolled on this machine \(enrolled: #{Regexp.escape(BETA)}\)/, err)
+    assert_includes err, "no listed approver console is enrolled on this machine. Listed: #{ALPHA}."
     assert_includes err, "enroll --url https://#{ALPHA}/"
+  end
+
+  def set_default(rp)
+    path = File.join(@store.dir, "console.json")
+    File.write(path, JSON.generate(JSON.parse(File.read(path)).merge("default_console" => rp)))
+  end
+
+  def listed_authority(*rps)
+    list = rps.each_with_index.map do |rp, i|
+      ChangePolicy::Approver.new(id: "dev#{i}", rp_id: rp, receipt_key_fingerprint: expect_for(rp)["receipt_key_fingerprint"])
+    end
+    Authority.new(Policy.new(nil, list), "c" * 40)
+  end
+
+  def route_request(auth, *extra)
+    posted = []
+    client = Object.new
+    client.define_singleton_method(:create_request) { |body| posted << body and { "url" => "https://x/r/1" } }
+    status, out, err = cli([ "request", "--type", "release", "--tag", "v1", "--sha", "a" * 40, "--repo", @home, "--no-wait", *extra ], auth: auth, client: client)
+    [ status, out, err, posted ]
+  end
+
+  def test_several_enrolled_listed_consoles_without_a_listed_default_refuse_and_post_nothing
+    pin(ALPHA)
+    pin(BETA)
+    set_default("unlisted.example")
+    status, _out, err, posted = route_request(listed_authority(ALPHA, BETA))
+    assert_equal 2, status
+    assert_empty posted
+    assert_includes err, "several listed consoles are enrolled here (dev0, dev1); pass --approver <id>"
+  end
+
+  def test_approver_flag_picks_one_console
+    pin(ALPHA)
+    pin(BETA)
+    status, out, err, posted = route_request(listed_authority(ALPHA, BETA), "--approver", "dev1")
+    assert_equal 0, status, err
+    assert_equal 1, posted.size
+    assert_equal BETA, @store.request_console(JSON.parse(out)["request_id"])
+  end
+
+  def test_approver_flag_must_be_listed_and_enrolled
+    pin(ALPHA)
+    status, _out, err, posted = route_request(listed_authority(ALPHA, BETA), "--approver", "dev1")
+    assert_equal 2, status
+    assert_includes err, "--approver dev1 (#{BETA}) is not enrolled on this machine"
+    status, _out, err, posted2 = route_request(listed_authority(ALPHA, BETA), "--approver", "nobody")
+    assert_equal 2, status
+    assert_includes err, "--approver nobody is not listed"
+    assert_empty posted + posted2
+  end
+
+  def test_the_listed_default_console_wins_when_several_are_enrolled
+    pin(ALPHA)
+    pin(BETA)
+    set_default(BETA)
+    status, out, err, = route_request(listed_authority(ALPHA, BETA))
+    assert_equal 0, status, err
+    assert_equal BETA, @store.request_console(JSON.parse(out)["request_id"])
+  end
+
+  def test_an_unlisted_default_is_ignored_and_one_enrolled_listed_console_is_used
+    pin(ALPHA)
+    pin(BETA)
+    set_default(BETA)
+    status, out, err, = route_request(listed_authority(ALPHA))
+    assert_equal 0, status, err
+    assert_equal ALPHA, @store.request_console(JSON.parse(out)["request_id"])
+  end
+
+  def test_a_console_the_repo_does_not_list_is_refused_by_the_profile_check
+    ctx = Struct.new(:repo_listed, :store).new([ ALPHA ], Struct.new(:console_config).new({ "rp_id" => BETA }))
+    assert_includes ApprovalConsoleCli.profile_refusal(ctx), "the repo lists #{ALPHA}"
+    ctx.store = Struct.new(:console_config).new({ "rp_id" => ALPHA })
+    assert_nil ApprovalConsoleCli.profile_refusal(ctx)
+  end
+
+  def test_record_wait_and_sync_use_the_console_the_request_went_to
+    pin(ALPHA)
+    pin(BETA)
+    status, out, err, = route_request(listed_authority(ALPHA, BETA), "--approver", "dev1")
+    assert_equal 0, status, err
+    id = JSON.parse(out)["request_id"]
+    ctx = Struct.new(:store, :repo_pin, :repo_authority, :repo_listed, :io).new(ApprovalConsole::LocalStore.new, nil, nil, nil, {})
+    assert_nil ApprovalConsoleCli.route!(ctx, @home, request_id: id, authority: listed_authority(ALPHA, BETA))
+    assert_equal BETA, ctx.store.console_id
   end
 end

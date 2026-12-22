@@ -1,12 +1,15 @@
 #!/usr/bin/env ruby
 # frozen_string_literal: true
 
+require 'digest'
 require 'json'
 require 'open3'
+require 'openssl'
 require 'optparse'
 require 'time'
 require_relative 'approval_console/canonical'
 require_relative 'approval_console/verifier'
+require_relative 'change_policy'
 require_relative 'change_prod_claim'
 require_relative 'change_prod_envelope'
 require_relative 'change_prod_store'
@@ -17,6 +20,12 @@ require_relative 'change_prod_store'
 # verified offline against the pinned credentials (public keys, rpId, receipt
 # key, machine ids, repo) committed on base, and the approved body must be bound
 # to the recomputed request digest. Any failure is a refusal with one reason.
+#
+# The credentials file (schema_version 2) holds one entry per approver. Every
+# entry must match a `change_policy.approvers` entry in base CHANGE.md on id,
+# rp_id and receipt key fingerprint, or the whole run refuses. A machine id
+# belongs to exactly one entry, and the proof is verified against that entry's
+# keys only, never a union of them.
 #
 # A proof with neither a passkey assertion nor a console receipt (`totp-terminal`,
 # level :local) carries nothing cryptographic, and the machine ids are public,
@@ -36,9 +45,19 @@ module ChangeProdGate
   AUTOPILOT_PROTOCOL = 'cf.prod.autopilot/1'
   AUTOPILOT_KEYS = %w[autopilot_id proof protocol].freeze
 
-  Result = Struct.new(:ok, :reason, :envelope, :level, :autopilot_id, keyword_init: true) do
+  CREDENTIALS_SCHEMA = 2
+  CREDENTIALS_KEYS = %w[approvers repo schema_version].freeze
+  ENTRY_KEYS = %w[credentials id machine_ids receipt_public_key rp_id].freeze
+  REGENERATE = 'regenerate the prod runner: ruby ~/.claude/cf/bin/change_prod_runner_gen.rb'
+
+  Result = Struct.new(:ok, :reason, :envelope, :level, :autopilot_id, :approver, keyword_init: true) do
     def ok? = ok
   end
+
+  # `approvers` are the file's entries; `unpinned` the ids base CHANGE.md lists
+  # that have no entry, so cannot approve prod.
+  Pinned = Data.define(:repo, :approvers, :unpinned)
+  PinnedApprover = Data.define(:id, :rp_id, :receipt_public_key, :machine_ids, :credentials)
 
   class Refuse < StandardError; end
 
@@ -50,7 +69,7 @@ module ChangeProdGate
   def verify(store:, request_id:, config:, credentials:, allowed:, now: Time.now)
     envelope = load_request(store, request_id, config)
     refuse("environment #{envelope['environment']} has no job in this workflow") unless allowed.include?(envelope['environment'])
-    pinned = pinned(credentials)
+    pinned = pinned(credentials, config)
     # An approval ref for this request keeps today's rules, whatever else exists;
     # only a request with no approval ref may fall back to an autopilot.
     return verify_autopilot(store, envelope, pinned, config, now) unless store.exists?('approvals', request_id)
@@ -58,11 +77,11 @@ module ChangeProdGate
     approval = load_approval(store, request_id, envelope)
     proof = approval['proof']
     body = parse_body(proof)
-    refuse('approver machine is not pinned') unless pinned[:machine_ids].include?(body['machine_id'])
-    result = check_proof(proof, envelope, body, pinned)
+    approver = approver_for(pinned, body['machine_id'])
+    result = check_proof(proof, envelope, body, pinned.repo, approver)
     check_level(result, config)
     check_lifetime(body, config, now)
-    Result.new(ok: true, envelope: envelope, level: result.level)
+    Result.new(ok: true, envelope: envelope, level: result.level, approver: approver.id)
   rescue Refuse, ChangeProdEnvelope::Invalid, ChangeProdStore::Error => e
     Result.new(ok: false, reason: e.message)
   end
@@ -83,30 +102,29 @@ module ChangeProdGate
     refuse('no approval ref and no autopilot ref') if ids.empty?
     problems = []
     ids.each do |id|
-      problem = autopilot_problem(store, id, pinned, config, now)
-      return Result.new(ok: true, envelope: envelope, level: :autopilot, autopilot_id: id) unless problem
-
-      problems << "#{id[0, 12]}: #{problem}"
+      approver = autopilot_approver(store, id, pinned, config, now)
+      return Result.new(ok: true, envelope: envelope, level: :autopilot, autopilot_id: id, approver: approver.id)
+    rescue Refuse, ChangeProdStore::Error => e
+      problems << "#{id[0, 12]}: #{e.message}"
     end
     refuse("no approval ref and no usable autopilot (#{problems.join('; ')})")
   end
 
-  def autopilot_problem(store, id, pinned, config, now)
+  # The approver whose console signed autopilot `id`; refuses when it is not usable.
+  def autopilot_approver(store, id, pinned, config, now)
     record = store.read('autopilots', id)
-    shape = autopilot_shape_problem(record, id)
-    return shape if shape
-
+    refuse_problem(autopilot_shape_problem(record, id))
     proof = record['proof']
     body = parse_body(proof)
-    scope = autopilot_scope_problem(body, id, proof, pinned)
-    return scope if scope
-    return 'ended' if store.exists?('autopilot-ends', id)
-
-    check_level(check_autopilot_proof(proof, body, pinned), config)
-    autopilot_time_problem(body, now)
-  rescue Refuse, ChangeProdStore::Error => e
-    e.message
+    refuse_problem(autopilot_scope_problem(body, id, proof, pinned.repo))
+    approver = approver_for(pinned, body['machine_id'])
+    refuse('ended') if store.exists?('autopilot-ends', id)
+    check_level(check_autopilot_proof(proof, body, pinned.repo, approver), config)
+    refuse_problem(autopilot_time_problem(body, now))
+    approver
   end
+
+  def refuse_problem(problem) = problem && refuse(problem)
 
   def autopilot_shape_problem(record, id)
     return 'record is not an object' unless record.is_a?(Hash)
@@ -118,11 +136,10 @@ module ChangeProdGate
     nil
   end
 
-  def autopilot_scope_problem(body, id, proof, pinned)
+  def autopilot_scope_problem(body, id, proof, repo)
     return 'not an autopilot body' unless body['type'] == 'autopilot'
     return 'id is not the body hash' unless ApprovalConsole::Canonical.body_sha256(proof['body']) == id
-    return 'for another repo' unless body['repo'] == pinned[:repo]
-    return 'machine is not pinned' unless pinned[:machine_ids].include?(body['machine_id'])
+    return 'for another repo' unless body['repo'] == repo
     return 'prod is not in its scope' unless body['scope_list'].is_a?(Array) && body['scope_list'].include?('prod')
 
     nil
@@ -130,12 +147,10 @@ module ChangeProdGate
 
   # The signed body is bound as it is (the verifier re-derives every signed field
   # from it); the repo is the pinned one, not the body's own claim.
-  def check_autopilot_proof(proof, body, pinned)
+  def check_autopilot_proof(proof, body, repo, approver)
     keys = %w[type machine_id repo sha profile] + ApprovalConsole::Canonical::PER_TYPE.fetch('autopilot')
-    expected = body.slice(*keys).merge('repo' => pinned[:repo])
-    verifier = ApprovalConsole::Verifier.new(rp_id: pinned[:rp_id], credentials: pinned[:credentials],
-                                             receipt_public_key: pinned[:receipt_public_key])
-    result = verifier.verify(proof, expected: expected)
+    expected = body.slice(*keys).merge('repo' => repo)
+    result = verifier(approver).verify(proof, expected: expected)
     refuse("autopilot proof refused: #{result.reason}") unless result.ok?
 
     result
@@ -174,14 +189,76 @@ module ChangeProdGate
     refuse('no approval ref')
   end
 
-  def pinned(credentials)
+  # The whole credentials file, checked against base CHANGE.md. One bad entry
+  # refuses the run, even when another approver signed the proof.
+  def pinned(credentials, config)
     refuse('pinned credentials are missing') unless credentials.is_a?(Hash)
-    ids = credentials['machine_ids']
-    ok = %w[rp_id repo].all? { |key| credentials[key].is_a?(String) && !credentials[key].empty? } &&
-         ids.is_a?(Array) && !ids.empty? && ids.all?(String) && credentials['credentials'].is_a?(Hash)
-    refuse('pinned credentials need rp_id, repo, machine_ids and credentials') unless ok
-    { rp_id: credentials['rp_id'], repo: credentials['repo'], machine_ids: ids, credentials: credentials['credentials'],
-      receipt_public_key: credentials['receipt_public_key'] }
+    refuse("pinned credentials are not schema_version #{CREDENTIALS_SCHEMA}; #{REGENERATE}") unless credentials['schema_version'].eql?(CREDENTIALS_SCHEMA)
+    refuse("pinned credentials keys are not #{CREDENTIALS_KEYS.join(', ')}") unless credentials.keys.sort == CREDENTIALS_KEYS
+    refuse('pinned credentials need repo') unless filled?(credentials['repo'])
+    entries = credentials['approvers']
+    refuse('pinned credentials need a non-empty approvers list') unless entries.is_a?(Array) && !entries.empty?
+
+    listed = listed_approvers(config)
+    approvers = entries.map { |entry| pinned_approver(entry, listed) }
+    refuse_repeated('approver id', approvers.map(&:id))
+    refuse_repeated('machine id', approvers.flat_map(&:machine_ids))
+    Pinned.new(repo: credentials['repo'], approvers: approvers, unpinned: listed.map(&:id) - approvers.map(&:id))
+  end
+
+  # change_policy.approvers from base CHANGE.md; legacy approval_pins reads as
+  # one approver with id `default`. Both set, or a malformed list, refuses.
+  def listed_approvers(config)
+    listed = ChangePolicy.new(config.is_a?(Hash) ? config['change_policy'] : nil, nil).approvers
+    refuse('base CHANGE.md lists no approver (change_policy.approvers or approval_pins)') if listed.empty?
+    listed
+  rescue ChangePolicy::InvalidApprovers => e
+    refuse("base CHANGE.md approvers are invalid: #{e.message}")
+  end
+
+  def pinned_approver(entry, listed)
+    refuse("each pinned approver needs exactly #{ENTRY_KEYS.join(', ')}") unless entry.is_a?(Hash) && entry.keys.sort == ENTRY_KEYS
+    ids = entry['machine_ids']
+    keys = entry['credentials']
+    ok = %w[id rp_id receipt_public_key].all? { |key| filled?(entry[key]) } &&
+         ids.is_a?(Array) && !ids.empty? && ids.all? { |id| filled?(id) } &&
+         keys.is_a?(Hash) && !keys.empty? && keys.values.all? { |key| filled?(key) }
+    refuse("pinned approver #{entry['id'].inspect} has an empty or malformed field") unless ok
+    check_listed(entry, listed)
+    PinnedApprover.new(**entry.transform_keys(&:to_sym))
+  end
+
+  def check_listed(entry, listed)
+    match = listed.find { |approver| approver.id == entry['id'] }
+    refuse("pinned approver #{entry['id'].inspect} is not listed in base CHANGE.md") unless match
+    refuse("pinned approver #{match.id} has rp_id #{entry['rp_id'].inspect}, not the listed #{match.rp_id.inspect}") unless entry['rp_id'] == match.rp_id
+    fingerprint = key_fingerprint(entry['receipt_public_key'])
+    refuse("pinned approver #{match.id} has an unreadable receipt_public_key") unless fingerprint
+    refuse("pinned approver #{match.id} has a receipt key that does not match its listed fingerprint") unless fingerprint == match.receipt_key_fingerprint
+  end
+
+  def filled?(value) = value.is_a?(String) && !value.empty?
+
+  def refuse_repeated(what, values)
+    repeated = values.tally.select { |_, count| count > 1 }.keys
+    refuse("pinned credentials repeat #{what} #{repeated.join(', ')}") unless repeated.empty?
+  end
+
+  # The one approver this machine belongs to.
+  def approver_for(pinned, machine_id)
+    found = pinned.approvers.find { |approver| approver.machine_ids.include?(machine_id) }
+    return found if found
+
+    missing = pinned.unpinned.empty? ? '' : "; listed approvers with no prod credentials entry: #{pinned.unpinned.join(', ')}"
+    refuse("approver machine is not pinned#{missing}")
+  end
+
+  # Same value as ApprovalConsole::LocalStore.key_fingerprint, which the
+  # vendored set cannot load (it would pull in the local secret store).
+  def key_fingerprint(pem)
+    "sha256:#{Digest::SHA256.hexdigest(OpenSSL::PKey.read(pem.to_s).public_to_der)}"
+  rescue OpenSSL::PKey::PKeyError, ArgumentError
+    nil
   end
 
   def parse_body(proof)
@@ -201,11 +278,13 @@ module ChangeProdGate
     value
   end
 
-  def check_proof(proof, envelope, body, pinned)
-    verifier = ApprovalConsole::Verifier.new(rp_id: pinned[:rp_id], credentials: pinned[:credentials],
-                                             receipt_public_key: pinned[:receipt_public_key])
-    expected = ChangeProdEnvelope.approval_context(envelope, repo: pinned[:repo], machine_id: body['machine_id'])
-    result = verifier.verify(proof, expected: expected)
+  def verifier(approver)
+    ApprovalConsole::Verifier.new(rp_id: approver.rp_id, credentials: approver.credentials, receipt_public_key: approver.receipt_public_key)
+  end
+
+  def check_proof(proof, envelope, body, repo, approver)
+    expected = ChangeProdEnvelope.approval_context(envelope, repo: repo, machine_id: body['machine_id'])
+    result = verifier(approver).verify(proof, expected: expected)
     refuse("approval proof refused: #{result.reason}") unless result.ok?
 
     result
@@ -252,10 +331,11 @@ module ChangeProdGate
   # credential is requested. A put that finds the key taken means the approval
   # was already consumed; a missing table or role fails closed. The run id and
   # attempt are recorded so credentials can be bound to exactly this attempt.
-  def claim(claim_store:, envelope:, run_id:, attempt:, now: Time.now)
+  def claim(claim_store:, envelope:, approver:, run_id:, attempt:, now: Time.now)
+    refuse('a claim needs the approver the gate verified') if approver.to_s.empty?
     refuse('GITHUB_RUN_ID and GITHUB_RUN_ATTEMPT are required to claim') if run_id.to_s.empty? || attempt.to_s.empty?
-    claim_store.put(ChangeProdClaim.item(request_id: envelope['request_id'], digest: envelope['digest'], run_id: run_id, attempt: attempt, now: now))
-    Result.new(ok: true, envelope: envelope)
+    claim_store.put(ChangeProdClaim.item(request_id: envelope['request_id'], digest: envelope['digest'], approver: approver, run_id: run_id, attempt: attempt, now: now))
+    Result.new(ok: true, envelope: envelope, approver: approver)
   rescue ChangeProdClaim::Exists => e
     Result.new(ok: false, reason: "approval already consumed: #{e.message}")
   rescue ChangeProdClaim::Unavailable, Refuse => e
@@ -329,10 +409,10 @@ module ChangeProdGate
     _store, result = verified(opts, env, now)
     return fail_with(stderr, result) unless result.ok?
 
-    pairs = { 'environment' => result.envelope['environment'], 'version' => result.envelope['version'] }
+    pairs = { 'environment' => result.envelope['environment'], 'version' => result.envelope['version'], 'approver' => result.approver }
     pairs['autopilot_id'] = result.autopilot_id if result.autopilot_id
     export(env, stdout, pairs)
-    stdout.puts "[cf-prod] verified #{result.envelope['digest'][0, 19]} (proof level #{result.level})"
+    stdout.puts "[cf-prod] verified #{result.envelope['digest'][0, 19]} (proof level #{result.level}, approver #{result.approver})"
     0
   end
 
@@ -342,11 +422,12 @@ module ChangeProdGate
 
     settings = ChangeProdClaim.settings(opts[:loaded_config])
     claim_store ||= ChangeProdClaim::DynamoStore.new(table: settings[:table], region: settings[:region])
-    claim = claim(claim_store: claim_store, envelope: result.envelope, run_id: env['GITHUB_RUN_ID'], attempt: env['GITHUB_RUN_ATTEMPT'], now: now)
+    claim = claim(claim_store: claim_store, envelope: result.envelope, approver: result.approver, run_id: env['GITHUB_RUN_ID'], attempt: env['GITHUB_RUN_ATTEMPT'], now: now)
     return fail_with(stderr, claim) unless claim.ok?
 
-    export(env, stdout, 'claim_run_id' => env['GITHUB_RUN_ID'], 'claim_attempt' => env['GITHUB_RUN_ATTEMPT'], 'claim_digest' => result.envelope['digest'])
-    stdout.puts '[cf-prod] claimed'
+    export(env, stdout, 'claim_run_id' => env['GITHUB_RUN_ID'], 'claim_attempt' => env['GITHUB_RUN_ATTEMPT'], 'claim_digest' => result.envelope['digest'],
+                        'approver' => result.approver)
+    stdout.puts "[cf-prod] claimed (approver #{result.approver})"
     0
   end
 
@@ -366,7 +447,7 @@ module ChangeProdGate
     issued = issue(envelope: result.envelope, run_id: env['GITHUB_RUN_ID'], attempt: env['GITHUB_RUN_ATTEMPT'], claimed: claimed)
     return fail_with(stderr, issued) unless issued.ok?
 
-    stdout.puts '[cf-prod] approval still valid for this attempt'
+    stdout.puts "[cf-prod] approval still valid for this attempt (approver #{result.approver})"
     0
   end
 
