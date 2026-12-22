@@ -2,6 +2,7 @@
 
 require "minitest/autorun"
 require "yaml"
+require_relative "../scripts/cf_provider_registry"
 
 # cf:enroll's contract as written: the terminal snippet is the default, the
 # cf:secret-intake page is the fallback, deferral is 1 or 7 days, and nothing
@@ -18,6 +19,13 @@ class EnrollSkillTest < Minitest::Test
     assert_equal "workflow", front["group"]
     refute front.key?("providers"), "cf:enroll itself makes no paid call"
     assert_operator front["description"].length, :<=, 1024
+  end
+
+  def test_names_every_registered_provider
+    CfProviderRegistry.all.each do |provider|
+      assert_includes front["description"], provider.label
+      assert_includes SKILL, "`#{provider.name}`"
+    end
   end
 
   def test_terminal_snippet_is_the_default_and_project_scope_comes_first

@@ -13,7 +13,8 @@ class KeyPasteGuardTest < Minitest::Test
   SAMPLES = {
     "OpenAI" => "sk-proj-#{'a1B2' * 10}",
     "ElevenLabs" => "sk_#{'0f' * 24}",
-    "Gemini" => "AIza#{'Q' * 35}"
+    "Gemini" => "AIza#{'Q' * 35}",
+    "TypeSafe" => "apikey_#{'0c' * 17}0_#{'9f' * 32}"
   }.freeze
 
   def setup = @dir = File.realpath(Dir.mktmpdir)
@@ -35,6 +36,11 @@ class KeyPasteGuardTest < Minitest::Test
       assert_includes out["reason"], "Rotate"
       refute_includes out["reason"], key
     end
+  end
+
+  def test_typesafe_near_misses_pass
+    assert_nil emit("set TYPESAFE_API_KEY, not apikey_#{'0c' * 17} alone")
+    assert_nil emit("apikey_#{'0c' * 17}_#{'9f' * 31} is truncated")
   end
 
   def test_gemini_auth_and_legacy_keys_block_with_punctuation

@@ -42,6 +42,7 @@ class InstallProvidersTest < Minitest::Test
     assert_equal %w[cf:image cf:imagine cf:prototype cf:roast cf:walkthrough], required["openai"]
     assert_equal %w[cf:music cf:narrate cf:roast cf:walkthrough], required["elevenlabs"]
     assert_equal %w[cf:b-roll cf:walkthrough], required["gemini"]
+    assert_equal %w[cf:pulse], required["typesafe"]
   end
 
   def test_install_records_required_providers_and_reports_them

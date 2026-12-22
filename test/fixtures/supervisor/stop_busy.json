@@ -1,0 +1,43 @@
+{
+  "session_id": "00000000-0000-4000-8000-000000000001",
+  "transcript_path": "/home/user/.claude/projects/example/00000000-0000-4000-8000-000000000001.jsonl",
+  "cwd": "/home/user/example",
+  "scratchpad_dir": "/tmp/example/scratchpad",
+  "prompt_id": "00000000-0000-4000-8000-000000000002",
+  "permission_mode": "auto",
+  "effort": {
+    "level": "medium"
+  },
+  "model": "claude-haiku-5-5",
+  "context_window": {
+    "context_window_size": 1000000
+  },
+  "hook_event_name": "Stop",
+  "stop_hook_active": false,
+  "last_assistant_message": "Example reply.",
+  "background_tasks": [
+    {
+      "id": "bf9xtytma",
+      "type": "shell",
+      "status": "running",
+      "description": "Sleep for 240 seconds in background",
+      "command": "sleep 240"
+    },
+    {
+      "id": "a60254d4663e78ffd",
+      "type": "subagent",
+      "status": "running",
+      "description": "Run echo hello and reply",
+      "agent_type": "general-purpose"
+    }
+  ],
+  "session_crons": [
+    {
+      "id": "0283c421",
+      "schedule": "0 3 1 1 *",
+      "recurring": false,
+      "prompt": "noop",
+      "next_fire_at": 1798793999115.9219
+    }
+  ]
+}

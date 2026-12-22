@@ -45,9 +45,11 @@ class TriageSchedulerTest < Minitest::Test
 
   def test_rendered_install_commands_pass_the_doctrine_guard
     require_relative "../scripts/docker_doctrine_guard"
-    %w[mini vm].each do |host|
-      Triage::Scheduler.render(host, **OPTS).commands.each do |command|
-        assert_nil DockerDoctrineGuard.match(command.join(" ")), command.join(" ")
+    # The guard reads the plist, which install writes before it loads it.
+    Dir.mktmpdir do |home|
+      %w[mini vm].each do |host|
+        plan = Triage::Scheduler.install(host, platform: host == "mini" ? "darwin" : "linux", runner: ->(_) { true }, home: home, ruby: "/usr/bin/ruby")
+        plan.commands.each { |command| assert_nil DockerDoctrineGuard.match(command.join(" ")), command.join(" ") }
       end
     end
   end

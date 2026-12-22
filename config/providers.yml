@@ -21,4 +21,11 @@ providers:
     # AQ. length {40,100} is an evidence-based default; Google documents no format, so keys outside it go undetected.
     key_shape: '\bAIza[0-9A-Za-z_-]{35}\b|(?<![A-Za-z0-9._-])AQ\.[0-9A-Za-z._-]{40,100}(?![A-Za-z0-9_])'
     validate: { method: GET, url: https://generativelanguage.googleapis.com/v1beta/models, auth: header, header: x-goog-api-key }
+  typesafe:
+    label: TypeSafe
+    key_file: .typesafe
+    ignored_env: [TYPESAFE_API_KEY]
+    # Evidence-based from two samples; TypeSafe documents no key format, so keys outside it go undetected.
+    key_shape: '\bapikey_[0-9a-f]{20,64}_[0-9a-f]{64}\b'
+    validate: { method: GET, url: https://api.typesafe.ai/v1/models, auth: bearer }
 global_ignored_env: [CF_SECRETS_ENV]

@@ -4,17 +4,29 @@
 require 'json'
 require 'time'
 require_relative 'pulse_store'
+require_relative 'supervisor_core'
+require_relative 'supervisor_transcript'
 
 # C2: a deterministic gate that skips the model call when nothing changed.
 # Time counts as change: a crossed deadline or an unconsumed watcher event
 # makes a pass due even when every file and counter is frozen.
 class PulsePrecheck
-  STALL_S = 1800
+  STALL_S = SupervisorCore::STALL_S
   OVER_BUDGET = 1.5
-  INTERVAL_S = 1200
-  MAX_INTERVAL_S = 3600
+  # A heartbeat is a check, not a reviewer pass. With nothing but time gone by,
+  # a pass is due only this long after the last one, so the 5 minute first
+  # heartbeat does not spend the daily pass budget faster.
+  REVIEW_S = SupervisorCore::DELAYS.last
 
-  def self.interval_s(empty_passes) = [ INTERVAL_S * (2**empty_passes.to_i), MAX_INTERVAL_S ].min
+  def self.interval_s(empty_passes) = SupervisorCore.next_delay(empty_passes.to_i)
+
+  # How many heartbeats are due after `elapsed` seconds without a pass, each a
+  # backoff step later than the one before.
+  def self.heartbeats(elapsed, empty_passes)
+    beats = 0
+    beats += 1 while (elapsed -= interval_s(empty_passes.to_i + beats)) >= 0
+    beats
+  end
 
   def initialize(session, now: Time.now)
     @session = session
@@ -29,13 +41,16 @@ class PulsePrecheck
     stalls + over_budget + pass_overrun + flat_state
   end
 
-  # The 20 minute pass interval (backoff to 60) as a watcher deadline, so a
-  # quiet run still gets its pass. Fingerprinted by the last pass.
+  # The heartbeat (5 minutes, backing off to 55) as a watcher deadline.
+  # Fingerprinted by the last pass and the heartbeats due since it, so every
+  # one is new.
   def interval_deadline
     cursor = @store.cursor
     return unless interval_due?(cursor)
 
-    deadline('interval', 'interval', [ cursor['last_pass_at'] || cursor['engaged_at'], cursor['empty_passes'].to_i ])
+    last = cursor['last_pass_at'] || cursor['engaged_at']
+    slot = self.class.heartbeats(@now - Time.parse(last), cursor['empty_passes'])
+    deadline('interval', 'interval', [ last, cursor['empty_passes'].to_i, slot ])
   end
 
   # Returns {due, reasons[], cursor}. Read-only: the cursor update in the
@@ -50,8 +65,10 @@ class PulsePrecheck
     new_events = @events.drop(cursor['consumed_events'].to_i).select { |e| e['event'] }
     reasons = fresh.map { |d| d['reason'] } + new_events.map { |e| "event:#{e['event']}" }
     reasons << 'state_changed' if state_digest != cursor['snapshot_digest'] && !(children.empty? && budgets.empty?)
-    reasons << 'interval' if interval_due?(cursor)
-    { 'due' => !reasons.empty?, 'reasons' => reasons, 'cursor' => pending(reported, fresh) }
+    update = pending(reported, fresh)
+    update['empty_passes'] = 0 unless reasons.empty? # a change restarts the backoff
+    reasons << 'interval' if elapsed?(cursor, REVIEW_S)
+    { 'due' => !reasons.empty?, 'reasons' => reasons, 'cursor' => update }
   ensure
     @events = nil
   end
@@ -89,13 +106,30 @@ class PulsePrecheck
 
   private
 
+  # An agent with activity stamps is judged on those, and on its transcript
+  # once they look stalled; a child known only from
+  # events is judged on its state digest.
   def stalls
-    children.filter_map do |id, child|
+    agents, = SupervisorTranscript.refresh(@session, @store.agents, @now)
+    quiet = children.except(*agents.keys).filter_map do |id, child|
       next if child['done'] || @now - child['changed_at'] < STALL_S
 
-      deadline('stall', "stall:#{id}", [ id, child['digest'], child['changed_at'].iso8601 ])
+      stall(id, [ child['digest'], child['changed_at'].iso8601 ])
     end
+    finished = children.select { |_, c| c['done'] }.keys
+    quiet + agents.except(*finished).filter_map { |id, agent| agent_stall(id, agent, agents) }
   end
+
+  # The same rule as SupervisorCore#tick, the main agent's exemption included.
+  def agent_stall(id, agent, agents)
+    return if !SupervisorCore.stalled?(agent, @now) || id == 'main' || SupervisorCore.waits_on_agent?(id, agents, @now)
+
+    stall(id, [ agent['last_tool_at'] ])
+  rescue SupervisorCore::Unreadable
+    stall(id, [ 'unreadable' ]) # never read as fine
+  end
+
+  def stall(id, parts) = deadline('stall', "stall:#{id}", [ id, *parts ])
 
   def over_budget
     budgets.filter_map do |b|
@@ -116,7 +150,7 @@ class PulsePrecheck
     []
   end
 
-  # Unfinished budgeted commands and no signal for one full interval. Open
+  # Unfinished budgeted commands and no signal for as long as a hung call. Open
   # children are the stall check's job, so this covers work with no child to
   # stall. Deadline records the watcher itself wrote do not count as signal.
   def flat_state
@@ -125,18 +159,21 @@ class PulsePrecheck
 
     signals = events.reject { |e| e['fingerprint'] }.filter_map { |e| e['at'] } + active.map { |b| b['started_at'] }
     latest = signals.filter_map { |t| Time.parse(t) rescue nil }.max # rubocop:disable Style/RescueModifier
-    return [] unless latest && @now - latest >= self.class.interval_s(@store.cursor['empty_passes'])
+    return [] unless latest && @now - latest >= SupervisorCore::IN_FLIGHT_STALL_S
 
     [ deadline('flat_state', 'flat_state', [ latest.iso8601, *active.map { |b| b['command'] }.sort ]) ]
   end
 
   def deadline(kind, reason, parts) = { 'kind' => kind, 'reason' => reason, 'fingerprint' => Pulse.sha([ kind, *parts ].join('|')) }
 
-  def interval_due?(cursor)
+  def interval_due?(cursor) = elapsed?(cursor, self.class.interval_s(cursor['empty_passes']))
+
+  # Active work and no pass for `seconds`.
+  def elapsed?(cursor, seconds)
     last = cursor['last_pass_at'] || cursor['engaged_at']
     return false if last.nil? || !(cursor['active'] || !children.empty? || !budgets.empty?)
 
-    @now - Time.parse(last) >= self.class.interval_s(cursor['empty_passes'])
+    @now - Time.parse(last) >= seconds
   end
 
   def state_digest = Pulse.sha(JSON.generate([ children.transform_values { |c| c['digest'] }.sort, budgets ]))

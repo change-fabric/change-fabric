@@ -105,6 +105,19 @@ class CfKeysTest < Minitest::Test
     assert_equal key, @requests.first.first["x-goog-api-key"]
   end
 
+  def test_typesafe_enrolls_with_a_bearer_check_and_a_recorded_expiry
+    key = "apikey_#{'0c' * 17}0_#{'9f' * 32}"
+    code, out, err = run_cli("enroll", "typesafe", "--expires", "2027-03-10", "--dir", @project,
+                             stdin: FakeTty.new("#{key}\n"))
+    assert_equal 0, code, err
+    req, uri = @requests.first
+    assert_equal "https://api.typesafe.ai/v1/models", uri.to_s
+    assert_equal "Bearer #{key}", req["Authorization"]
+    assert_includes out, "expires 2027-03-10T00:00:00Z"
+    refute_includes out + err, key
+    refute_includes err, "unrecognized"
+  end
+
   def test_rejected_key_exits_3_and_stores_nothing
     code, out, err = run_cli("enroll", "openai", "--dir", @project, http: http(code: "401"))
     assert_equal 3, code

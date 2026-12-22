@@ -1,0 +1,16 @@
+{
+  "session_id": "s1",
+  "transcript_path": "/home/user/transcript.jsonl",
+  "cwd": "/home/user/example",
+  "hook_event_name": "PostToolUse",
+  "tool_name": "Agent",
+  "tool_input": {
+    "description": "Review the change",
+    "prompt": "Review it."
+  },
+  "tool_use_id": "toolu_0002",
+  "tool_response": {
+    "status": "async_launched",
+    "agentId": "a60254d4663e78ffd"
+  }
+}

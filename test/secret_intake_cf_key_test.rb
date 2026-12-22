@@ -38,6 +38,18 @@ class SecretIntakeCfKeyTest < Minitest::Test
     end
   end
 
+  def test_typesafe_is_a_known_validation_and_push_target
+    assert SecretIntake::Validator.known?("typesafe")
+    with_temp_home do |home|
+      project = stage(home, KEY, validated_by: "none")
+      validator = FakeValidator.new
+      cli = cli_for(FakeAws.new, home: home, key_validator: validator)
+      assert_equal 0, cli.run(%w[push OPENAI_API_KEY --to cf-key:typesafe])
+      assert_equal [ "typesafe", KEY ], validator.seen
+      assert CfSecretStore.key?(CfProjectIdentity.for(project).slug, "typesafe")
+    end
+  end
+
   def test_an_unknown_provider_is_a_usage_error
     with_temp_home do |home|
       stage(home, KEY, validated_by: "none")

@@ -9,7 +9,14 @@ class NativeHookInstall
   EVENTS = %w[SessionStart UserPromptSubmit PreToolUse PostToolUse SubagentStart Stop].freeze
   # Pulse stamps run for claude only in v1, as their own command beside the
   # adapter (never routed through cf_host_hook.rb, which is a carve-out path).
-  PULSE_EVENTS = %w[PostToolUse SubagentStart SubagentStop Stop].freeze
+  PULSE_EVENTS = %w[SessionStart PreToolUse PermissionRequest PostToolUse PostToolUseFailure UserPromptSubmit
+                    SubagentStart SubagentStop Stop].freeze
+  # The hook-armed waiter, claude only: `asyncRewake` lets it outlive the event
+  # and wake the session with exit 2. The timeout must be set, since an unset one
+  # is 600 s, and must stay above SupervisorWait::LIFETIME_S.
+  WAITER_EVENTS = { 'SessionStart' => nil, 'UserPromptSubmit' => nil, 'SubagentStart' => nil,
+                    'PostToolUse' => 'Agent|Task|Workflow', 'Stop' => nil }.freeze
+  WAITER_TIMEOUT_S = 86_400
   COPILOT = { 'SessionStart' => 'sessionStart', 'UserPromptSubmit' => 'userPromptSubmitted',
               'PreToolUse' => 'preToolUse', 'PostToolUse' => 'postToolUse',
               'SubagentStart' => 'subagentStart', 'Stop' => 'agentStop' }.freeze
@@ -82,8 +89,9 @@ class NativeHookInstall
   private
 
   def wire_pulse(hooks)
-    command = Shellwords.join([ @ruby, File.join(@bin, 'pulse_stamp.rb') ])
-    PULSE_EVENTS.each do |event|
+    stamp = { 'type' => 'command', 'command' => pulse_command('pulse_stamp.rb'), 'timeout' => 5 }
+    waiter = { 'type' => 'command', 'command' => pulse_command('supervisor_wait.rb'), 'timeout' => WAITER_TIMEOUT_S, 'asyncRewake' => true }
+    (PULSE_EVENTS | WAITER_EVENTS.keys).each do |event|
       entries = hooks[event] ||= []
       raise ArgumentError, "invalid #{event} hooks" unless entries.is_a?(Array)
 
@@ -93,12 +101,15 @@ class NativeHookInstall
         group['hooks'].reject! { |hook| hook.is_a?(Hash) && pulse_command?(hook['command']) }
       end
       entries.reject! { |group| group.is_a?(Hash) && group['hooks'] == [] }
-      entries << { 'hooks' => [ { 'type' => 'command', 'command' => command, 'timeout' => 5 } ] }
+      entries << { 'hooks' => [ stamp ] } if PULSE_EVENTS.include?(event)
+      entries << { 'matcher' => WAITER_EVENTS[event], 'hooks' => [ waiter ] }.compact if WAITER_EVENTS.key?(event)
     end
   end
 
+  def pulse_command(script) = Shellwords.join([ @ruby, File.join(@bin, script) ])
+
   def pulse_command?(command)
-    @host == 'claude' && Shellwords.split(command.to_s)[1] == File.join(@bin, 'pulse_stamp.rb')
+    @host == 'claude' && %w[pulse_stamp.rb supervisor_wait.rb].any? { |script| Shellwords.split(command.to_s)[1] == File.join(@bin, script) }
   rescue ArgumentError
     false
   end

@@ -134,7 +134,7 @@ class InstallerTest < Minitest::Test
     key_paste_guard.rb secrets_read_guard.rb prod_approval_guard.rb model_role_guard.rb
     resource_floor_guard.rb glyph_guard.rb doctrine_review_surface.rb
   ].freeze
-  EVENTS = %w[SessionStart PreToolUse PostToolUse UserPromptSubmit Stop SessionEnd SubagentStart SubagentStop].freeze
+  EVENTS = %w[SessionStart PreToolUse PostToolUse PostToolUseFailure UserPromptSubmit Stop SessionEnd SubagentStart SubagentStop PermissionRequest].freeze
 
   def setup
     @home = Dir.mktmpdir
@@ -195,6 +195,16 @@ class InstallerTest < Minitest::Test
       dest = paths.vendor_dest(source)
       assert File.exist?(dest), "#{source} was not copied into bin/vendor"
       assert_equal File.size(source), File.size(dest)
+    end
+  end
+
+  def test_the_judges_labeled_cases_are_installed_where_eval_looks
+    paths = install
+    cases = "supervisor_judge/judge_eval.jsonl"
+    [ paths.bin, paths.runtime_bin ].each do |bin|
+      assert_equal File.read(File.join(@repo, "scripts", cases)), File.read(File.join(bin, cases))
+      out, = Open3.capture2e({ "HOME" => @home }, RbConfig.ruby, File.join(bin, "supervisor_judge.rb"), "eval", "--project", @home)
+      assert_includes out, '{"cf_enroll":', "eval must get as far as looking for a key"
     end
   end
 
@@ -334,13 +344,13 @@ class InstallerTest < Minitest::Test
     install
     hooks = JSON.parse(File.read(paths.settings))["hooks"]
     counts = EVENTS.map { |event| hooks[event].sum { |group| group["hooks"].size } }
-    assert_equal [ 5, 17, 5, 4, 3, 2, 2, 1 ], counts
+    assert_equal [ 7, 18, 6, 1, 6, 4, 2, 3, 1, 1 ], counts
     assert File.exist?("#{paths.settings}.bak"), "second install should back up settings"
   end
 
-  def test_wires_the_pulse_stamp_for_claude_on_its_four_events
+  def test_wires_the_pulse_stamp_for_claude_on_its_seven_events
     hooks = JSON.parse(File.read(install.settings))["hooks"]
-    %w[PostToolUse SubagentStart SubagentStop Stop].each do |event|
+    %w[PreToolUse PostToolUse PostToolUseFailure UserPromptSubmit SubagentStart SubagentStop Stop].each do |event|
       commands = hooks.fetch(event).flat_map { |group| group["hooks"].map { |hook| hook["command"] } }
       assert_equal 1, commands.count { |command| command.end_with?("/pulse_stamp.rb") }, event
     end
@@ -374,6 +384,14 @@ class InstallerTest < Minitest::Test
     [ outputs, record.pulse ]
   end
 
+  # The model is asked for a watcher only after the hook-armed one had a minute.
+  def arm_line_after_the_grace(paths)
+    project = File.join(@home, "proj")
+    CfState.new(host: "claude", project: project, session_id: "s-c8", root: File.join(@home, ".local", "state", "change-fabric"), home: @home)
+           .update_pulse { |pulse| pulse["engaged_at"] = (Time.now - 120).utc.iso8601 }
+    pulse_hook(paths, "PostToolUse", "tool_name" => "Bash", "tool_input" => {})
+  end
+
   def test_every_ready_part_is_installed_and_the_flag_is_on
     paths = install
     require_relative "../scripts/pulse_stamp"
@@ -384,9 +402,9 @@ class InstallerTest < Minitest::Test
   def test_install_with_every_part_and_trigger_dispatches
     paths = install
     outputs, record = engage_every_trigger(paths)
-    assert outputs.any? { |out| out.include?("pulse engaged: arm watcher") }, outputs.inspect
     assert record["engaged_at"]
-    assert record["arm_requested_at"]
+    assert_equal [ "" ] * 4, outputs
+    assert_includes arm_line_after_the_grace(paths), "pulse engaged: arm watcher"
   end
 
   def test_install_missing_one_part_stays_silent
@@ -405,7 +423,8 @@ class InstallerTest < Minitest::Test
     outputs, = engage_every_trigger(paths)
     assert_equal [ "" ] * 4, outputs
     install
-    assert pulse_hook(paths, "PostToolUse", "tool_name" => "Bash", "tool_input" => {}).include?("arm watcher")
+    pulse_hook(paths, "PostToolUse", "tool_name" => "Bash", "tool_input" => {})
+    assert_includes arm_line_after_the_grace(paths), "arm watcher"
   end
 
   def test_reinstall_leaves_an_unmanaged_file_in_bin_alone

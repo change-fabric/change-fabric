@@ -20,7 +20,7 @@ Providers do not report when a key expires, so the date is recorded: `enroll --e
 - Once the date has passed, the key is refused locally: no paid request is made and the script exits 4 with `"reason":"expired"`.
 - A paid skill checks expiry when it resolves the key, so the warning appears only when a paid skill runs. Session start never prompts or warns about keys.
 
-Keys live as hidden 0600 files under `~/.claude/cf/secrets/<slug>/`, beside a value-free `meta.json`. Process env vars (`OPENAI_API_KEY`, `ELEVEN_LABS_API_KEY`, `ELEVENLABS_API_KEY`, `GEMINI_API_KEY`, `CF_SECRETS_ENV`) and the old `~/.claude/cf/secrets.yml` are never key sources: a set variable earns one stderr warning naming it, never its value. There is no global fallback.
+Keys live as hidden 0600 files under `~/.claude/cf/secrets/<slug>/`, beside a value-free `meta.json`. Process env vars (`OPENAI_API_KEY`, `ELEVEN_LABS_API_KEY`, `ELEVENLABS_API_KEY`, `GEMINI_API_KEY`, `TYPESAFE_API_KEY`, `CF_SECRETS_ENV`) and the old `~/.claude/cf/secrets.yml` are never key sources: a set variable earns one stderr warning naming it, never its value. There is no global fallback.
 
 ## Exit 4 means enroll
 

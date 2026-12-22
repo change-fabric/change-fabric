@@ -10,7 +10,7 @@ Enforcer: scripts/hook_event.rb, scripts/resource_gate.rb
 
 ## Containers, not host daemons
 
-Project services (datastores, proxies, runtimes) run in dedicated Docker containers, never as Homebrew or host daemons. Escape hatch: `CF_ALLOW_HOSTDAEMON=1`. The full rubric is `skills/docker/SKILL.md`.
+Project services (datastores, proxies, runtimes) run in dedicated Docker containers, never as Homebrew or host daemons. Escape hatch: `CF_ALLOW_HOSTDAEMON=1`. The full rubric is `skills/docker/SKILL.md`. A job is not a host daemon when the operating system's scheduler starts it on a timer (launchd or systemd), it does one bounded piece of work in the foreground, and it exits leaving no process behind. Anything kept alive, restarted, or left running in the background is a daemon, whatever started it.
 
 Enforcer: scripts/docker_doctrine_guard.rb
 

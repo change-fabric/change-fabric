@@ -127,9 +127,10 @@ module Install
     def vendor               = File.join(scripts, 'vendor')
     def vendor_glob          = Dir.glob(File.join(vendor, '**', '*')).select { |path| File.file?(path) }
     def vendor_dest(source, root = bin) = File.join(root, 'vendor', source.delete_prefix("#{vendor}/"))
-    # Library folders a script requires (scripts/secret_intake/*.rb). They
-    # install under the same relative path so require_relative resolves alike.
-    def lib_glob = Dir.glob(File.join(scripts, '*', '**', '*.rb')).reject { |path| path.start_with?("#{vendor}/") }
+    # Library folders a script requires (scripts/secret_intake/*.rb), and the
+    # .jsonl data kept in them. They install under the same relative path so
+    # require_relative and __dir__ resolve alike.
+    def lib_glob = Dir.glob(File.join(scripts, '*', '**', '*.{rb,jsonl}')).reject { |path| path.start_with?("#{vendor}/") }
     def lib_dest(source, root = bin) = File.join(root, source.delete_prefix("#{scripts}/"))
     def skill_sources        = Dir.glob(File.join(skills_dir, '*')).select { |p| File.directory?(p) }
     def script_dest(name)    = File.join(bin, name)

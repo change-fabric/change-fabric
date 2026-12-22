@@ -1,7 +1,7 @@
 ---
 name: cf:enroll
 group: workflow
-description: Enrolls the paid API keys (OpenAI, ElevenLabs, Gemini) that installed cf skills need, one question per provider. Offers the cf_keys.rb snippet for the user own terminal, confirm-inherit of an ancestor key, the cf:secret-intake page as a fallback, or a deferral. A paid skill that exits 4 loads it. Never asks for a key in chat.
+description: Enrolls the paid API keys (OpenAI, ElevenLabs, Gemini, TypeSafe) that installed cf skills need, one question per provider. Offers the cf_keys.rb snippet for the user own terminal, confirm-inherit of an ancestor key, the cf:secret-intake page as a fallback, or a deferral. A paid skill that exits 4 loads it. Never asks for a key in chat.
 ---
 
 # CF enroll
@@ -17,7 +17,8 @@ One of three:
 - Nothing (a direct run): every provider in `required_providers` of
   `~/.local/share/change-fabric/installation.json`, the paid providers the
   installed skills declare.
-- Provider names (`openai`, `elevenlabs`, `gemini`): only those.
+- Provider names (`openai`, `elevenlabs`, `gemini`,
+  `typesafe`): only those.
 - One `{"cf_enroll":{...}}` JSON line (an implicit run): only its `provider`,
   for its `project_root`. Take the line exactly as the paid skill passed it.
   Its `reason` (`missing`, `expired`, `revoked`) shapes the question;

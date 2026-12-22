@@ -134,8 +134,9 @@ start, so a session that was already open when you installed will not show it.
 
 **BREAKING: a paid skill exits 4 after upgrading.** Paid API keys are now per
 project. `OPENAI_API_KEY`, `ELEVEN_LABS_API_KEY`, `ELEVENLABS_API_KEY`,
-`GEMINI_API_KEY`, `CF_SECRETS_ENV` and the old `secrets.yml` pointer file are
-ignored (a set variable gets one warning naming it, never its value). Re-enroll
+`GEMINI_API_KEY`, `TYPESAFE_API_KEY`, `CF_SECRETS_ENV` and the old
+`secrets.yml` pointer file are ignored (a set variable gets one warning naming
+it, never its value). Re-enroll
 each project from your own terminal, or enroll once at a parent folder and
 confirm inheriting it per project:
 

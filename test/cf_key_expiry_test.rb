@@ -35,6 +35,12 @@ class CfKeyExpiryTest < Minitest::Test
     assert_equal :ok, CfKeyExpiry.state((NOW + 86_401).iso8601, now: NOW)
   end
 
+  def test_a_recorded_date_warns_the_day_before_it
+    assert_equal :ok, CfKeyExpiry.state("2027-03-10", now: Time.utc(2027, 3, 8, 23))
+    assert_equal :warn, CfKeyExpiry.state("2027-03-10", now: Time.utc(2027, 3, 9, 1))
+    assert_equal :expired, CfKeyExpiry.state("2027-03-10", now: Time.utc(2027, 3, 10))
+  end
+
   def test_within_24h_warns_at_both_edges
     assert_equal :warn, CfKeyExpiry.state((NOW + 86_400).iso8601, now: NOW)
     assert_equal :warn, CfKeyExpiry.state((NOW + 1).iso8601, now: NOW)

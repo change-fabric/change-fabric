@@ -102,6 +102,7 @@ class GuardedCommand
   OPERATOR_CHARS = [ ';', '&', '|', "\n" ].freeze
 
   def self.lex(text)
+    text = text.chars # indexing a String with accents in it is slow
     out = []
     word = nil
     quote = nil

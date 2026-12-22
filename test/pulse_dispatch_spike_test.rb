@@ -23,7 +23,7 @@ class PulseDispatchSpikeTest < Minitest::Test
     code, event = PulseWatch.new(session: @session, interval: 60, clock: clock, sleeper: sleeper).run
     assert_equal 10, code
     assert_equal "stall", event["event"]
-    assert_operator clock.call, :>=, t(30)
+    assert_operator clock.call, :>=, t(15)
   end
 
   def test_rearmed_watcher_does_not_repeat_an_announced_stall

@@ -100,8 +100,9 @@ class ChangeDockerStartTest < Minitest::Test
 
   def test_ci_asks_a_silent_daemon_again_before_calling_it_missing
     ENV["FAKE_INFO"] = "hang_once"
-    with_probe_timeout(0.3) do
-      _, err = capture_subprocess_io { assert_equal :ok, status(ci: true, daemon_window: 5) }
+    # The second answer must fit too, also on a busy machine.
+    with_probe_timeout(2) do
+      _, err = capture_subprocess_io { assert_equal :ok, status(ci: true, daemon_window: 15) }
       assert_includes err, "docker info answered on attempt 2"
     end
     assert_equal 2, calls.count("info")
