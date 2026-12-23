@@ -50,7 +50,7 @@ class SupervisorScanTest < Minitest::Test
     lock = File.join(SupervisorAlerts.root, "scan.lock")
     File.utime(t(minute - gap), t(minute - gap), lock) if File.exist?(lock)
     notify = ->(entry, **) { @mails << entry.slice("session", "kind", "subject") && "sent" }
-    SupervisorScan.new(now: t(minute), notify: @notify || notify, alive: ->(pid) { @live.include?(pid) }, started_at: ->(_) { @started }, goals_max: 30, **).run
+    SupervisorScan.new(now: t(minute), notify: @notify || notify, alive: ->(pid) { @live.include?(pid) }, started_at: ->(_) { @started }, goal_sync: @goal_sync || -> { }, goals_max: 30, **).run
   end
 
   def stall(at: 0)
@@ -810,5 +810,53 @@ class SupervisorScanTest < Minitest::Test
     @notify = ->(_, **) { raise IOError }
     row = scan(16)
     assert_equal [ true, "failed (IOError)" ], [ row["ok"], row["notify"].first["result"] ]
+  end
+
+  # --- the goal sync ---
+
+  def test_the_goals_are_synced_once_after_the_mails
+    stall
+    seen = []
+    @goal_sync = -> { seen << [ @mails.size, lines.size ] }
+    scan(16)
+    assert_equal [ [ 1, 1 ] ], seen
+  end
+
+  def test_a_scan_that_took_long_leaves_the_goals_for_the_next_one
+    seen = []
+    @goal_sync = -> { seen << 1 }
+    [ [ 74, 1 ], [ 75, 1 ] ].each do |taken, synced|
+      clock = [ 0 ]
+      assert scan(0, timer: -> { clock.shift || taken })["ok"]
+      assert_equal synced, seen.size, "after #{taken} s"
+    end
+  end
+
+  # The real child call, with a child that hangs or fails in place of ruby's.
+  def test_a_goal_sync_that_hangs_or_fails_changes_no_alert
+    stall
+    plain = scan(16)
+    [ -> { Triage::Command.run([ "sleep", "30" ], 0.2) }, -> { Triage::Command.run([ "false" ], 5) }, -> { raise IOError } ].each do |sync|
+      FileUtils.rm_rf(SupervisorAlerts.root)
+      @mails.clear
+      @goal_sync = sync
+      started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      assert_equal plain, scan(16)
+      assert_equal 1, @mails.size
+      assert_operator Process.clock_gettime(Process::CLOCK_MONOTONIC) - started, :<, 10
+    end
+  end
+
+  def test_the_default_goal_sync_runs_the_check
+    dir = File.join(@home, "queue")
+    FileUtils.mkdir_p(dir)
+    state = File.join(dir, "goal-sync.json")
+    File.write(state, JSON.generate("profile" => "none"))
+    before = ENV.fetch("CF_SUITE_LOCK_DIR", nil)
+    ENV["CF_SUITE_LOCK_DIR"] = dir
+    SupervisorScan::GOAL_SYNC.call
+    assert_equal "ConfigMissing", JSON.parse(File.read(state))["error"], "this home has no inbox"
+  ensure
+    ENV["CF_SUITE_LOCK_DIR"] = before
   end
 end

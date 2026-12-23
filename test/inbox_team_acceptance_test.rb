@@ -7,6 +7,7 @@ require_relative "inbox_server_harness"
 require_relative "../scripts/inbox_team_transfer"
 require_relative "../scripts/inbox_team_hold"
 require_relative "../scripts/inbox_prompt_hook"
+require_relative "../scripts/machine_queue"
 
 # The real client against the real server code in one process: signed requests
 # go through InboxApp over the in-memory table and bucket, with one clock and
@@ -518,5 +519,340 @@ class InboxTeamOldClientAcceptanceTest < Minitest::Test
     end
     settings = InboxRemote::Config::Settings.new(endpoint: "https://inbox.example.test", party: party, secret: @secrets[party])
     InboxRemote::Client.new(settings, transport: transport, clock: -> { @time.to_i })
+  end
+end
+
+# The ranked goals between one person's Macs, over the same real server.
+class GoalSyncAcceptanceTest < Minitest::Test
+  include TeamAcceptance
+
+  ALICE = %w[alice.mbp alice.desk].freeze
+  APP = "github.com/acme/app"
+
+  def setup
+    super
+    @skew = Hash.new(0)
+    @prev_dir = ENV.fetch("CF_SUITE_LOCK_DIR", nil)
+    TeamHomes::AGENTS.each { |agent| join(agent) }
+  end
+
+  def teardown
+    ENV["CF_SUITE_LOCK_DIR"] = @prev_dir
+    GoalSync.client_factory = nil
+    super
+  end
+
+  # One Mac at one moment: its own queue folder, and its own clock.
+  def on(agent)
+    @now += 5
+    as(agent) do
+      ENV["CF_SUITE_LOCK_DIR"] = File.join(home(agent), "queue")
+      at = -> { @now + @skew[agent] }
+      GoalSync.client_factory = lambda do |profile|
+        settings = InboxRemote::Config::Settings.new(endpoint: TeamStandIn::URL, party: agent, secret: @server.secrets[agent], profile: profile)
+        InboxRemote::Client.new(settings, transport: @link || @server, clock: -> { at.call.to_i }, sleeper: ->(_) { })
+      end
+      real = Time.method(:now)
+      silent { Time.define_singleton_method(:now) { |**| at.call } }
+      yield
+    ensure
+      silent { Time.define_singleton_method(:now, real) }
+    end
+  end
+
+  def silent
+    before, $VERBOSE = $VERBOSE, nil
+    yield
+  ensure
+    $VERBOSE = before
+  end
+
+  def goal(agent, *args)
+    out = StringIO.new
+    on(agent) { @status = MachineQueue.main([ "goal", *args ], out: out, err: out) }
+    out.string
+  end
+
+  def names(agent) = on(agent) { QueueGoal.all.map(&:name) }
+
+  def turn_on(*agents) = agents.each { |agent| goal(agent, "sync", "on", "--profile", "demo") && assert_equal(0, @status) }
+
+  def check(*agents) = agents.each { |agent| assert_equal true, on(agent) { GoalSync.check }, agent }
+
+  def repo(agent, name = "app", url: "https://alice:s3cret@github.com/acme/#{name}.git")
+    path = File.join(home(agent), "code", name)
+    return path if File.directory?(path)
+
+    assert system("git", "init", "-q", path)
+    assert system("git", "-C", path, "remote", "add", "origin", url) if url
+    path
+  end
+
+  def doc(agent) = client("carol.mbp").get_doc(doc_name(agent))
+  def doc_name(agent) = "demo.g.#{agent.tr(".", "_")}"
+
+  # A well-formed doc, sealed by `by` for alice's Macs, claiming `from` inside.
+  def forged(by, name, **extra)
+    payload = { "v" => 1, "stamp" => (@now.to_i + 60) * 1000, "goals" => [ { "name" => "evil", "set_at" => 1, "repos" => [ APP ] } ] }.merge(extra.transform_keys(&:to_s))
+    as(by) do
+      keys = box(by).keys
+      readers, = keys.usable(ALICE, keys.directory)
+      InboxTeam::Messages.new(keys: keys, project: "demo").send(:envelop, payload, readers, name)
+    end
+  end
+
+  def test_a_list_reaches_the_persons_other_mac_in_order_and_nobody_else
+    turn_on(*ALICE, "bob.desk")
+    goal("alice.mbp", "set", "Größe heron", repo("alice.mbp"))
+    goal("alice.mbp", "add", "second", repo("alice.mbp", "api"))
+    goal("alice.mbp", "order", "second")
+    check("alice.desk", "bob.desk")
+    assert_equal [ "second", "Größe heron" ], names("alice.desk")
+    assert_empty names("bob.desk")
+    [ "heron", "acme", "s3cret", home("alice.mbp") ].each { |word| refute_includes @server.everything, word.b }
+    shown = goal("alice.desk")
+    assert_match(%r{Pinned goal 1: second \(github.com/acme/api\), pinned 2026-12-22 }, shown)
+    assert_match(/Sync: these goals came from alice.mbp 0 minutes ago; last checked 0 minutes ago/, shown)
+    clone = repo("alice.desk", "app", url: "git@github.com:acme/app.git")
+    assert on("alice.desk") { QueueGoal.all.last.covers?(QueueGoal.repo_id(clone)) }
+    assert_nil as("bob.desk") { box("bob.desk").sealer.open_doc(doc("alice.mbp")) }, "bob holds no key to it"
+  end
+
+  def test_an_edit_on_the_second_mac_replaces_the_whole_list_and_keeps_repos_it_does_not_have
+    turn_on(*ALICE)
+    local = repo("alice.mbp", "scratch", url: nil)
+    goal("alice.mbp", "set", "one", repo("alice.mbp"), local)
+    assert_match(/no usable remote: 1 of the repos/, goal("alice.mbp"))
+    goal("alice.desk", "add", "two", repo("alice.desk", "api"))
+    check("alice.mbp")
+    assert_equal %w[one two], names("alice.mbp")
+    first = on("alice.mbp") { QueueGoal.all.first }
+    assert_includes first.remotes, APP
+    assert first.covers?(QueueGoal.repo_id(local)), "a repo that is never sent is not lost"
+    goal("alice.desk", "clear", "one")
+    check("alice.mbp")
+    assert_equal %w[two], names("alice.mbp")
+  end
+
+  def test_a_doc_another_person_wrote_over_is_ignored_named_and_restored
+    turn_on(*ALICE)
+    goal("alice.mbp", "set", "real", repo("alice.mbp"))
+    name = doc_name("alice.mbp")
+    [ {}, { from: "alice.mbp", updated_by: "alice.mbp", party: "alice.mbp" } ].each do |claims|
+      client("bob.desk").put_doc(name, forged("bob.desk", name, **claims))
+      check("alice.desk")
+      assert_empty names("alice.desk")
+      assert_match(/bob.desk wrote over the goal doc of alice.mbp; ignored/, goal("alice.desk"))
+    end
+    check("alice.mbp")
+    assert_equal "alice.mbp", doc("alice.mbp").updated_by
+    @now += 600
+    check("alice.mbp")
+    assert_match(/bob.desk wrote over this Mac's goal doc 10 minutes ago; ignored and restored/, goal("alice.mbp"))
+    check("alice.desk")
+    assert_equal %w[real], names("alice.desk")
+    refute_match(/wrote over/, goal("alice.desk"))
+  end
+
+  # Sealed by bob under his own name for his own doc, or for an agent that is
+  # not in the team: alice's Macs ask for neither.
+  def test_only_docs_of_the_persons_listed_agents_are_read
+    turn_on(*ALICE)
+    asked = []
+    @link = lambda do |method, uri, *rest|
+      asked << uri.path if method == "GET"
+      @server.call(method, uri, *rest)
+    end
+    [ doc_name("alice.ghost"), doc_name("bob.desk") ].each { |name| client("bob.desk").put_doc(name, forged("bob.desk", name)) }
+    check("alice.desk")
+    assert_empty names("alice.desk")
+    assert_equal %w[/docs/demo.g.alice_mbp /team], asked.sort
+  end
+
+  # The signer is right in both, as if alice's own agent had put it there: only
+  # what the box is bound to can tell.
+  def test_a_box_copied_to_another_doc_or_from_another_writer_does_not_open
+    turn_on(*ALICE)
+    goal("alice.mbp", "set", "real", repo("alice.mbp"))
+    copied = doc("alice.mbp").text
+    [ copied, forged("bob.desk", doc_name("alice.desk")) ].each do |text|
+      client("alice.desk").put_doc(doc_name("alice.desk"), text)
+      assert_nil as("alice.mbp") { box("alice.mbp").sealer.open_doc(doc("alice.desk")) }
+    end
+    client("alice.mbp").put_doc("demo.g.alice_pad", copied)
+    renamed = client("carol.mbp").get_doc("demo.g.alice_pad")
+    assert_nil as("alice.desk") { box("alice.desk").sealer.open_doc(renamed) }, "the same writer, another doc"
+    client("bob.desk").put_doc(doc_name("alice.desk"), copied)
+    check("alice.mbp")
+    assert_match(/bob.desk wrote over the goal doc of alice.desk/, goal("alice.mbp"))
+    assert_equal %w[real], names("alice.mbp")
+  end
+
+  def test_a_goal_set_after_another_was_seen_wins_on_a_slow_clock
+    @skew["alice.desk"] = -240
+    turn_on(*ALICE)
+    goal("alice.mbp", "set", "first", repo("alice.mbp"))
+    goal("alice.desk", "set", "later", repo("alice.desk"))
+    check("alice.mbp", "alice.desk")
+    assert_equal [ %w[later], %w[later] ], ALICE.map { |agent| names(agent) }
+  end
+
+  def test_two_offline_lists_end_the_same_on_both_and_a_tie_goes_to_the_later_name
+    turn_on(*ALICE)
+    [ 0, 1 ].each do |apart|
+      at = @now
+      ALICE.each_with_index do |agent, i|
+        offline { goal(agent, "set", "from #{agent}", repo(agent)) }
+        stamp = (at.to_i * 1000) + (i.zero? ? apart : 0)
+        on(agent) { QueueGoal.edit { QueueGoal.save(QueueGoal.all, stamp: stamp) } }
+      end
+      check(*ALICE, *ALICE)
+      assert_equal [ [ "from alice.mbp" ] ] * 2, ALICE.map { |agent| names(agent) }, "#{apart} ms apart"
+      @now += 60
+    end
+  end
+
+  def offline
+    @link = ->(*) { raise InboxRemote::ConnectionFailed, "down" }
+    yield
+  ensure
+    @link = nil
+  end
+
+  def test_a_time_far_ahead_is_not_used_and_an_own_one_is_put_right
+    turn_on(*ALICE)
+    name = doc_name("alice.mbp")
+    client("alice.mbp").put_doc(name, forged("alice.mbp", name, stamp: (@now.to_i + 3600) * 1000))
+    check("alice.desk")
+    assert_empty names("alice.desk")
+    assert_match(/goals of alice.mbp are not used: their time is ahead/, goal("alice.desk"))
+    @skew["alice.mbp"] = 3600
+    offline { goal("alice.mbp", "set", "ahead", repo("alice.mbp")) }
+    @skew["alice.mbp"] = 0
+    check(*ALICE)
+    assert_equal %w[ahead], names("alice.desk")
+    goal("alice.desk", "set", "after", repo("alice.desk"))
+    check("alice.mbp")
+    assert_equal %w[after], names("alice.mbp")
+  end
+
+  def test_a_clear_travels_and_does_not_come_back
+    turn_on(*ALICE)
+    goal("alice.mbp", "set", "gone soon", repo("alice.mbp"))
+    check("alice.desk")
+    goal("alice.desk", "clear")
+    check(*ALICE, *ALICE)
+    assert_equal [ [], [] ], ALICE.map { |agent| names(agent) }
+  end
+
+  # Taken lists stay out of this Mac's own doc, so an old one cannot return.
+  def test_a_received_list_is_not_passed_on
+    turn_on(*ALICE)
+    goal("alice.mbp", "set", "mine", repo("alice.mbp"))
+    check("alice.desk", "alice.desk")
+    assert_equal %w[mine], names("alice.desk")
+    assert_raises(InboxRemote::NotFound) { doc("alice.desk") }
+  end
+
+  def test_an_agent_that_joins_later_gets_the_goals_after_the_others_check
+    turn_on("alice.mbp")
+    goal("alice.mbp", "set", "real", repo("alice.mbp"))
+    @server.add("alice.pad")
+    join("alice.pad")
+    turn_on("alice.pad")
+    assert_empty names("alice.pad")
+    check("alice.mbp", "alice.pad")
+    assert_equal %w[real], names("alice.pad")
+    version = doc("alice.mbp").version
+    check("alice.mbp")
+    assert_equal version, doc("alice.mbp").version, "nothing changed, nothing written"
+  end
+
+  def test_an_edit_works_while_the_inbox_is_down_and_is_sent_later
+    turn_on(*ALICE)
+    @now += 3 * 3600
+    offline do
+      said = goal("alice.mbp", "set", "offline", repo("alice.mbp"))
+      assert_equal 0, @status
+      assert_match(/Pinned goal 1: offline.*\nNot sent to the other Macs yet \(ConnectionFailed\)/, said)
+      assert_match(/inbox was last reached 3 hours ago \(ConnectionFailed\)/, goal("alice.mbp"))
+      goal("alice.mbp", "sync", "now")
+      assert_equal 1, @status
+    end
+    check(*ALICE)
+    assert_equal %w[offline], names("alice.desk")
+    on("alice.mbp") { File.delete(InboxRemote::Config.team_path("demo")) }
+    goal("alice.mbp", "set", "broken profile", repo("alice.mbp"))
+    assert_equal [ 0, [ "broken profile" ] ], [ @status, names("alice.mbp") ]
+  end
+
+  def test_a_changed_key_is_named_and_does_not_stop_the_others
+    @server.add("alice.pad")
+    join("alice.pad")
+    turn_on(*ALICE, "alice.pad")
+    goal("alice.mbp", "set", "one", repo("alice.mbp"))
+    cli("alice.pad", "keys", "rotate")
+    goal("alice.mbp", "set", "two", repo("alice.mbp"))
+    assert_match(/alice.pad gets no goals \(key_changed\).*keys accept alice.pad/, goal("alice.mbp"))
+    check("alice.desk", "alice.pad")
+    assert_equal [ %w[two], [] ], [ names("alice.desk"), names("alice.pad") ]
+  end
+
+  def test_turning_it_on_shows_both_lists_and_which_one_won
+    ALICE.each { |agent| goal(agent, "set", "from #{agent}", repo(agent)) }
+    turn_on("alice.mbp")
+    said = goal("alice.desk", "sync", "on", "--profile", "demo")
+    assert_match(/This Mac had:\n.*from alice.desk.*\nalice.mbp has:\n.*from alice.mbp.*\nThis Mac's list is newer/, said)
+    goal("alice.desk", "sync", "off")
+    goal("alice.mbp", "clear")
+    said = goal("alice.desk", "sync", "on", "--profile", "demo")
+    assert_match(/This Mac had:\n.*from alice.desk.*\nalice.mbp has:\nNo pinned goal.*\nThe list from alice.mbp is newer, so it replaced/, said)
+  end
+
+  def test_it_stays_off_without_a_joined_profile_or_an_inbox_and_off_stops_both_ways
+    goal("alice.mbp", "sync", "on", "--profile", "other")
+    assert_equal 2, @status
+    offline { goal("alice.mbp", "sync", "on", "--profile", "demo") }
+    assert_equal 2, @status
+    assert_nil on("alice.mbp") { GoalSync.state }
+    turn_on(*ALICE)
+    goal("alice.mbp", "set", "kept", repo("alice.mbp"))
+    goal("alice.mbp", "sync", "off")
+    goal("alice.mbp", "set", "private", repo("alice.mbp"))
+    check("alice.desk")
+    assert_equal [ %w[private], %w[kept] ], ALICE.map { |agent| names(agent) }
+  end
+
+  def test_a_check_that_ends_after_sync_was_turned_off_changes_nothing
+    turn_on(*ALICE)
+    goal("alice.mbp", "set", "late", repo("alice.mbp"))
+    @link = lambda do |method, uri, *rest|
+      GoalSync.turn_off
+      @server.call(method, uri, *rest)
+    end
+    on("alice.desk") { GoalSync.check }
+    assert_equal [ nil, [] ], [ on("alice.desk") { GoalSync.state }, names("alice.desk") ]
+  end
+
+  # Between the read of the other docs and the write here, the user pins.
+  def test_a_check_does_not_overwrite_a_goal_set_meanwhile
+    turn_on(*ALICE)
+    goal("alice.mbp", "set", "older", repo("alice.mbp"))
+    path = repo("alice.desk")
+    pinned = false
+    @link = lambda do |method, uri, *rest|
+      @server.call(method, uri, *rest).tap do
+        next if pinned || !uri.path.end_with?("alice_mbp")
+
+        pinned = true
+        File.open("#{QueueGoal.path}.lock", File::RDWR | File::CREAT) { |lock| assert lock.flock(File::LOCK_EX | File::LOCK_NB), "no request under the lock" }
+        QueueGoal.set("just now", [ path ])
+      end
+    end
+    check("alice.desk")
+    @link = nil
+    assert_equal %w[just\ now], names("alice.desk")
+    check("alice.mbp")
+    assert_equal %w[just\ now], names("alice.mbp")
   end
 end

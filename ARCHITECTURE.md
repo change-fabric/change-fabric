@@ -131,13 +131,13 @@ by side up to half of the smaller of host and Docker VM memory and all cores but
 (`CF_QUEUE_MEM_MB`, `CF_QUEUE_CPUS`), unless memory is critical, short or swapping.
 Projects take turns; suites never overlap. `scripts/machine_queue.rb` shows the
 order and pins goals by rank (`QueueGoal`): their repos' jobs go first and may stop a
-lower restartable job when they do not fit, which starts over later. A job file in
-`~/.claude/cf/state/jobs/` is under `File#flock`, freed by the kernel on a crash;
-work started inside a job never queues. A queue that breaks warns and runs the job.
-With `CI` set there is none. A waiter gives up after 7200s
-(`CF_SUITE_LOCK_MAX_WAIT`, exit 75). When CI runs `rake test`, the commit and push
-gates run only the changed test files (`scripts/changed_tests.rb`), unqueued. Any
-green full `rake test` records a pass, so stage 1 skips the rerun and the wait.
+lower restartable job when they do not fit, which starts over later. If turned on,
+`scripts/goal_sync.rb` shares them between one person's Macs by team inbox. Job files
+in `~/.claude/cf/state/jobs/` are under `File#flock`, freed by the kernel on a crash.
+Work inside a job never queues. A broken queue warns and runs the job; `CI` has none. A
+waiter gives up after 7200s (`CF_SUITE_LOCK_MAX_WAIT`, exit 75). When CI runs `rake test`,
+the commit and push gates run only the changed test files (`scripts/changed_tests.rb`),
+unqueued. A green full `rake test` records a pass, so stage 1 skips the rerun and wait.
 `scripts/live_sessions.rb` lists live Claude sessions by repo, worktrees as one. At
 session start `skill_detect.rb` names those in the same repo (off: `CF_SESSION_LIST=off`).
 
