@@ -370,16 +370,17 @@ module SuiteLock
       watcher = watch_for_cancel(@own_slot, Thread.current)
       before = Thread.list
       stopped = false
+      workers = []
       begin
         result = Thread.handle_interrupt(Preempted => :immediate) { yield }
       rescue Preempted
         # The block's own workers would go on into the next attempt.
         stopped = true
-        (Thread.list - before).each(&:kill)
+        workers = (Thread.list - before).each(&:kill)
         raise
       ensure
         watcher.kill.join
-        finish_stop(watcher[:children].to_a) if stopped
+        finish_stop(watcher[:children].to_a, workers) if stopped
         mark_restartable(false, stopped: stopped)
       end
       drop_late_cancel
@@ -410,11 +411,14 @@ module SuiteLock
   end
 
   # What was running when the job was told to stop. A process whose parent has
-  # already gone is only known from that list.
-  def finish_stop(children)
+  # already gone is only known from that list. A killed worker still runs its
+  # `ensure`, which may wait for one of those processes, so it is joined last.
+  def finish_stop(children, workers = [])
     deadline = CLOCK.call + STOP_GRACE
     sleep 0.05 while children.any? { |pid| signal(0, pid) } && CLOCK.call < deadline
     children.each { |pid| signal('KILL', pid) }
+    deadline = CLOCK.call + STOP_GRACE
+    workers.each { |worker| worker.join([ deadline - CLOCK.call, 0 ].max) }
     remove_containers(children)
   end
 

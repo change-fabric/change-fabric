@@ -712,13 +712,16 @@ class SuiteLockTest < Minitest::Test
       SuiteLock.restartable do
         next if attempts > 1
 
-        worker = Thread.new { sleep }
+        worker = Thread.new do
+          sleep
+        ensure
+          sleep 0.3 # slow to clean up
+        end
         SuiteLock::Store.update(File.join(SuiteLock.jobs_dir, jobs.first), "cancel" => "ship it")
         sleep 5
       end
     end
     assert_equal 2, attempts
-    worker.join(1)
     refute worker.alive?
   end
 
