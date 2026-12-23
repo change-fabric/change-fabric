@@ -53,6 +53,67 @@ class ChangeRunTest < Minitest::Test
     end
   end
 
+  # The command lane runs the project's own commands, and a release gate must
+  # not be cut short.
+  def test_which_lanes_may_be_stopped_for_a_goal
+    run = runner
+    run.define_singleton_method(:scheduled_lane) { |_config, _name| {} }
+    allowed = false
+    seen = {}
+    run.define_singleton_method(:run_lane) { |name, *| (seen[name] = allowed) && nil || [ [], nil ] }
+    original = SuiteLock.method(:restartable)
+    SuiteLock.define_singleton_method(:restartable) { |&block| (allowed = true) && block.call.tap { allowed = false } }
+    run.send(:execute, nil, %w[zap command], nil, restartable: true)
+    assert_equal({ "zap" => true, "command" => false }, seen)
+    run.send(:execute, nil, %w[zap], nil)
+    refute seen["zap"]
+  ensure
+    SuiteLock.define_singleton_method(:restartable, original) if original
+  end
+
+  def test_only_a_run_with_its_own_boot_outside_a_release_may_start_over
+    config = ->(up) { Struct.new(:boot).new(Boot.new(up)) }
+    assert runner.send(:may_start_over?, config.call("make up"))
+    refute runner.send(:may_start_over?, config.call("")), "the server is not reset between attempts"
+    refute ChangeRun.new(%w[all --target-url https://staging.example]).send(:may_start_over?, config.call("make up"))
+    refute ChangeRun.new(%w[all --for-tag v1]).send(:may_start_over?, config.call("make up"))
+  end
+
+  # Containers go before the network they are on; the next attempt boots anew.
+  def test_a_stopped_attempt_keeps_nothing
+    Dir.mktmpdir do |dir|
+      saved = ENV.to_h.slice("CF_SUITE_LOCK_DIR", "CI", SuiteLock::SLOT_ENV, SuiteLock::HELD_ENV)
+      saved.each_key { |key| ENV.delete(key) }
+      ENV["CF_SUITE_LOCK_DIR"] = File.join(dir, "queue")
+      evidence = File.join(dir, "evidence").tap { |path| Dir.mkdir(path) }
+      run = runner
+      events = []
+      ids = []
+      sweep = ChangeDocker.method(:sweep_dead_owners)
+      remove = SuiteLock.method(:remove_containers)
+      ChangeDocker.define_singleton_method(:sweep_dead_owners) { [] }
+      SuiteLock.define_singleton_method(:remove_containers) { |pids| events << [ :containers, pids ] }
+      run.instance_variable_set(:@evidence_dirs, { 1 => evidence })
+      run.define_singleton_method(:scheduled_lane) { |*| {} }
+      run.define_singleton_method(:run_lane) { |*| ids.size < 2 ? raise(SuiteLock::Preempted, "ship it") : [ [], nil ] }
+      run.define_singleton_method(:run_app) do |*, **, &block|
+        ids << boot_run_id
+        block.call(nil)
+      ensure
+        events << [ :teardown ]
+      end
+      capture_stderr { run.send(:with_app, Struct.new(:boot).new(Boot.new("")), trust: TRUSTED) { run.send(:execute, nil, %w[zap], nil) } }
+      assert_equal [ [ :containers, [ Process.pid ] ], [ :teardown ], [ :teardown ] ], events
+      assert_equal 2, ids.uniq.size
+      refute Dir.exist?(evidence)
+    ensure
+      ChangeDocker.define_singleton_method(:sweep_dead_owners, sweep) if sweep
+      SuiteLock.define_singleton_method(:remove_containers, remove) if remove
+      ENV.delete("CF_SUITE_LOCK_DIR")
+      saved.each { |key, value| ENV[key] = value }
+    end
+  end
+
   def test_boot_up_surfaces_captured_output_on_failure
     boot = Boot.new("sh -c 'echo BOOM 1>&2; exit 1'")
     output = capture_stderr { assert_raises(SystemExit) { runner.send(:boot_up, boot, trust: TRUSTED) } }

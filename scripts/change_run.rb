@@ -637,9 +637,10 @@ class ChangeRun
     prefix = multi ? "#{entry.name}/" : ''
     trust = trust_verdict(config, prefix: prefix, apps: multi ? [ entry.name ] : nil)
     refuse_untrusted_boot(config, trust, app: label)
-    artifact = ChangeArtifactStep.for(repo_root: repo_root, publish: @args.publish, label: label)
-    findings, instances = with_app(config, artifact, trust: trust, prefix: prefix) do |ctx|
-      execute(config, lanes, ctx)
+    artifact = nil
+    make_artifact = -> { artifact = ChangeArtifactStep.for(repo_root: repo_root, publish: @args.publish, label: label) }
+    findings, instances = with_app(config, make_artifact, trust: trust, prefix: prefix) do |ctx|
+      execute(config, lanes, ctx, restartable: may_start_over?(config))
     end
     manifest = run_manifest(config, lanes)
     report = write_report(config, findings, lanes, instances, app: label, manifest: manifest.merge(trust_rows(trust)))
@@ -741,15 +742,31 @@ class ChangeRun
   # It runs in a slot of the machine's queue (SuiteLock), taken before the port.
   # The whole cycle holds the boot port's machine-wide lock (ChangeBootLock),
   # so a second gate on this machine waits rather than sharing the port.
-  def with_app(config, artifact = nil, trust:, prefix: '', &)
+  # A run stopped for the machine's pinned goal starts over here, boot included,
+  # with nothing kept from the first attempt.
+  def with_app(config, make_artifact = nil, trust:, prefix: '', &)
     boot = config.boot
     port = boot.up? ? ChangeBootLock.port(boot) : nil
-    SuiteLock.with_slot('cf:change', root: repo_root) do
+    SuiteLock.with_slot('cf:change', root: repo_root, on_requeue: method(:forget_attempt)) do
       ChangeDocker.sweep_dead_owners
-      ChangeBootLock.hold(port, log: method(:log)) { run_app(config, artifact, trust: trust, prefix: prefix, &) }
+      SuiteLock.waiting_for("boot port #{port}, held by another gate") do |ready|
+        ChangeBootLock.hold(port, log: method(:log)) do
+          ready.call
+          run_app(config, make_artifact&.call, trust: trust, prefix: prefix, &)
+        end
+      end
     end
   rescue ChangeBootLock::Timeout, SuiteLock::WaitExceeded => e
     abort_and_exit(e.message)
+  end
+
+  # A release gate runs to its end. A run against a server it did not boot
+  # does too: a second attempt would not find that one in its first state.
+  def may_start_over?(config) = @args.for_tag.nil? && @args.target_url.nil? && config.boot.up?
+
+  def forget_attempt
+    (@evidence_dirs || {}).each_value { |dir| FileUtils.rm_rf(dir) }
+    @evidence_dirs = @boot_run_id = nil
   end
 
   def run_app(config, artifact, trust:, prefix:)
@@ -859,15 +876,22 @@ class ChangeRun
   # Returns the lane instances alongside their findings so report_sections
   # can read a lane's own post-run state (today, browserless's per-cell
   # timing) without changing what #run itself returns.
-  def execute(config, lanes, ctx)
+  # A lane may be stopped for the machine's pinned goal and the run started
+  # over, except the command lane, whose commands are the project's own.
+  def execute(config, lanes, ctx, restartable: false)
     findings = Findings.new
     instances = {}
     lanes.each do |name|
       log("[change] running #{name} lane")
-      lane_findings, instances[name] = run_lane(name, scheduled_lane(config, name), ctx)
+      run = -> { run_lane(name, scheduled_lane(config, name), ctx) }
+      lane_findings, instances[name] = restartable && name != 'command' ? SuiteLock.restartable(&run) : run.call
       lane_findings.each { |finding| findings.add(finding) }
     end
     [ findings, instances ]
+  rescue SuiteLock::Preempted
+    # Now, because a network cannot be removed while a container is on it.
+    SuiteLock.remove_containers([ Process.pid ])
+    raise
   end
 
   # Runs one lane, retrying it while it fails and its own budget allows. The

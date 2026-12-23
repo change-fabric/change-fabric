@@ -126,18 +126,18 @@ the rubrics already surfaced.
 ### Machine queue
 
 `scripts/suite_lock.rb` is one queue per machine, across projects, for cf:change
-runs and full `rake test` runs. Each job counts as fixed memory and cores; jobs
-run side by side up to half of the smaller of host and Docker VM memory and all
-cores but two (`CF_QUEUE_MEM_MB`, `CF_QUEUE_CPUS`), while 15% of memory is
-free (25% if macOS reports pressure) and little is being swapped out. Projects take turns. A job
-that does not fit is passed by smaller ones for 10 minutes. Suites never overlap.
-A job is a file in `~/.claude/cf/state/jobs/` under `File#flock`, freed by the
-kernel on a crash; work started inside a job never queues. A queue that breaks
-warns and runs the job. With `CI` set there is no queue. A waiter prints who is
-running and gives up after 7200s (`CF_SUITE_LOCK_MAX_WAIT`, exit 75). When CI runs
-`rake test`, the commit and push gates run only the changed test files
-(`scripts/changed_tests.rb`), unqueued. Any green full `rake test` records a pass
-for the index tree (a Rakefile hook), so stage 1 skips the rerun and the wait.
+runs, full `rake test` runs and any command given a size (`--name`). Jobs run side
+by side up to half of the smaller of host and Docker VM memory and all cores but two
+(`CF_QUEUE_MEM_MB`, `CF_QUEUE_CPUS`), unless memory is critical, short or swapping.
+Projects take turns; suites never overlap. `scripts/machine_queue.rb` shows the
+order and pins a goal (`QueueGoal`): its repos' jobs go first and may stop the
+newest restartable job when they do not fit, which starts over later. A job file in
+`~/.claude/cf/state/jobs/` is under `File#flock`, freed by the kernel on a crash;
+work started inside a job never queues. A queue that breaks warns and runs the job.
+With `CI` set there is none. A waiter gives up after 7200s
+(`CF_SUITE_LOCK_MAX_WAIT`, exit 75). When CI runs `rake test`, the commit and push
+gates run only the changed test files (`scripts/changed_tests.rb`), unqueued. Any
+green full `rake test` records a pass, so stage 1 skips the rerun and the wait.
 
 ### Host portability
 

@@ -4,9 +4,11 @@ require "minitest/autorun"
 require "tmpdir"
 require "stringio"
 require "open3"
+require "English"
 require "rbconfig"
 require "fileutils"
 require_relative "../scripts/suite_lock"
+require_relative "../scripts/machine_queue"
 require_relative "../scripts/review_stage1"
 require_relative "../scripts/change_env"
 require_relative "../scripts/change_process"
@@ -228,8 +230,8 @@ class SuiteLockTest < Minitest::Test
   def ran(log) = File.exist?(log) ? File.read(log).split : []
 
   # Runs a job in this process with a stated machine health.
-  def slot(kind = "docker", problem: nil, root: "/wt/me", max_wait: 0.3, out: StringIO.new, &)
-    SuiteLock.with_slot(kind, root: root, max_wait: max_wait, out: out, health: Struct.new(:problem).new(problem), &)
+  def slot(kind = "docker", problem: nil, root: "/wt/me", max_wait: 0.3, out: StringIO.new, weight: SuiteLock::WEIGHTS.fetch(kind), &)
+    SuiteLock.with_slot(kind, root: root, max_wait: max_wait, out: out, weight: weight, health: Struct.new(:problem).new(problem), &)
   end
 
   def test_jobs_of_one_project_run_in_arrival_order
@@ -564,6 +566,413 @@ class SuiteLockTest < Minitest::Test
   end
 
   Memory = Struct.new(:read)
+
+  # --- the pinned goal ---
+
+  def repo(name)
+    path = File.join(@dir, name)
+    assert system("git", "init", "-q", path)
+    path
+  end
+
+  def pin(*repos) = QueueGoal.set("ship it", repos)
+
+  def job(project, seq, state: "waiting", kind: "docker", mem: 2000, cpus: 1, **data)
+    now = Time.now.to_f
+    SuiteLock::Job.new(path: format("%012d-1", seq), data: { "state" => state, "kind" => kind, "project" => project, "mem_mb" => mem, "cpus" => cpus, "cancels" => 0,
+                                                             "queued_at" => now, "seen_at" => now, "started_at" => now + seq }.merge(data.transform_keys(&:to_s)))
+  end
+
+  def line(running, waiting, goal: %w[g], last: {})
+    pinned = QueueGoal::Goal.new(name: "ship it", repos: goal.map { |id| { "path" => id, "id" => id } })
+    SuiteLock::Line.new(running, waiting, last: last, goal: pinned, capacity: { mem_mb: 8000, cpus: 6 }, now: Time.now.to_f)
+  end
+
+  def seqs(jobs) = jobs.map(&:seq)
+
+  def test_jobs_of_the_goal_go_first_and_take_turns_among_its_repos
+    waiting = [ job("a", 1), job("g", 2), job("g", 3), job("h", 4) ]
+    assert_equal [ 4, 2, 3, 1 ], seqs(line([], waiting, goal: %w[g h], last: { "g" => 5 }).order)
+  end
+
+  def test_nothing_else_starts_while_a_job_of_the_goal_waits
+    full = [ job("x", 1, state: "running", mem: 5000) ]
+    small = job("a", 2, mem: 100)
+    assert_nil line(full, [ small ]).why(small), "without a goal job waiting, others start"
+    assert_match(/turn of docker for g \(pinned goal\)/, line(full, [ small, job("g", 3, mem: 4000) ]).why(small))
+  end
+
+  def test_nothing_is_stopped_when_there_is_room_for_both
+    mine = job("g", 9)
+    assert_empty line([ job("a", 1, state: "running", restartable: true) ], [ mine ]).victims(mine)
+  end
+
+  def test_the_newest_other_job_is_stopped_when_the_goal_does_not_fit
+    running = [ job("a", 1, state: "running", mem: 3000, restartable: true), job("b", 2, state: "running", mem: 3000, restartable: true) ]
+    mine = job("g", 9, mem: 4000)
+    assert_equal [ 2 ], seqs(line(running, [ mine ]).victims(mine))
+    big = job("g", 9, mem: 7000)
+    assert_equal [ 1, 2 ], seqs(line(running, [ big ]).victims(big)).sort
+    running.last.data["cancel"] = "ship it"
+    assert_empty line(running, [ mine ]).victims(mine), "one that is already stopping is enough"
+  end
+
+  def test_only_a_job_that_helps_is_stopped
+    running = [ job("a", 1, state: "running", kind: "suite", restartable: true), job("b", 2, state: "running", restartable: true) ]
+    mine = job("g", 9, kind: "suite")
+    assert_equal [ 1 ], seqs(line(running, [ mine ]).victims(mine)), "two suites never overlap, so the other suite is the one in the way"
+  end
+
+  def test_nothing_is_stopped_when_it_would_not_be_enough
+    running = [ job("a", 1, state: "running", mem: 5000), job("b", 2, state: "running", mem: 2000, restartable: true) ]
+    mine = job("g", 9, mem: 4000)
+    assert_empty line(running, [ mine ]).victims(mine)
+  end
+
+  def test_who_is_never_stopped
+    mine = job("g", 9, mem: 7000)
+    { "unregistered" => {}, "stopped twice" => { restartable: true, cancels: 2 }, "orphan" => { restartable: true, orphaned_at: 1 } }.each do |why, data|
+      assert_empty line([ job("a", 1, state: "running", **data) ], [ mine ]).victims(mine), why
+    end
+    assert_empty line([ job("g", 1, state: "running", restartable: true) ], [ mine ]).victims(mine), "the goal's own job"
+    other = job("b", 9, mem: 7000)
+    assert_empty line([ job("a", 1, state: "running", restartable: true) ], [ other ]).victims(other), "for a job outside the goal"
+  end
+
+  # Starts `command` as a restartable job of an ordinary repo.
+  def start_restartable(root, command, log)
+    Process.spawn(RbConfig.ruby, SCRIPT, "--name", "scan", "--mem-mb", "6000", "--cpus", "2", "--restartable", "--", "sh", "-c", command,
+                  chdir: root, err: log, out: log)
+  end
+
+  def test_a_job_stopped_for_the_goal_starts_over_and_succeeds
+    goal, other = repo("goal"), repo("other")
+    pin(goal)
+    runs, log = File.join(@dir, "runs"), File.join(@dir, "scan.log")
+    pid = start_restartable(other, "echo $$ >> #{runs}; if [ $(wc -l < #{runs}) -lt 2 ]; then sleep 30 & wait; fi", log)
+    sleep 0.02 until File.exist?(runs) && File.size(runs).positive?
+    first = File.read(runs).to_i
+    out = StringIO.new
+    done = slot(root: goal, max_wait: 20, out: out, weight: { mem_mb: 6000, cpus: 2 }) do
+      assert_raises(Errno::ESRCH, "the stopped command is gone before the goal runs") { Process.kill(0, first) }
+      File.read(runs).lines.size
+    end
+    assert_equal 1, done, "it does not start over while the goal runs"
+    Process.wait(pid)
+    assert_equal 0, $CHILD_STATUS.exitstatus, "its caller sees the second run's result"
+    assert_equal 2, File.read(runs).lines.size
+    assert_match(/stopping scan for other .*to make room for docker for goal \(pinned goal ship it\)/, out.string)
+    assert_match(/scan was stopped so the pinned goal ship it can run. This is not a failure/, File.read(log))
+  end
+
+  # The request arrives after the work is done and before it is withdrawn.
+  def test_a_result_reached_before_the_stop_is_kept
+    original = SuiteLock.method(:mark_restartable)
+    SuiteLock.define_singleton_method(:mark_restartable) do |value, **options|
+      Thread.current.raise(SuiteLock::Preempted) unless value
+      original.call(value, **options)
+    end
+    attempts = 0
+    assert_equal :finished, slot { SuiteLock.restartable { (attempts += 1) && :finished } }
+    assert_equal 1, attempts
+  ensure
+    SuiteLock.define_singleton_method(:mark_restartable, original)
+  end
+
+  def test_a_job_waiting_for_something_else_says_so
+    slot do
+      SuiteLock.waiting_for("port 5173") { assert_match(/ran no work yet: waiting for port 5173/, queue_cli.last) }
+      refute_match(/5173/, queue_cli.last)
+    end
+  end
+
+  def test_a_long_wait_polls_less_often
+    ENV["CF_SUITE_LOCK_POLL"] = "1"
+    assert_equal 1, SuiteLock.poll(59)
+    assert_equal 5, SuiteLock.poll(61)
+    assert_operator SuiteLock.poll(61), :<, SuiteLock::STALE_WAITER
+  end
+
+  def test_a_job_is_only_stoppable_inside_its_restartable_part
+    state = -> { SuiteLock::Store.parse(File.join(SuiteLock.jobs_dir, jobs.first))["restartable"] }
+    seen = []
+    slot do
+      seen << state.call
+      SuiteLock.restartable { seen << state.call }
+      seen << state.call
+    end
+    assert_equal [ nil, true, false ], seen
+  end
+
+  def test_a_stopped_job_leaves_no_worker_thread_behind
+    worker = nil
+    attempts = 0
+    slot(max_wait: 5) do
+      attempts += 1
+      SuiteLock.restartable do
+        next if attempts > 1
+
+        worker = Thread.new { sleep }
+        SuiteLock::Store.update(File.join(SuiteLock.jobs_dir, jobs.first), "cancel" => "ship it")
+        sleep 5
+      end
+    end
+    assert_equal 2, attempts
+    worker.join(1)
+    refute worker.alive?
+  end
+
+  def own_job = File.join(SuiteLock.jobs_dir, jobs.first)
+
+  # What the goal's job does, from inside the job it stops.
+  def stop_me = SuiteLock::Store.update(own_job, "cancel" => "ship it") && sleep(5)
+
+  def test_a_job_is_stopped_at_most_twice_and_cleans_up_inside_its_slot
+    seen = []
+    cleaned = []
+    SuiteLock.with_slot("docker", root: "/wt/me", max_wait: 5, out: StringIO.new, health: Struct.new(:problem).new(nil),
+                                  on_requeue: -> { cleaned << SuiteLock::Store.parse(own_job)["cancel"] }) do
+      seen << SuiteLock::Store.parse(own_job)["cancels"]
+      SuiteLock.restartable { stop_me if seen.size < 3 }
+    end
+    assert_equal [ 0, 1, 2 ], seen
+    assert_equal [ "ship it", "ship it" ], cleaned, "it still counts as stopping while it cleans up"
+  end
+
+  def test_a_stopped_job_waits_as_long_as_it_takes
+    attempts = 0
+    ran = File.join(@dir, "goal-ran")
+    slot("suite", max_wait: 0.1) do
+      attempts += 1
+      next assert(File.exist?(ran), "the other job had its turn first") if attempts > 1
+
+      # Its own shell ends, so it is not one of this job's processes.
+      code = "require '#{SCRIPT}'; SuiteLock.with_slot('suite', root: '/wt/g', health: #{HEALTHY}) { sleep 1; File.write('#{ran}', '') }"
+      outside = { SuiteLock::SLOT_ENV => nil, SuiteLock::HELD_ENV => nil }
+      assert system(outside, "/bin/sh", "-c", "\"$0\" -e \"$1\" >/dev/null 2>&1 &", RbConfig.ruby, code)
+      wait_for_jobs(2)
+      SuiteLock.restartable do
+        SuiteLock::Store.update(File.join(SuiteLock.jobs_dir, jobs.min), "cancel" => "ship it")
+        sleep 5
+      end
+    end
+    assert_equal 2, attempts
+  end
+
+  def test_a_request_from_before_the_restartable_part_does_not_count
+    attempts = 0
+    slot do
+      attempts += 1
+      SuiteLock::Store.update(own_job, "cancel" => "ship it")
+      SuiteLock.restartable { sleep 0.2 }
+    end
+    assert_equal 1, attempts
+  end
+
+  # Open3 waits for its command when it is interrupted.
+  def test_a_command_run_through_open3_is_stopped_too
+    attempts = 0
+    started = SuiteLock::CLOCK.call
+    slot(max_wait: 5) do
+      attempts += 1
+      SuiteLock.restartable do
+        next if attempts > 1
+
+        SuiteLock::Store.update(own_job, "cancel" => "ship it")
+        Open3.popen3("sleep 20", pgroup: true) { |*, wait| wait.join }
+      end
+    end
+    assert_operator SuiteLock::CLOCK.call - started, :<, 10
+  end
+
+  def test_the_containers_of_a_stopped_command_are_removed_and_no_others
+    calls = File.join(@dir, "docker.log")
+    File.write(File.join(@dir, "docker"), "#!/bin/sh\necho \"$@\" >> #{calls}\n[ $1 = ps ] && printf 'mine 41\\nother 42\\n'\n", perm: 0o755)
+    path = ENV.fetch("PATH")
+    ENV["PATH"] = "#{@dir}:#{path}"
+    SuiteLock.remove_containers([ 41 ])
+    assert_equal "rm -f mine", File.readlines(calls, chomp: true).last
+
+    attempts = 0
+    removed = nil
+    original = SuiteLock.method(:remove_containers)
+    SuiteLock.define_singleton_method(:remove_containers) { |pids| removed = pids }
+    left = File.join(@dir, "left")
+    slot(max_wait: 5) do
+      attempts += 1
+      SuiteLock.restartable do
+        next if attempts > 1
+
+        # The command goes at once; its child ignores the signal.
+        ignore = "trap '' TERM; echo $$ > #{left}; while :; do sleep 0.1; done"
+        Thread.new { sleep(0.02) until File.size?(left); SuiteLock::Store.update(own_job, "cancel" => "ship it") }
+        Open3.popen3("/bin/sh", "-c", "/bin/sh -c \"$1\" & wait", "x", ignore, pgroup: true) { |*, wait| wait.join }
+      end
+    end
+    pid = File.read(left).to_i
+    assert_includes removed, pid
+    assert_raises(Errno::ESRCH) { Process.kill(0, pid) }
+  ensure
+    SuiteLock.define_singleton_method(:remove_containers, original) if original
+    ENV["PATH"] = path
+  end
+
+  def test_nothing_is_stopped_on_an_unhealthy_machine
+    goal = repo("goal")
+    pin(goal)
+    victim, file = SuiteLock::Store.locked { SuiteLock::Store.add(job("a", 1, state: "running", mem: 7000, restartable: true, cancels: 0).data) }
+    assert_raises(SuiteLock::WaitExceeded) { slot(root: goal, problem: "low memory") { flunk } }
+    assert_nil SuiteLock::Store.parse(victim)["cancel"]
+    assert_raises(SuiteLock::WaitExceeded) { slot(root: goal) { flunk } }
+    assert_equal "ship it", SuiteLock::Store.parse(victim)["cancel"]
+  ensure
+    file&.close
+  end
+
+  def test_only_the_first_of_the_goals_jobs_stops_another
+    running = [ job("a", 1, state: "running", mem: 7000, restartable: true) ]
+    first, second = job("g", 8), job("g", 9)
+    waiting = line(running, [ first, second ])
+    assert_equal [ 1 ], seqs(waiting.victims(first))
+    first.data["queued_at"] -= SuiteLock::HOLD_LINE_SECONDS
+    assert_empty line(running, [ first, second ]).victims(second)
+  end
+
+  def test_nothing_is_stopped_while_a_toolkit_without_goals_waits
+    running = [ job("a", 1, state: "running", mem: 7000, restartable: true) ]
+    mine, old = job("g", 9), job("b", 8)
+    old.data.delete("cancels")
+    assert_empty line(running, [ mine, old ]).victims(mine)
+    old.data["seen_at"] = Time.now.to_f - 3600
+    assert_equal [ 1 ], seqs(line(running, [ mine, old ]).victims(mine)), "one that hangs does not count"
+  end
+
+  def test_a_hung_docker_does_not_hold_the_cleanup
+    File.write(File.join(@dir, "docker"), "#!/bin/sh\nsleep 20\necho late\n", perm: 0o755)
+    path = ENV.fetch("PATH")
+    ENV["PATH"] = "#{@dir}:#{path}"
+    started = SuiteLock::CLOCK.call
+    with_limit(:DOCKER_WAIT, 0.3) { SuiteLock.remove_containers([ 41 ]) }
+    assert_operator SuiteLock::CLOCK.call - started, :<, 5
+  ensure
+    ENV["PATH"] = path
+  end
+
+  def test_only_known_or_declared_commands_may_start_over
+    refute SuiteLock.may_restart?({ max_wait: 600.0 }, %w[bundle exec rake test]), "the commit hook has no time to run twice"
+    assert SuiteLock.may_restart?({}, %w[bundle exec rake test])
+    ENV["CF_SUITE_LOCK_MAX_WAIT"] = "600"
+    refute SuiteLock.may_restart?({}, %w[bundle exec rake test])
+    ENV.delete("CF_SUITE_LOCK_MAX_WAIT")
+    refute SuiteLock.may_restart?({}, %w[make all])
+    assert SuiteLock.may_restart?({ restartable: true }, %w[xcodebuild test])
+    _, err = capture_io { refute SuiteLock.may_restart?({ restartable: true }, %w[terraform apply]) }
+    assert_match(/--restartable is ignored/, err)
+  end
+
+  def test_a_named_command_needs_a_size
+    _, err = capture_io { assert_equal 2, SuiteLock.run(%w[--name build -- true]) }
+    assert_match(/usage/, err)
+    capture_io { assert_equal 2, SuiteLock.run(%w[--mem-mb 10 --cpus 1 -- true]) }
+    assert_equal 0, SuiteLock.run(%w[--name build --mem-mb 10 --cpus 1 -- true])
+  end
+
+  # An older toolkit has no job file, so it cannot be told to stop.
+  def test_the_goal_waits_for_a_suite_of_an_older_toolkit
+    goal = repo("goal")
+    pin(goal)
+    File.open(SuiteLock.lock_path, "w") do |old|
+      old.flock(File::LOCK_EX)
+      error = assert_raises(SuiteLock::WaitExceeded) { slot("suite", root: goal) { flunk } }
+      assert_match(/running: suite/, error.message)
+    end
+    assert_equal :ran, slot("suite", root: goal) { :ran }
+  end
+
+  # Two accounts of one person: same home, different Claude config folders.
+  def test_two_accounts_share_one_queue_and_one_goal
+    home = File.join(@dir, "home")
+    FileUtils.mkdir_p(home)
+    goal = repo("goal")
+    account = ->(name) { { "HOME" => home, "CLAUDE_CONFIG_DIR" => File.join(home, name), "CF_SUITE_LOCK_DIR" => nil } }
+    queue = File.expand_path("../scripts/machine_queue.rb", __dir__)
+    assert system(account.call("one"), RbConfig.ruby, queue, "goal", "set", "ship it", goal, out: File::NULL)
+    ready = File.join(@dir, "ready")
+    pid = Process.spawn(account.call("one"), RbConfig.ruby, SCRIPT, "--name", "scan", "--mem-mb", "10", "--cpus", "1", "--",
+                        "sh", "-c", "echo > #{ready}; exec sleep 20", chdir: goal, err: File::NULL)
+    sleep 0.02 until File.exist?(ready)
+    shown, = Open3.capture2(account.call("two"), RbConfig.ruby, queue)
+    assert_match(/Pinned goal: ship it/, shown)
+    assert_match(/scan for goal \(pid #{pid}, .*; pinned goal$/, shown)
+    assert_empty Dir.glob(File.join(home, "{one,two}", "**", "*")), "nothing is kept in an account's folder"
+  ensure
+    Process.kill("TERM", pid) && Process.wait(pid) if pid
+  end
+
+  def queue_cli(*args)
+    out, err = StringIO.new, StringIO.new
+    [ MachineQueue.main(args, out: out, err: err), out.string + err.string ]
+  end
+
+  def test_the_goal_is_set_shown_and_cleared
+    a, b = repo("a"), repo("b")
+    assert_equal 0, queue_cli("goal", "set", "ship it", a, b, File.join(a, ".")).first
+    assert_match(%r{Pinned goal: ship it \(.*/a, .*/b\), pinned 20}, queue_cli("goal").last)
+    assert_equal 2, QueueGoal.current.repos.size
+    assert_match(/No pinned goal/, queue_cli("goal", "clear").last)
+    assert_nil QueueGoal.current
+    status, text = queue_cli("goal", "set", "typo", File.join(@dir, "missing"))
+    assert_equal 2, status
+    assert_match(/not in a git repo/, text)
+    assert_equal 2, queue_cli("nonsense").first
+  end
+
+  def test_the_order_says_who_pinned_the_goal
+    saved = ENV.fetch("CLAUDE_CODE_SESSION_ID", nil)
+    ENV["CLAUDE_CODE_SESSION_ID"] = "abc-123"
+    pin(repo("a"))
+    assert_match(/pinned \d{4}-\d\d-\d\d \d\d:\d\d from agent session abc-123 in #{Regexp.escape(Dir.pwd)}$/, queue_cli.last)
+    ENV.delete("CLAUDE_CODE_SESSION_ID")
+    pin(repo("a"))
+    assert_match(/from a terminal in/, queue_cli.last)
+    assert_match(/only\s+when the user asked/, queue_cli("--help").last)
+  ensure
+    ENV["CLAUDE_CODE_SESSION_ID"] = saved
+  end
+
+  def test_a_goal_file_of_another_version_or_a_damaged_one_is_no_goal
+    pin(repo("a"))
+    data = JSON.parse(File.read(QueueGoal.path))
+    [ JSON.generate(data.merge("version" => 2)), "{", "[]", '{"version":1,"goals":[{}]}' ].each do |text|
+      File.write(QueueGoal.path, text)
+      assert_nil QueueGoal.current, text
+    end
+  end
+
+  def test_the_status_says_who_is_next_and_why
+    goal = repo("goal")
+    pin(goal)
+    spawn_holder(5)
+    log = File.join(@dir, "log")
+    pids = [ waiter("x", log, root: "/wt/other"), waiter("y", log, root: goal) ]
+    text = queue_cli.last
+    assert_match(/Running:\n  suite for holder .*3072 MB, 3 cores; runs to the end/, text)
+    assert_match(/1\. suite for goal .*; pinned goal; running: suite for holder/, text)
+    assert_match(/2\. suite for other .*it is the turn of suite for goal|2\. suite for other .*running: suite/, text)
+  ensure
+    (pids || []).each { |pid| Process.kill("KILL", pid) && Process.wait(pid) }
+  end
+
+  def test_the_status_says_when_the_machine_holds_jobs_back
+    pid = nil
+    spawn_holder(5)
+    pid = waiter("x", File.join(@dir, "log"))
+    out = StringIO.new
+    MachineQueue.status(out, health: Struct.new(:problem).new("low memory"))
+    assert_match(/^Machine: low memory; that holds waiting jobs back/, out.string)
+  ensure
+    Process.kill("KILL", pid) && Process.wait(pid) if pid
+  end
 
   def test_capacity_is_a_share_of_the_smaller_of_host_and_docker_vm
     memory = Memory.new({ total_mb: 24_576 })
