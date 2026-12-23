@@ -128,8 +128,8 @@ the rubrics already surfaced.
 `scripts/suite_lock.rb` is one queue per machine, across projects, for cf:change
 runs and full `rake test` runs. Each job counts as fixed memory and cores; jobs
 run side by side up to half of the smaller of host and Docker VM memory and all
-cores but two (`CF_QUEUE_MEM_MB`, `CF_QUEUE_CPUS`), while macOS reports no memory
-pressure, 15% is free and little is being swapped out. Projects take turns. A job
+cores but two (`CF_QUEUE_MEM_MB`, `CF_QUEUE_CPUS`), while 15% of memory is
+free (25% if macOS reports pressure) and little is being swapped out. Projects take turns. A job
 that does not fit is passed by smaller ones for 10 minutes. Suites never overlap.
 A job is a file in `~/.claude/cf/state/jobs/` under `File#flock`, freed by the
 kernel on a crash; work started inside a job never queues. A queue that breaks

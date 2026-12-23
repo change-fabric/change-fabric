@@ -586,7 +586,10 @@ class SuiteLockTest < Minitest::Test
     end
     assert_nil problem.call({}, 0), "swap already in use is not a problem"
     assert_nil problem.call({ pressure_normal: nil }, 0)
-    assert_match(/pressure/, problem.call({ pressure_normal: false }, 0))
+    assert_nil problem.call({ pressure_normal: false }, 0), "macOS can sit at its warning level all day"
+    assert_match(/only 200 MB .* pressure/, problem.call({ pressure_normal: false, available_mb: 200 }, 0))
+    assert_nil problem.call({ available_mb: 200 }, 0)
+    assert_match(%r{20 MB/s}, problem.call({ pressure_normal: false }, 20))
     assert_match(/only 100 MB/, problem.call({ available_mb: 100 }, 0))
     assert_match(%r{20 MB/s}, problem.call({}, 20))
   end

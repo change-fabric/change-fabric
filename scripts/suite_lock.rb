@@ -51,7 +51,7 @@ module SuiteLock
   EXIT_WAIT_EXCEEDED = 75
   HOLD_LINE_SECONDS = 600
   # An unhealthy machine holds back even the only job for this long, not longer.
-  UNHEALTHY_WAIT = 300
+  UNHEALTHY_WAIT = 60
   ORPHAN_SECONDS = 3600
   # A waiter that has not polled for this long (stopped with Ctrl-Z, or hung)
   # keeps its place but no longer holds up the ones behind it.
@@ -100,6 +100,10 @@ module SuiteLock
   # out right now are.
   class Health
     MIN_FREE = 0.15
+    # macOS can report its warning level all day on a busy machine that is coping
+    # (seen for minutes at 40% free), so the warning asks for more room rather
+    # than stopping work by itself.
+    MIN_FREE_WARNED = 0.25
     MAX_SWAPOUT_MB_PER_S = 8.0
     # Two readings closer than this say nothing about a rate.
     MIN_WINDOW = 0.5
@@ -112,8 +116,10 @@ module SuiteLock
     # The reason to hold back, or nil.
     def problem
       memory = @reader.read
-      return 'the system reports memory pressure' if memory[:pressure_normal] == false
-      return "only #{memory[:available_mb]} MB of memory is free" if memory[:available_mb] < memory[:total_mb] * MIN_FREE
+      warned = memory[:pressure_normal] == false
+      if memory[:available_mb] < memory[:total_mb] * (warned ? MIN_FREE_WARNED : MIN_FREE)
+        return "only #{memory[:available_mb]} MB of memory is free#{' and the system reports memory pressure' if warned}"
+      end
 
       rate = swap_rate
       "memory is being swapped out at #{rate.round} MB/s" if rate > MAX_SWAPOUT_MB_PER_S
