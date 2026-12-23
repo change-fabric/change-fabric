@@ -20,6 +20,14 @@ module SuitePassCache
   DEFAULT_DIR = File.join(Dir.home, '.claude', 'cf', 'state', 'suite-pass')
   # Variables that narrow a rake test run to part of the suite. While any is
   # set, a run is partial: it neither records a marker nor reuses one.
+  # A project's own suite (`npm test`) can depend on more than its tree, so its
+  # pass is reused for a day at most, and only by the same command, tools,
+  # installed packages, ignored settings files and variables (see project_key).
+  PROJECT_MAX_AGE = 24 * 3600
+  PROJECT_VARS = %w[NODE_ENV NODE_OPTIONS CI DATABASE_URL].freeze
+  INSTALL_RECORDS = %w[node_modules/.package-lock.json node_modules/.modules.yaml node_modules/.yarn-state.yml
+                       node_modules/.yarn-integrity .pnp.cjs].freeze
+
   FILTER_VARS = %w[TEST_SHARD TEST TESTOPTS TESTOPT TEST_OPTS TEST_OPT N].freeze
 
   module_function
@@ -47,6 +55,48 @@ module SuitePassCache
     File.write(File.join(dir, key(root, tree)), "#{tree}\n")
     true
   end
+
+  # The key of a project suite's pass, or nil when no pass may be reused or
+  # recorded: a tree that is not exactly what is checked out, or tools that do
+  # not say their version. Taken before the run and again to record it, so a
+  # change made while the suite ran records nothing.
+  def project_key(root, tree, command)
+    return unless tree_id?(tree) && full_run? && clean?(root, tree)
+
+    versions = [ 'node', command.split.first ].uniq.map { |tool| version(root, tool) or return }
+    installed = INSTALL_RECORDS.map { |path| file_digest(File.join(root, path)) }
+    vars = PROJECT_VARS.map { |name| ENV.fetch(name, nil) }
+    Digest::SHA256.hexdigest([ 'project', tree, command, versions, installed, settings_files(root), vars ].inspect)
+  end
+
+  def project_hit?(key)
+    path = File.join(dir, key)
+    File.file?(path) && Time.now - File.mtime(path) < PROJECT_MAX_AGE
+  end
+
+  def record_project(key, root, tree, command)
+    return false unless project_key(root, tree, command) == key
+
+    FileUtils.mkdir_p(dir)
+    File.write(File.join(dir, key), "#{tree}\n")
+    true
+  end
+
+  def version(root, tool)
+    out, status = Open3.capture2e(tool, '--version', chdir: root)
+    out.strip if status.success? && !out.strip.empty?
+  rescue SystemCallError
+    nil
+  end
+
+  # Settings files git ignores (.env and the like) change what a suite does
+  # without changing the tree. Only a digest of them enters the key.
+  def settings_files(root)
+    ignored = git(root, 'ls-files', '--others', '--ignored', '--exclude-standard', '--directory').to_s.lines(chomp: true)
+    ignored.select { |path| File.basename(path).match?(/\A\.env|\.local(\.|\z)/) }.sort.map { |path| [ path, file_digest(File.join(root, path)) ] }
+  end
+
+  def file_digest(path) = File.file?(path) ? Digest::SHA256.file(path).hexdigest : nil
 
   # The index tree (`git write-tree`), or nil. The Rakefile captures it BEFORE
   # the suite runs and later passes it to `record`, so a change staged while

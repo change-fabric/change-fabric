@@ -4,6 +4,8 @@ require "minitest/autorun"
 require "tmpdir"
 require "open3"
 require "yaml"
+require "json"
+require "fileutils"
 require_relative "git_fixture"
 require_relative "../scripts/suite_pass_cache"
 require_relative "../scripts/review_stage1"
@@ -146,6 +148,103 @@ end
     refute SuitePassCache.hit?(@repo, head_tree)
     FileUtils.rm_rf(Dir.glob(File.join(@store, "*")))
     refute SuitePassCache.record(@repo, head_tree)
+  end
+
+  # --- another project's own suite ---
+
+  def npm_project
+    File.delete(File.join(@repo, "Gemfile"), File.join(@repo, "Rakefile"))
+    File.write(File.join(@repo, "package.json"), JSON.generate("scripts" => { "test" => "vitest" }))
+    File.write(File.join(@repo, ".gitignore"), "node_modules\n*.local\n")
+    FileUtils.mkdir_p(File.join(@repo, "node_modules"))
+    File.write(File.join(@repo, "node_modules", ".package-lock.json"), "1")
+    git("add", "-A")
+    git("commit", "-qm", "npm")
+    bin = File.join(@store, "bin")
+    FileUtils.mkdir_p(bin)
+    %w[node npm].each { |tool| File.write(File.join(bin, tool), "#!/bin/sh\necho ${#{tool.upcase}_FAKE:-1}\n", perm: 0o755) }
+    path = ENV.fetch("PATH")
+    ENV["PATH"] = "#{bin}:#{path}"
+    yield
+  ensure
+    ENV["PATH"] = path if path
+  end
+
+  # Runs the push gate and says whether the suite really ran.
+  def npm_test_ran?(status: 0, during: nil)
+    ran = false
+    done = Struct.new(:exit_code, :output, :timed_out) { def success? = exit_code.zero? }
+    runner = lambda do |command, *|
+      next done.new(0, "", false) unless command == "npm test"
+
+      ran = true
+      during&.call
+      done.new(status, "", false)
+    end
+    ReviewStage1::Run.new(@repo, runner: runner, cache: SuitePassCache, files: []).call
+    ran
+  end
+
+  def test_opening_the_pr_reuses_the_pass_of_the_push
+    npm_project do
+      assert npm_test_ran?
+      refute npm_test_ran?
+      git("commit", "-q", "--allow-empty", "-m", "same tree")
+      refute npm_test_ran?
+      File.write(File.join(@repo, "a.js"), "1")
+      git("add", "-A")
+      git("commit", "-qm", "another tree")
+      assert npm_test_ran?
+    end
+  end
+
+  def test_a_failed_suite_is_never_reused
+    npm_project do
+      assert npm_test_ran?(status: 1)
+      assert npm_test_ran?
+    end
+  end
+
+  def test_uncommitted_work_is_neither_recorded_nor_reused
+    npm_project do
+      extra = File.join(@repo, "extra.js")
+      File.write(extra, "1")
+      assert npm_test_ran?
+      File.delete(extra)
+      assert npm_test_ran?, "the run beside an untracked file recorded nothing"
+      File.write(extra, "1")
+      assert npm_test_ran?, "and one beside an untracked file reuses nothing"
+    end
+  end
+
+  def test_a_change_during_the_run_records_nothing
+    npm_project do
+      settings = File.join(@repo, "settings.local")
+      assert npm_test_ran?(during: -> { File.write(settings, "1") })
+      File.delete(settings)
+      assert npm_test_ran?
+    end
+  end
+
+  def test_what_ends_the_reuse_of_a_project_pass
+    npm_project do
+      changes = {
+        "node" => -> { ENV["NODE_FAKE"] = "2" }, "npm" => -> { ENV["NPM_FAKE"] = "2" }, "a variable" => -> { ENV["NODE_ENV"] = "production" },
+        "installed packages" => -> { File.write(File.join(@repo, "node_modules", ".package-lock.json"), "2") },
+        "an ignored settings file" => -> { File.write(File.join(@repo, "settings.local"), "2") },
+        "a day" => -> { Dir.glob(File.join(@store, "*")).each { |path| File.utime(Time.now, Time.now - SuitePassCache::PROJECT_MAX_AGE - 1, path) } }
+      }
+      saved = ENV.to_h.slice("NODE_ENV")
+      npm_test_ran?
+      changes.each do |what, change|
+        refute npm_test_ran?, "before: #{what}"
+        change.call
+        assert npm_test_ran?, what
+      end
+    ensure
+      %w[NODE_FAKE NPM_FAKE NODE_ENV].each { |name| ENV.delete(name) }
+      saved.each { |name, value| ENV[name] = value }
+    end
   end
 
   def test_a_lane_entry_named_rake_never_uses_the_cache
