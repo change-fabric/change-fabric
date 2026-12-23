@@ -13,6 +13,9 @@
 # is logged, reported or published.
 module ChangeEnv
   BASE_NAMES = %w[PATH HOME DOCKER_HOST TERM].freeze
+  # A step's own suite or cf:change runs inside this run's queue slot (SuiteLock)
+  # instead of waiting for it.
+  QUEUE_NAMES = %w[CF_QUEUE_SLOT CF_SUITE_LOCK_HELD CF_SUITE_LOCK_DIR].freeze
   RUN_NAMES = %w[CF_CHANGE_RUN_ID CF_CHANGE_TARGET_URL CF_CHANGE_HEALTH_URL].freeze
 
   # Values shorter than this are not masked: replacing every "1" or "on" in a
@@ -49,7 +52,7 @@ module ChangeEnv
     end
     raise MissingVariables, missing unless missing.empty?
 
-    env = BASE_NAMES.each_with_object({}) do |name, base|
+    env = (BASE_NAMES + QUEUE_NAMES).each_with_object({}) do |name, base|
       value = source[name]
       base[name] = value unless value.nil? || value.empty?
     end

@@ -39,6 +39,7 @@ module ChangeProcess
     pid = Process.spawn(env, '/bin/sh', '-c', cmd.to_s, unsetenv_others: true, chdir: chdir, pgroup: true,
                                                          in: File::NULL, out: writer, err: writer)
     writer.close
+    SuiteLock.worker(pid) if defined?(SuiteLock)
     output = +''
     drain = Thread.new { copy(reader, output) }
     status, timed_out = wait(pid, timeout, grace, watch)

@@ -342,6 +342,23 @@ class ChangeDockerTest < Minitest::Test
     refute status.success?, "swept container should be gone"
   end
 
+  # It runs while other jobs are starting, so it takes only what is certainly
+  # a dead run's: cf's own name, with a label naming a process that is gone.
+  def test_sweep_dead_owners_takes_only_labelled_containers_of_dead_runs
+    require_docker!
+
+    id = SecureRandom.hex(4)
+    made = { "cf-qa-dead-#{id}" => 2_147_483_646, "cf-qa-live-#{id}" => Process.pid, "cf-qa-plain-#{id}" => nil, "other-#{id}" => 2_147_483_646 }
+    made.each do |name, pid|
+      Open3.capture2e("docker", "run", "-d", "--name", name, *(pid ? [ "--label", "cf.owner_pid=#{pid}" ] : []), "alpine", "sleep", "60")
+    end
+    ChangeDocker.sweep_dead_owners
+    left, = Open3.capture2("docker", "ps", "-a", "--filter", "name=#{id}", "--format", "{{.Names}}")
+    assert_equal made.keys.drop(1).sort, left.split.sort
+  ensure
+    made&.each_key { |name| Open3.capture2e("docker", "rm", "-f", name) }
+  end
+
   def test_sweep_keeps_a_container_whose_owner_pid_is_alive
     require_docker!
 

@@ -12,6 +12,7 @@ require_relative 'change_apps'
 require_relative 'change_artifact'
 require_relative 'change_boot'
 require_relative 'change_boot_lock'
+require_relative 'suite_lock'
 require_relative 'change_case_selection'
 require_relative 'change_config'
 require_relative 'change_docker'
@@ -737,13 +738,17 @@ class ChangeRun
   # Boots the app, waits for health, then yields a context to run lanes in,
   # tearing the app down afterward. Network and browser lifecycle nest inside so
   # they too are always cleaned up.
+  # It runs in a slot of the machine's queue (SuiteLock), taken before the port.
   # The whole cycle holds the boot port's machine-wide lock (ChangeBootLock),
   # so a second gate on this machine waits rather than sharing the port.
   def with_app(config, artifact = nil, trust:, prefix: '', &)
     boot = config.boot
     port = boot.up? ? ChangeBootLock.port(boot) : nil
-    ChangeBootLock.hold(port, log: method(:log)) { run_app(config, artifact, trust: trust, prefix: prefix, &) }
-  rescue ChangeBootLock::Timeout => e
+    SuiteLock.with_slot('cf:change', root: repo_root) do
+      ChangeDocker.sweep_dead_owners
+      ChangeBootLock.hold(port, log: method(:log)) { run_app(config, artifact, trust: trust, prefix: prefix, &) }
+    end
+  rescue ChangeBootLock::Timeout, SuiteLock::WaitExceeded => e
     abort_and_exit(e.message)
   end
 
