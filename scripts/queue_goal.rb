@@ -3,6 +3,7 @@
 require 'fileutils'
 require 'json'
 require 'open3'
+require_relative 'triage/command'
 
 # The goals this machine works on first, highest first (see SuiteLock): each a
 # name and the repos it covers. One file per machine user, outside any Claude account's folder, so
@@ -117,8 +118,15 @@ module QueueGoal
   def clear = edit { FileUtils.rm_f(path) }
 
   # A repo's git dir, which all its worktrees share, or nil outside a repo.
-  def repo_id(root)
-    out, status = Open3.capture2('git', '-C', root.to_s, 'rev-parse', '--path-format=absolute', '--git-common-dir', err: File::NULL)
+  # With a `timeout` in seconds a git that hangs is killed and counts as nil.
+  def repo_id(root, timeout: nil)
+    argv = [ 'git', '-C', root.to_s, 'rev-parse', '--path-format=absolute', '--git-common-dir' ]
+    if timeout
+      result = Triage::Command.run(argv, timeout)
+      return (File.realpath(result.out.strip) if result.ok)
+    end
+
+    out, status = Open3.capture2(*argv, err: File::NULL)
     File.realpath(out.strip) if status.success?
   rescue SystemCallError
     nil

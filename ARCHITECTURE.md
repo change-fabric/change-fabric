@@ -138,6 +138,8 @@ With `CI` set there is none. A waiter gives up after 7200s
 (`CF_SUITE_LOCK_MAX_WAIT`, exit 75). When CI runs `rake test`, the commit and push
 gates run only the changed test files (`scripts/changed_tests.rb`), unqueued. Any
 green full `rake test` records a pass, so stage 1 skips the rerun and the wait.
+`scripts/live_sessions.rb` lists live Claude sessions by repo, worktrees as one. At
+session start `skill_detect.rb` names those in the same repo (off: `CF_SESSION_LIST=off`).
 
 ### Host portability
 
@@ -157,20 +159,19 @@ running a model. Guards are advisory policy, not a sandbox.
 
 #### Model roles
 
-Skills name a role, never a tier. `config/model_roles.yml` maps each role
-(orchestrator, worker, author, critic, classifier) to a model per host, and
-`scripts/model_roles.rb` resolves it once at install time (env `CF_MODEL_<ROLE>`,
-then the user file, then the repo map). `install.rb` renders `{{model:<role>}}`
-in skill prose and `model: {{model-js:<role>}}` in Workflow JS through
-`scripts/skill_compiler.rb`, then writes the resolved snapshot last. The
-advisory hook `scripts/model_role_guard.rb` reads
-that snapshot only, so it agrees with the skills as installed; `cf doctor`
-and `install.rb` print drift. The hook warns, never blocks, when a spawn
-tagged `[role:<role>]` has a different model or none, and covers only Agent
-spawns written as skill prose. Workflow `agent()` calls are not reachable by
-that hook (the runtime makes them, not an Agent tool call), so
-`test/model_roles_lint_test.rb` lints them statically. `scripts/roast.rb` and `scripts/roast_codex.rb`
-stay outside the map; they choose an OpenAI model themselves.
+Skills name a role, never a tier. `config/model_roles.yml` maps each role (orchestrator,
+worker, author, critic, classifier) to a model per host, and `scripts/model_roles.rb`
+resolves it once at install time (env `CF_MODEL_<ROLE>`, then the user file, then the
+repo map). `install.rb` renders `{{model:<role>}}` in skill prose and `model:
+{{model-js:<role>}}` in Workflow JS through `scripts/skill_compiler.rb`, then writes the
+resolved snapshot last. The advisory hook `scripts/model_role_guard.rb` reads that
+snapshot only, so it agrees with the skills as installed; `cf doctor` and `install.rb`
+print drift. The hook warns, never blocks, when a spawn tagged `[role:<role>]` has a
+different model or none, and covers only Agent spawns written as skill prose. Workflow
+`agent()` calls are not reachable by that hook (the runtime makes them, not an Agent
+tool call), so `test/model_roles_lint_test.rb` lints them statically. `scripts/roast.rb`
+and `scripts/roast_codex.rb` stay outside the map; they choose an OpenAI model
+themselves.
 
 `scripts/test_signals.rb` is the report-only test detector behind `cf:test-quality`
 (`signals` over a range, `audit` over a tree, `risk` for bug-fix and
@@ -216,15 +217,14 @@ tracks, three tag namespaces, no shared cadence:
 | Spec | `ChangeSchema::VERSION` | `spec/vX.Y.Z` | GitHub Release from the `CHANGELOG.md` section |
 | Site | `site/VERSION` | `site/vX.Y.Z` | Production deploy, no GitHub Release |
 
-The tracks change at different rates for different consumers, so none waits on
-another. Each publish workflow checks its tag before publishing:
-`release-skills.yml` requires plain semver strictly above every `skills/v*` tag
-(integer field sort, prereleases rejected); `release-spec.yml` requires the tag
-to match `ChangeSchema::VERSION`, the spec doc's `Schema version` line, and a
-`CHANGELOG.md` section; `deploy-site.yml` requires the tag to match
-`site/VERSION` and the spec version it publishes to be released already. The
-site keeps its version file for now, an acknowledged asymmetry with the
-toolkit. The pre-2026 `change-schema/v*` tags are frozen history. The steps for
+The tracks change at different rates for different consumers, so none waits on another.
+Each publish workflow checks its tag before publishing: `release-skills.yml` requires
+plain semver strictly above every `skills/v*` tag (integer field sort, prereleases
+rejected); `release-spec.yml` requires the tag to match `ChangeSchema::VERSION`, the
+spec doc's `Schema version` line, and a `CHANGELOG.md` section; `deploy-site.yml`
+requires the tag to match `site/VERSION` and the spec version it publishes to be
+released already. The site keeps its version file for now, an acknowledged asymmetry
+with the toolkit. The pre-2026 `change-schema/v*` tags are frozen history. The steps for
 each track are in `RELEASING.md`.
 
 ## Infrastructure

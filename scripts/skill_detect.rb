@@ -12,16 +12,35 @@ require_relative 'skill_store'
 # Gemfile and *.gemspec. This is the cheap, reliable counterpart to per-edit
 # routing: project type is a file-presence question, not one worth an LLM call.
 # Per-edit surfacing still fires on file type regardless, so a missed
-# fingerprint never suppresses a skill.
+# fingerprint never suppresses a skill. The same output also names the other live
+# sessions in this repo (LiveSessions), at every start except after a compaction.
 class SkillDetect
   EVENT = 'SessionStart'
   DETECTION_TIMEOUT = 2
+  # All the time the list of other sessions may take, loading its code included.
+  OTHERS_TIMEOUT = 0.9
 
-  def initialize(event, skills: nil, timeout: DETECTION_TIMEOUT, level: nil)
+  # The other live sessions in the event's repo, as text, or nil. The thread is
+  # the outer limit: a child of claude or git that keeps its output open would
+  # otherwise be waited for after the command itself has ended.
+  def self.others(event, timeout: OTHERS_TIMEOUT)
+    started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    thread = Thread.new do
+      Thread.current.report_on_exception = false
+      require_relative 'live_sessions'
+      left = timeout - (Process.clock_gettime(Process::CLOCK_MONOTONIC) - started)
+      LiveSessions.notice(cwd: (event['cwd'] || Dir.pwd).to_s, own: event['session_id'], within: left) if left.positive?
+    end
+    thread.value if thread.join(timeout)
+  end
+
+  # `others` is a callable giving the text about other sessions, or nil.
+  def initialize(event, skills: nil, timeout: DETECTION_TIMEOUT, level: nil, others: nil)
     @event = event
     @skills = skills
     @timeout = timeout
     @level = level
+    @others = others
   end
 
   def emit(io = $stdout)
@@ -31,18 +50,31 @@ class SkillDetect
 
     return resurface(io) if compaction?
 
-    # A session can start in HOME or another large tree. Fingerprinting is
-    # optional context; abandon the scan before it can block startup.
+    text = [ skills_line, others_text ].compact.join("\n\n")
+    io.puts(JSON.generate(context(text))) unless text.empty?
+  end
+
+  private
+
+  # A session can start in HOME or another large tree. Fingerprinting is
+  # optional context; abandon the scan before it can block startup.
+  def skills_line
     active = Timeout.timeout(@timeout) { registry.select { |skill| skill.surfaces_at?(level) && skill.detected?(cwd) } }
     fresh = announce(active.map(&:name))
     return if fresh.empty?
 
-    io.puts(JSON.generate(context(fresh)))
+    "[cf] Auto-skills active for this project: #{fresh.join(', ')}. " \
+      'Their guidance will be surfaced automatically as you change matching files.'
   rescue Timeout::Error
     nil
   end
 
-  private
+  # Optional context as well: whatever goes wrong, the session starts as before.
+  def others_text
+    @others&.call
+  rescue StandardError, LoadError
+    nil
+  end
 
   def registry = @skills ||= SkillRegistry.load
 
@@ -63,7 +95,7 @@ class SkillDetect
     return if skills.empty?
 
     text = skills.map { |skill| "[cf skill: #{skill.name}] active this session.\n\n#{skill.body}" }.join("\n\n---\n\n")
-    io.puts(JSON.generate(hookSpecificOutput: { hookEventName: EVENT, additionalContext: text }))
+    io.puts(JSON.generate(context(text)))
   end
 
   def cwd = (@event['cwd'] || Dir.pwd).to_s
@@ -81,14 +113,10 @@ class SkillDetect
     fresh
   end
 
-  def context(names)
-    text = "[cf] Auto-skills active for this project: #{names.join(', ')}. " \
-           'Their guidance will be surfaced automatically as you change matching files.'
-    { hookSpecificOutput: { hookEventName: EVENT, additionalContext: text } }
-  end
+  def context(text) = { hookSpecificOutput: { hookEventName: EVENT, additionalContext: text } }
 end
 
 if __FILE__ == $PROGRAM_NAME
   event = HookEvent.read
-  HookEvent.instrument('skill_detect', event) { SkillDetect.new(event).emit }
+  HookEvent.instrument('skill_detect', event) { SkillDetect.new(event, others: -> { SkillDetect.others(event) }).emit }
 end
