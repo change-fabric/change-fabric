@@ -111,7 +111,7 @@ class SuiteLockTest < Minitest::Test
     def cache.hit?(*) = true
     def cache.record(*) = flunk("a hit must not record")
     lock = Object.new
-    def lock.with_lock(*) = flunk("a cached pass must not take the lock")
+    def lock.with_slot(*) = flunk("a cached pass must not take the lock")
     root = Dir.mktmpdir("lock-repo")
     File.write(File.join(root, "Gemfile"), "source 'https://rubygems.org'\n")
     File.write(File.join(root, "Rakefile"), "require 'rake/testtask'\nRake::TestTask.new\n")
@@ -124,16 +124,19 @@ class SuiteLockTest < Minitest::Test
     FileUtils.rm_rf(root) if root
   end
 
-  # A lock double shaped like SuiteLock: a module with WaitExceeded and with_lock.
+  # A lock double shaped like SuiteLock.
   def fake_lock(give_up: false, delay: 0)
     entered = []
     Module.new do
       const_set(:WaitExceeded, Class.new(StandardError))
       define_singleton_method(:entered) { entered.size }
-      define_singleton_method(:with_lock) do |**, &block|
-        raise self::WaitExceeded, "waited 9s for the suite lock held by pid 1; gave up after 9s" if give_up
+      define_singleton_method(:kinds) { entered.map(&:first) }
+      define_singleton_method(:waits) { entered.map(&:last) }
+      define_singleton_method(:max_wait) { 100 }
+      define_singleton_method(:with_slot) do |kind, max_wait:, **, &block|
+        raise self::WaitExceeded, "waited 9s for the machine queue held by pid 1; gave up after 9s" if give_up
 
-        entered << 1
+        entered << [ kind, max_wait ]
         sleep delay
         block.call
       end
@@ -187,7 +190,7 @@ class SuiteLockTest < Minitest::Test
     row = report.results.find { |r| r.id.start_with?("tests:") }
     assert_equal "timed_out", row.status
     assert_includes row.detail, "tests did not run"
-    assert_includes row.detail, "suite lock"
+    assert_includes row.detail, "machine queue"
     assert_includes report.to_text, "Push again once the queue clears"
     refute ran, "the suite must not start without the lock"
   end
@@ -208,7 +211,66 @@ class SuiteLockTest < Minitest::Test
     lock = fake_lock(delay: 1.1)
     row = tests_row(root, runner: ->(cmd, *) { cmd.include?("rake") ? Done.new(1, "t.rb:1: boom", false) : Done.new(0, "", false) }, cache: FlipCache.new, lock: lock)
     assert_equal "failed", row.status
-    assert_match(/queued \d+s for the suite lock/, row.detail)
+    assert_match(/queued \d+s in the machine queue/, row.detail)
+  end
+
+  def npm_repo(lane: nil)
+    root = Dir.mktmpdir("lock-repo")
+    (@repos ||= []) << root
+    File.write(File.join(root, "package.json"), JSON.generate("scripts" => { "test" => "vitest" }))
+    File.write(File.join(root, "CHANGE.md"), lane) if lane
+    [ %w[init -q], %w[add -A], %w[-c user.email=t@e.c -c user.name=t commit -qm i] ].each { |a| system("git", "-C", root, *a) }
+    root
+  end
+
+  # Another project's suite is as heavy as this repo's own.
+  def test_any_projects_test_script_runs_in_a_slot
+    lock = fake_lock
+    ran = []
+    row = tests_row(npm_repo, runner: ->(cmd, *) { ran << [ cmd, lock.entered ]; Done.new(0, "", false) }, lock: lock)
+    assert_equal "passed", row.status
+    assert_includes ran, [ "npm test", 1 ]
+    assert_equal %w[tests], lock.kinds
+  end
+
+  def test_the_waits_of_several_test_commands_share_one_limit
+    root = npm_repo
+    run = ReviewStage1::Run.new(root, runner: ->(*) { Done.new(0, "", false) }, lock: lock = fake_lock(delay: 0.3), files: [])
+    2.times { |i| run.send(:run_suite, { name: "t#{i}", run: "make t#{i}", timeout: 5 }) }
+    assert_equal 100, lock.waits.first
+    assert_in_delta 99.7, lock.waits.last, 0.2
+  end
+
+  def test_waiting_and_running_both_stay_inside_the_hooks_time
+    timeouts = []
+    runner = ->(_command, _root, timeout, *) { (timeouts << timeout) && Done.new(0, "", false) }
+    run = ReviewStage1::Run.new(npm_repo, runner: runner, lock: lock = fake_lock, files: [])
+    lock.define_singleton_method(:max_wait) { 7200 }
+    [ 0, 5000, 8000, 20_000 ].each_with_index do |elapsed, i|
+      run.instance_variable_set(:@started, Process.clock_gettime(Process::CLOCK_MONOTONIC) - elapsed)
+      run.send(:run_suite, { name: "t", run: "make t#{i}", timeout: 1800 })
+    end
+    budget = ReviewStage1::HOOK_BUDGET
+    [ 7200, budget - 6800, 0, 0 ].zip(lock.waits).each { |expected, waited| assert_in_delta expected, waited, 5 }
+    [ 1800, 1800, budget - 8000, 1 ].zip(timeouts).each { |expected, given| assert_in_delta expected, given, 5 }
+  end
+
+  def test_a_lane_entry_that_is_not_plainly_a_test_run_takes_no_slot
+    run = ReviewStage1::Run.new(npm_repo, runner: ->(*) { Done.new(0, "", false) }, lock: lock = fake_lock, files: [])
+    run.send(:run_suite, { name: "ci", run: "bin/ci", timeout: 5, env: {} })
+    run.send(:run_suite, { name: "unit", run: "npm test", timeout: 5, env: {} })
+    run.send(:run_suite, { name: "rake", run: "bundle exec rake test", timeout: 5, env: {} })
+    assert_equal %w[tests suite], lock.kinds
+  end
+
+  # A command lane entry has its own bare environment, built before the slot.
+  def test_a_queued_command_inside_a_queued_entry_does_not_wait_for_it
+    ENV["CF_QUEUE_CPUS"] = "3"
+    run = ReviewStage1::Run.new(npm_repo, lock: SuiteLock, files: [])
+    bare = ChangeEnv.build(declared: []).to_h[:env].merge("CF_QUEUE_CPUS" => "3")
+    inner = "#{RbConfig.ruby} #{SCRIPT} --max-wait 0.3 -- true # npm"
+    row = capture_io { @row = run.send(:run_suite, { name: "t", run: inner, timeout: 20, env: bare }) } && @row
+    assert_equal "passed", row.status, row.findings.inspect
   end
 
   # A process that joins the queue and appends `tag` to `log` once it runs.
