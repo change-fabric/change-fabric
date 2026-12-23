@@ -13,6 +13,13 @@ class InboxTeamClientTest < Minitest::Test
   SECRET_TEXT = "the launch word is heron"
   CONTRACT = JSON.parse(File.read(File.expand_path("fixtures/inbox_remote/team_contract.json", __dir__)))
 
+  # The prompt hook and key rotation read the real clock, so a fixed date here
+  # would fail once it is old enough.
+  def setup
+    super
+    @now = Time.at(Time.now.to_i).utc
+  end
+
   def join_all(*agents) = (agents.empty? ? TeamHomes::AGENTS : agents).each { |agent| join(agent) }
 
   def send_to(from, tags, *more, subject: "plan", **options)
