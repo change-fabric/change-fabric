@@ -241,13 +241,18 @@ class SuiteLockTest < Minitest::Test
     assert_in_delta 99.7, lock.waits.last, 0.2
   end
 
-  def test_the_wait_leaves_the_hook_time_for_every_command
-    run = ReviewStage1::Run.new(npm_repo, runner: ->(*) { Done.new(0, "", false) }, lock: lock = fake_lock, files: [])
+  def test_waiting_and_running_both_stay_inside_the_hooks_time
+    timeouts = []
+    runner = ->(_command, _root, timeout, *) { (timeouts << timeout) && Done.new(0, "", false) }
+    run = ReviewStage1::Run.new(npm_repo, runner: runner, lock: lock = fake_lock, files: [])
     lock.define_singleton_method(:max_wait) { 7200 }
-    entries = Array.new(3) { |i| { name: "t#{i}", run: "make t#{i}", timeout: 1800 } }
-    run.instance_variable_set(:@to_run, entries)
-    run.send(:run_suite, entries.first)
-    assert_in_delta ReviewStage1::HOOK_BUDGET - 5400, lock.waits.last, 5
+    [ 0, 5000, 8000, 20_000 ].each_with_index do |elapsed, i|
+      run.instance_variable_set(:@started, Process.clock_gettime(Process::CLOCK_MONOTONIC) - elapsed)
+      run.send(:run_suite, { name: "t", run: "make t#{i}", timeout: 1800 })
+    end
+    budget = ReviewStage1::HOOK_BUDGET
+    [ 7200, budget - 6800, 0, 0 ].zip(lock.waits).each { |expected, waited| assert_in_delta expected, waited, 5 }
+    [ 1800, 1800, budget - 8000, 1 ].zip(timeouts).each { |expected, given| assert_in_delta expected, given, 5 }
   end
 
   def test_a_lane_entry_that_is_not_plainly_a_test_run_takes_no_slot

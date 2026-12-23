@@ -28,6 +28,7 @@ module SuitePassCache
   PROJECT_MAX_AGE = 24 * 3600
   PROJECT_VARS = %w[NODE_ENV NODE_OPTIONS CI DATABASE_URL].freeze
   INSTALL_RECORDS = %w[.package-lock.json .modules.yaml .yarn-state.yml .yarn-integrity].freeze
+  LOCKFILES = %w[package-lock.json npm-shrinkwrap.json pnpm-lock.yaml yarn.lock bun.lock bun.lockb].freeze
   # Ignored folders and files a test run writes and does not read back as input.
   RUN_OUTPUT = /\A(?:coverage|\.nyc_output|test-results|playwright-report|\.turbo|\.cache|\.vite|\.vitest|\.eslintcache|\.DS_Store|.*\.log|.*\.tsbuildinfo)\z/
 
@@ -62,7 +63,7 @@ module SuitePassCache
   # that do not say their version, or packages with no record of the install.
   def project_key(root, tree, command)
     return unless tree_id?(tree) && full_run? && clean?(root, tree)
-    return if git(root, 'ls-files', '--stage').to_s.match?(/^160000 /)
+    return if reaches_outside?(root)
 
     versions = [ 'node', command.split.first ].uniq.map { |tool| version(root, tool) or return }
     ignored = ignored_state(root) or return
@@ -70,6 +71,18 @@ module SuitePassCache
     Digest::SHA256.hexdigest([ 'project', tree, command, versions, ignored, vars ].inspect)
   rescue SystemCallError
     nil
+  end
+
+  # A submodule, or a tracked link to a folder elsewhere: git sees neither's
+  # files.
+  def reaches_outside?(root)
+    git(root, '-c', 'core.quotePath=false', 'ls-files', '--stage').to_s.each_line(chomp: true).any? do |line|
+      mode, path = line.split(' ', 2).first, line.split("\t", 2).last
+      next mode == '160000' unless mode == '120000'
+
+      full = File.join(root, path)
+      File.directory?(full) && !File.realpath(full).start_with?("#{File.realpath(root)}/")
+    end
   end
 
   def project_hit?(key)
@@ -107,7 +120,13 @@ module SuitePassCache
       full = File.join(root, path)
       stat = File.lstat(full)
       if name == 'node_modules'
-        installs << [ path, INSTALL_RECORDS.map { |record| file_digest(File.join(full, record)) } ]
+        records = INSTALL_RECORDS.map { |record| file_digest(File.join(full, record)) }
+        # A workspace's folder has no record of its own; a separate install does.
+        return if records.none? && LOCKFILES.any? { |lock| File.file?(File.join(File.dirname(full), lock)) }
+
+        installs << [ path, records ]
+      elsif stat.symlink? && File.directory?(full)
+        return
       elsif stat.directory?
         pending.concat(Dir.children(full).map { |child| File.join(path, child) })
       else

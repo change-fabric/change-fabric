@@ -367,8 +367,7 @@ module ReviewStage1
 
       skipped = []
       notes = []
-      commands.each_with_index do |entry, index|
-        @to_run = commands.drop(index)
+      commands.each do |entry|
         if entry[:missing]
           return result("tests:#{entry[:name]}", 'unavailable', "declared env not set: #{entry[:missing].join(', ')}", command: entry[:run])
         end
@@ -429,7 +428,8 @@ module ReviewStage1
     # name a queue command inside it would wait for its own caller.
     def run_entry(entry)
       env = entry[:env]&.merge(ENV.to_h.slice(*ChangeEnv::QUEUE_NAMES))
-      run_commands("tests:#{entry[:name]}", [ entry[:run] ], entry[:timeout], env: env, mask: entry[:mask])
+      timeout = [ entry[:timeout], time_left.floor ].min.clamp(1..)
+      run_commands("tests:#{entry[:name]}", [ entry[:run] ], timeout, env: env, mask: entry[:mask])
     end
 
     def cached_pass(entry, tree) = result("tests:#{entry[:name]}", 'passed', "suite already passed for tree #{tree[0, 12]}")
@@ -460,12 +460,10 @@ module ReviewStage1
     def queued?(entry) = suite_command?(entry[:run]) || !entry.key?(:env) || entry[:run].match?(/\b(?:npm|pnpm|yarn|bun|npx)\b/)
 
     # A hook that outlives its budget blocks nothing, so the wait leaves room
-    # for every command still to run.
-    def wait_limit(entry)
-      elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - @started
-      to_run = (@to_run || [ entry ]).sum { |item| item[:timeout] }
-      [ @lock.max_wait - @queued, HOOK_BUDGET - elapsed - to_run ].min.clamp(0..)
-    end
+    # for the command, and a command gets no more time than the hook has left.
+    def wait_limit(entry) = [ @lock.max_wait - @queued, time_left - entry[:timeout] ].min.clamp(0..)
+
+    def time_left = HOOK_BUDGET - (Process.clock_gettime(Process::CLOCK_MONOTONIC) - @started)
 
     def with_queue_slot(entry)
       kind = suite_command?(entry[:run]) ? 'suite' : 'tests'

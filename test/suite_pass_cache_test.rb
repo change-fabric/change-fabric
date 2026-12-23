@@ -280,6 +280,10 @@ end
 
   def test_what_a_run_writes_does_not_end_the_reuse
     npm_project do
+      write("web/node_modules/.bin/tool")
+      commit("lib/index.js")
+      File.symlink("lib", File.join(@repo, "link"))
+      commit("c.js")
       assert npm_test_ran?(during: -> { write("coverage/index.html") })
       refute npm_test_ran?
     end
@@ -290,6 +294,9 @@ end
     { "skip-worktree" => -> { git("update-index", "--skip-worktree", "a.js") }, "assume-unchanged" => -> { git("update-index", "--assume-unchanged", "a.js") },
       "a submodule" => -> { git("update-index", "--add", "--cacheinfo", "160000,#{git('rev-parse', 'HEAD')},sub") && git("commit", "-qm", "sub") && Dir.mkdir(File.join(@repo, "sub")) },
       "no install record" => -> { File.delete(File.join(@repo, "node_modules", ".package-lock.json")) },
+      "a separate install without a record" => -> { write("web/node_modules/x/index.js") && commit("web/package-lock.json") },
+      "an ignored link to a folder" => -> { File.symlink(@store, File.join(@repo, "shared.local")) },
+      "a tracked link to a folder elsewhere" => -> { File.symlink(@store, File.join(@repo, "shared")) && commit("b.js") },
       "a test filter" => -> { ENV["TEST"] = "one" } }.each do |what, hide|
       teardown
       setup
