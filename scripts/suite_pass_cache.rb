@@ -26,7 +26,9 @@ module SuitePassCache
   # pass is reused for a day at most, and only while nothing below has changed
   # (see project_key). What cannot be checked is never reused.
   PROJECT_MAX_AGE = 24 * 3600
-  PROJECT_VARS = %w[NODE_ENV NODE_OPTIONS CI DATABASE_URL].freeze
+  # Every variable counts except these, which say where and in which session a
+  # command runs: the shell's own, the terminal's, the agent's and the queue's.
+  IGNORED_VARS = /\A(?:PWD|OLDPWD|SHLVL|_|TERM\w*|TMPDIR|CLAUDE\w*|CF_QUEUE_\w+|CF_SUITE_\w+)\z/
   INSTALL_RECORDS = %w[.package-lock.json .modules.yaml .yarn-state.yml .yarn-integrity].freeze
   LOCKFILES = %w[package-lock.json npm-shrinkwrap.json pnpm-lock.yaml yarn.lock bun.lock bun.lockb].freeze
   # Ignored folders and files a test run writes and does not read back as input.
@@ -67,7 +69,7 @@ module SuitePassCache
 
     versions = [ 'node', command.split.first ].uniq.map { |tool| version(root, tool) or return }
     ignored = ignored_state(root) or return
-    vars = PROJECT_VARS.map { |name| ENV.fetch(name, nil) }
+    vars = ENV.to_h.reject { |name, _value| name.match?(IGNORED_VARS) }.sort
     Digest::SHA256.hexdigest([ 'project', tree, command, versions, ignored, vars ].inspect)
   rescue SystemCallError
     nil

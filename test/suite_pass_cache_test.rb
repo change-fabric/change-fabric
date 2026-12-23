@@ -239,7 +239,7 @@ end
 
   # Each change alone must force a real run.
   def test_what_ends_the_reuse_of_a_project_pass
-    names = %w[NODE_FAKE NPM_FAKE] + SuitePassCache::PROJECT_VARS
+    names = %w[NODE_FAKE NPM_FAKE NODE_ENV TZ SOME_FEATURE_FLAG]
     saved = ENV.to_h.slice(*names)
     npm_project do
       changes = {
@@ -250,7 +250,7 @@ end
         "a clock set back" => -> { Dir.glob(File.join(@store, "*")).each { |path| File.utime(Time.now, Time.now + 600, path) } }
       }
       SuitePassCache::INSTALL_RECORDS.each { |record| changes["installed packages, #{record}"] = -> { write("node_modules/#{record}") } }
-      SuitePassCache::PROJECT_VARS.each { |name| changes["the variable #{name}"] = -> { ENV[name] = "changed" } }
+      %w[NODE_ENV TZ SOME_FEATURE_FLAG].each { |name| changes["the variable #{name}"] = -> { ENV[name] = "changed" } }
       npm_test_ran?
       changes.each do |what, change|
         refute npm_test_ran?, "before: #{what}"
@@ -287,6 +287,31 @@ end
       assert npm_test_ran?(during: -> { write("coverage/index.html") })
       refute npm_test_ran?
     end
+  end
+
+  def test_the_shells_and_the_sessions_own_variables_do_not_count
+    names = %w[SHLVL OLDPWD TERM_SESSION_ID TMPDIR CLAUDE_CODE_SESSION_ID CF_QUEUE_SLOT]
+    saved = ENV.to_h.slice(*names)
+    npm_project do
+      key = -> { SuitePassCache.project_key(@repo, head_tree, "npm test") }
+      before = key.call
+      names.each do |name|
+        ENV[name] = name == "TMPDIR" ? @store : "changed"
+        assert_equal before, key.call, name
+      end
+    end
+  ensure
+    names.each { |name| ENV[name] = saved[name] }
+  end
+
+  def test_a_marker_holds_no_variable
+    ENV["SOME_FEATURE_FLAG"] = "very-private"
+    npm_project { npm_test_ran? }
+    markers = Dir.glob(File.join(@store, "*")).select { |path| File.file?(path) }
+    assert_equal 1, markers.size
+    refute_match(/SOME_FEATURE|very-private/, markers.first + File.read(markers.first))
+  ensure
+    ENV.delete("SOME_FEATURE_FLAG")
   end
 
   # Each of these hides a difference from git's own diff, or cannot be checked.
