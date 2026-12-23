@@ -641,13 +641,13 @@ class SuiteLockTest < Minitest::Test
 
   def job(project, seq, state: "waiting", kind: "docker", mem: 2000, cpus: 1, **data)
     now = Time.now.to_f
-    SuiteLock::Job.new(path: format("%012d-1", seq), data: { "state" => state, "kind" => kind, "project" => project, "mem_mb" => mem, "cpus" => cpus, "cancels" => 0,
+    SuiteLock::Job.new(path: format("%012d-1", seq), data: { "state" => state, "kind" => kind, "project" => project, "mem_mb" => mem, "cpus" => cpus, "cancels" => 0, "ranked" => true,
                                                              "queued_at" => now, "seen_at" => now, "started_at" => now + seq }.merge(data.transform_keys(&:to_s)))
   end
 
-  def line(running, waiting, goal: %w[g], last: {})
-    pinned = QueueGoal::Goal.new(name: "ship it", repos: goal.map { |id| { "path" => id, "id" => id } })
-    SuiteLock::Line.new(running, waiting, last: last, goal: pinned, capacity: { mem_mb: 8000, cpus: 6 }, now: Time.now.to_f)
+  def line(running, waiting, goal: %w[g], goals: { "ship it" => goal }, last: {})
+    pinned = goals.map { |name, ids| QueueGoal::Goal.new(name: name, repos: ids.map { |id| { "path" => id, "id" => id } }) }
+    SuiteLock::Line.new(running, waiting, last: last, goals: pinned, capacity: { mem_mb: 8000, cpus: 6 }, now: Time.now.to_f)
   end
 
   def seqs(jobs) = jobs.map(&:seq)
@@ -661,7 +661,7 @@ class SuiteLockTest < Minitest::Test
     full = [ job("x", 1, state: "running", mem: 5000) ]
     small = job("a", 2, mem: 100)
     assert_nil line(full, [ small ]).why(small), "without a goal job waiting, others start"
-    assert_match(/turn of docker for g \(pinned goal\)/, line(full, [ small, job("g", 3, mem: 4000) ]).why(small))
+    assert_match(/turn of docker for g \(pinned goal ship it\)/, line(full, [ small, job("g", 3, mem: 4000) ]).why(small))
   end
 
   def test_nothing_is_stopped_when_there_is_room_for_both
@@ -699,6 +699,58 @@ class SuiteLockTest < Minitest::Test
     assert_empty line([ job("g", 1, state: "running", restartable: true) ], [ mine ]).victims(mine), "the goal's own job"
     other = job("b", 9, mem: 7000)
     assert_empty line([ job("a", 1, state: "running", restartable: true) ], [ other ]).victims(other), "for a job outside the goal"
+  end
+
+  RANKED = { "one" => %w[p1], "two" => %w[p2], "three" => %w[p3], "four" => %w[p4] }.freeze
+
+  def test_a_higher_goal_goes_before_a_lower_one
+    waiting = [ job("x", 1), job("p3", 2), job("p1", 3), job("p2", 4), job("p1", 5) ]
+    ranked = line([], waiting, goals: RANKED, last: { "p1" => 9 })
+    assert_equal [ 3, 5, 4, 2, 1 ], seqs(ranked.order)
+    full = [ job("x", 9, state: "running", mem: 5000) ]
+    small = job("p2", 1, mem: 100)
+    assert_match(/turn of docker for p1 \(pinned goal one\)/, line(full, [ small, job("p1", 2, mem: 4000) ], goals: RANKED).why(small))
+    small = job("p1", 1, mem: 100)
+    assert_nil line(full, [ small, job("p2", 2, mem: 4000) ], goals: RANKED).why(small), "a lower goal holds nothing above it back"
+  end
+
+  def test_a_goal_stops_only_lower_jobs_and_the_lowest_first
+    running = %w[p2 p4 p3].map.with_index(1) { |project, seq| job(project, seq, state: "running", mem: 2500, restartable: true) }
+    stopped = ->(mine) { line(running, [ mine ], goals: RANKED).victims(mine).map(&:project) }
+    assert_equal %w[p4], stopped.call(job("p1", 9, mem: 2500))
+    assert_equal %w[p3 p4], stopped.call(job("p1", 9, mem: 5000)).sort
+    assert_equal %w[p4], stopped.call(job("p3", 9, mem: 2500))
+    assert_empty stopped.call(job("p3", 9, mem: 5000)), "that would need a higher goal's job to stop"
+    assert_empty stopped.call(job("p4", 9, mem: 2500))
+    assert_empty stopped.call(job("x", 9, mem: 2500))
+  end
+
+  # Of several sets that make enough room, the one that spares higher goals.
+  def test_a_higher_goals_job_is_spared_when_a_lower_one_will_do
+    running = [ job("p4", 1, state: "running", mem: 1000), job("p3", 2, state: "running", mem: 1000), job("p2", 3, state: "running", mem: 5000) ]
+    running.each { |other| other.data["restartable"] = true }
+    mine = job("p1", 9, mem: 6500)
+    assert_equal %w[p2 p4], line(running, [ mine ], goals: RANKED).victims(mine).map(&:project).sort
+  end
+
+  def test_a_low_job_is_stopped_twice_at_most_however_many_goals_arrive
+    low = job("p4", 1, state: "running", mem: 6000, restartable: true)
+    stops = %w[p3 p2 p1].map do |project|
+      mine = job(project, 9, mem: 4000)
+      chosen = line([ low ], [ mine ], goals: RANKED).victims(mine)
+      low.data["cancels"] += chosen.size
+      chosen.size
+    end
+    assert_equal [ 1, 1, 0 ], stops
+    assert_match(/pinned goal four; stopped 2 times already, so it runs to the end/, line([ low ], [], goals: RANKED).standing(low))
+  end
+
+  def test_the_status_says_which_goal_may_stop_a_job
+    says = ->(project, **data) { line([], [], goals: RANKED).standing(job(project, 1, state: "running", **data)) }
+    assert_equal "pinned goal one; runs to the end", says.call("p1", restartable: true)
+    assert_equal "pinned goal two; a higher goal may stop it", says.call("p2", restartable: true)
+    assert_equal "a pinned goal may stop it", says.call("x", restartable: true)
+    assert_equal "pinned goal two; runs to the end", says.call("p2")
   end
 
   # Starts `command` as a restartable job of an ordinary repo.
@@ -905,10 +957,10 @@ class SuiteLockTest < Minitest::Test
     assert_empty line(running, [ first, second ]).victims(second)
   end
 
-  def test_nothing_is_stopped_while_a_toolkit_without_goals_waits
+  def test_nothing_is_stopped_while_a_toolkit_without_ranked_goals_waits
     running = [ job("a", 1, state: "running", mem: 7000, restartable: true) ]
     mine, old = job("g", 9), job("b", 8)
-    old.data.delete("cancels")
+    old.data.delete("ranked")
     assert_empty line(running, [ mine, old ]).victims(mine)
     old.data["seen_at"] = Time.now.to_f - 3600
     assert_equal [ 1 ], seqs(line(running, [ mine, old ]).victims(mine)), "one that hangs does not count"
@@ -969,8 +1021,8 @@ class SuiteLockTest < Minitest::Test
                         "sh", "-c", "echo > #{ready}; exec sleep 20", chdir: goal, err: File::NULL)
     sleep 0.02 until File.exist?(ready)
     shown, = Open3.capture2(account.call("two"), RbConfig.ruby, queue)
-    assert_match(/Pinned goal: ship it/, shown)
-    assert_match(/scan for goal \(pid #{pid}, .*; pinned goal$/, shown)
+    assert_match(/Pinned goal 1: ship it/, shown)
+    assert_match(/scan for goal \(pid #{pid}, .*; pinned goal ship it; runs to the end$/, shown)
     assert_empty Dir.glob(File.join(home, "{one,two}", "**", "*")), "nothing is kept in an account's folder"
   ensure
     Process.kill("TERM", pid) && Process.wait(pid) if pid
@@ -984,14 +1036,69 @@ class SuiteLockTest < Minitest::Test
   def test_the_goal_is_set_shown_and_cleared
     a, b = repo("a"), repo("b")
     assert_equal 0, queue_cli("goal", "set", "ship it", a, b, File.join(a, ".")).first
-    assert_match(%r{Pinned goal: ship it \(.*/a, .*/b\), pinned 20}, queue_cli("goal").last)
-    assert_equal 2, QueueGoal.current.repos.size
+    assert_match(%r{Pinned goal 1: ship it \(.*/a, .*/b\), pinned 20}, queue_cli("goal").last)
+    assert_equal 2, QueueGoal.all.first.repos.size
     assert_match(/No pinned goal/, queue_cli("goal", "clear").last)
-    assert_nil QueueGoal.current
+    assert_empty QueueGoal.all
     status, text = queue_cli("goal", "set", "typo", File.join(@dir, "missing"))
     assert_equal 2, status
     assert_match(/not in a git repo/, text)
     assert_equal 2, queue_cli("nonsense").first
+  end
+
+  def test_goals_are_added_ordered_and_removed
+    a, b, c = repo("a"), repo("b"), repo("c")
+    names = -> { QueueGoal.all.map(&:name) }
+    { "one" => a, "two" => b, "three" => c }.each { |name, path| assert_equal 0, queue_cli("goal", "add", name, path).first }
+    assert_equal %w[one two three], names.call
+    assert_equal 0, queue_cli("goal", "add", "two", b, c).first
+    assert_equal [ %w[one two three], 2 ], [ names.call, QueueGoal.all[1].repos.size ]
+    assert_match(/Pinned goal 1: three .*\nPinned goal 2: one .*\nPinned goal 3: two /, queue_cli("goal", "order", "three").last)
+    [ %w[order nope], %w[clear nope] ].each do |args|
+      status, text = queue_cli("goal", *args)
+      assert_equal 2, status
+      assert_match(/no pinned goal is named nope/, text)
+    end
+    assert_equal 0, queue_cli("goal", "clear", "one").first
+    assert_equal %w[three two], names.call
+    assert_equal 0, queue_cli("goal", "set", "only", a).first
+    assert_equal %w[only], names.call
+  end
+
+  def test_goals_added_at_the_same_moment_are_all_kept
+    paths = Array.new(8) { |i| repo("r#{i}") }
+    queue = File.join(File.dirname(SCRIPT), "machine_queue.rb")
+    pids = paths.map.with_index { |path, i| Process.spawn(RbConfig.ruby, queue, "goal", "add", "g#{i}", path, out: File::NULL) }
+    assert(pids.all? { |pid| Process.wait2(pid).last.success? })
+    assert_equal Array.new(8) { |i| "g#{i}" }, QueueGoal.all.map(&:name).sort
+  end
+
+  def test_a_damaged_entry_costs_no_other_goal
+    a, b = repo("a"), repo("b")
+    QueueGoal.set("one", [ a ])
+    QueueGoal.add("two", [ b ])
+    data = JSON.parse(File.read(QueueGoal.path))
+    goals = data["goals"]
+    [ data.merge("goals" => [ goals[0], { "name" => "bad" }, goals[1] ]), data.merge("version" => 2) ].each_with_index do |damaged, i|
+      File.write(QueueGoal.path, text = JSON.generate(damaged))
+      assert_equal i.zero? ? %w[one two] : [], QueueGoal.all.map(&:name)
+      [ [ "add", "three", a ], %w[order two], %w[clear two] ].each do |args|
+        status, said = queue_cli("goal", *args)
+        assert_equal 2, status
+        assert_match(/this version cannot read/, said)
+        assert_equal text, File.read(QueueGoal.path), "an edit that cannot read it all changes nothing"
+      end
+    end
+    assert_equal 0, queue_cli("goal", "set", "one", a).first
+    assert_equal %w[one], QueueGoal.all.map(&:name)
+  end
+
+  def test_a_goals_name_is_found_as_it_was_typed
+    odd = "caf\xC3"
+    [ " spaced ", odd ].each { |name| assert_equal 0, queue_cli("goal", "add", name, repo("a")).first }
+    assert_equal [ "caf?", "spaced" ], queue_cli("goal", "order", odd).then { QueueGoal.all.map(&:name) }
+    [ " spaced ", odd ].each { |name| assert_equal 0, queue_cli("goal", "clear", name).first }
+    assert_empty QueueGoal.all
   end
 
   def test_the_order_says_who_pinned_the_goal
@@ -1012,7 +1119,7 @@ class SuiteLockTest < Minitest::Test
     data = JSON.parse(File.read(QueueGoal.path))
     [ JSON.generate(data.merge("version" => 2)), "{", "[]", '{"version":1,"goals":[{}]}' ].each do |text|
       File.write(QueueGoal.path, text)
-      assert_nil QueueGoal.current, text
+      assert_empty QueueGoal.all, text
     end
   end
 
@@ -1024,7 +1131,7 @@ class SuiteLockTest < Minitest::Test
     pids = [ waiter("x", log, root: "/wt/other"), waiter("y", log, root: goal) ]
     text = queue_cli.last
     assert_match(/Running:\n  suite for holder .*3072 MB, 3 cores; runs to the end/, text)
-    assert_match(/1\. suite for goal .*; pinned goal; running: suite for holder/, text)
+    assert_match(/1\. suite for goal .*; pinned goal ship it; running: suite for holder/, text)
     assert_match(/2\. suite for other .*it is the turn of suite for goal|2\. suite for other .*running: suite/, text)
   ensure
     (pids || []).each { |pid| Process.kill("KILL", pid) && Process.wait(pid) }

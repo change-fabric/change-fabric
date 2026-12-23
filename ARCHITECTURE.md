@@ -130,8 +130,8 @@ runs, full `rake test` runs and any command given a size (`--name`). Jobs run si
 by side up to half of the smaller of host and Docker VM memory and all cores but two
 (`CF_QUEUE_MEM_MB`, `CF_QUEUE_CPUS`), unless memory is critical, short or swapping.
 Projects take turns; suites never overlap. `scripts/machine_queue.rb` shows the
-order and pins a goal (`QueueGoal`): its repos' jobs go first and may stop the
-newest restartable job when they do not fit, which starts over later. A job file in
+order and pins goals by rank (`QueueGoal`): their repos' jobs go first and may stop a
+lower restartable job when they do not fit, which starts over later. A job file in
 `~/.claude/cf/state/jobs/` is under `File#flock`, freed by the kernel on a crash;
 work started inside a job never queues. A queue that breaks warns and runs the job.
 With `CI` set there is none. A waiter gives up after 7200s

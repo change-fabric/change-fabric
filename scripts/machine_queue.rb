@@ -3,16 +3,19 @@
 
 require_relative 'suite_lock'
 
-# Shows this machine's queue (SuiteLock) and pins the goal it serves first.
+# Shows this machine's queue (SuiteLock) and pins the goals it serves first.
 module MachineQueue
   USAGE = <<~TEXT
     machine_queue.rb                          show who is running, who is next, and why
-    machine_queue.rb goal                     show the pinned goal
-    machine_queue.rb goal set NAME REPO...    pin a goal; REPO is a path in each repo it covers
-    machine_queue.rb goal clear               unpin it; projects take turns again
+    machine_queue.rb goal                     show the pinned goals, highest first
+    machine_queue.rb goal set NAME REPO...    pin only this goal; REPO is a path in each repo it covers
+    machine_queue.rb goal add NAME REPO...    pin it below the others, or change its repos
+    machine_queue.rb goal order NAME...       put these first, in this order
+    machine_queue.rb goal clear [NAME]        unpin all, or one; without a goal projects take turns
 
-    A pinned goal can stop other projects' jobs. An agent pins or clears one only
-    when the user asked for it. The pin records who set it, from where and when.
+    A pinned goal can stop the jobs of lower goals and other projects. An agent
+    changes the goals only when the user asked for it. Each pin records who set
+    it, from where and when.
 
     To queue any heavy command, not only containers, say what it needs:
       suite_lock.rb --name "ios tests" --mem-mb 6000 --cpus 4 --restartable -- \\
@@ -26,11 +29,14 @@ module MachineQueue
   def main(argv, out: $stdout, err: $stderr)
     case argv
     in [] | [ 'status' ] then status(out)
-    in [ 'goal' ] | [ 'goal', 'show' ] then out.puts(goal_line(QueueGoal.current))
+    in [ 'goal' ] | [ 'goal', 'show' ] then out.puts(goal_lines(QueueGoal.all))
     in [ 'goal', 'clear' ]
       QueueGoal.clear
-      out.puts(goal_line(nil))
-    in [ 'goal', 'set', name, *paths ] then out.puts(goal_line(QueueGoal.set(name, paths)))
+      out.puts(goal_lines([]))
+    in [ 'goal', 'clear', name ] then out.puts(goal_lines(QueueGoal.remove(name)))
+    in [ 'goal', 'set', name, *paths ] then out.puts(goal_lines(QueueGoal.set(name, paths)))
+    in [ 'goal', 'add', name, *paths ] then out.puts(goal_lines(QueueGoal.add(name, paths)))
+    in [ 'goal', 'order', _, *_ ] then out.puts(goal_lines(QueueGoal.order(argv.drop(2))))
     in [ '--help' | '-h' | 'help' ] then out.puts(USAGE)
     else
       err.puts(USAGE)
@@ -42,12 +48,16 @@ module MachineQueue
     2
   end
 
-  def goal_line(goal) = goal ? "Pinned goal: #{goal.name} (#{goal.paths.join(', ')}), #{goal.origin}" : 'No pinned goal: projects take turns.'
+  def goal_lines(goals)
+    return [ 'No pinned goal: projects take turns.' ] if goals.empty?
+
+    goals.map.with_index(1) { |goal, rank| "Pinned goal #{rank}: #{goal.name} (#{goal.paths.join(', ')}), #{goal.origin}" }
+  end
 
   def status(out, health: SuiteLock::Health.new)
     capacity = SuiteLock::Capacity.read
     line = SuiteLock::Store.locked { SuiteLock::Line.read(capacity) }
-    out.puts(goal_line(line.goal))
+    out.puts(goal_lines(line.goals))
     out.puts("In use: #{line.running.sum(&:mem_mb).round} of #{capacity[:mem_mb].round} MB, #{line.running.sum(&:cpus).round} of #{capacity[:cpus]} cores")
     problem = line.order.any? && health.problem
     out.puts("Machine: #{problem}; that holds waiting jobs back for now") if problem

@@ -61,7 +61,8 @@ class ChangeRunTest < Minitest::Test
     run.define_singleton_method(:scheduled_lane) { |_config, name| ChangeConfig::LaneConfig.new(name, configs[name] || {}, dir) }
     allowed = false
     seen = []
-    run.define_singleton_method(:run_lane) { |name, *| (seen << name if allowed) && nil || [ [], nil ] }
+    ran = @ran = []
+    run.define_singleton_method(:run_lane) { |name, *| (ran << name) && (seen << name if allowed) && nil || [ [], nil ] }
     original = SuiteLock.method(:restartable)
     SuiteLock.define_singleton_method(:restartable) { |&block| (allowed = true) && block.call.tap { allowed = false } }
     run.send(:execute, nil, lanes, ctx, restartable: restartable)
@@ -70,18 +71,24 @@ class ChangeRunTest < Minitest::Test
     SuiteLock.define_singleton_method(:restartable, original) if original
   end
 
-  # Starting over repeats every lane that already ran, so one that may have
-  # changed the server's data ends the stopping for itself and all after it.
-  def test_no_lane_is_stopped_once_one_ran_that_must_not_run_twice
+  # Starting over repeats every lane that already ran, so those that may have
+  # changed the server's data go last, and from the first of them on nothing is
+  # stopped. The order is the same without goals, or k6 would measure
+  # differently with them.
+  def test_lanes_that_must_not_run_twice_go_last_and_are_never_stopped
     reading = %w[k6 a11y zap browserless]
-    assert_equal reading, stoppable(reading)
-    assert_empty stoppable(reading, restartable: false)
-    assert_equal reading, stoppable(reading + %w[command])
-    assert_equal %w[zap], stoppable(%w[zap command a11y])
-    assert_empty stoppable(reading, { "k6" => { "script" => "load.js" } })
-    assert_equal %w[k6 a11y], stoppable(reading, { "zap" => { "mode" => "full" } })
     clicks = { "routes" => [ "/", { "path" => "/menu", "states" => [ { "name" => "open" } ] } ] }
-    assert_equal %w[a11y], stoppable(%w[a11y browserless zap], { "browserless" => clicks })
+    own = { "k6" => { "script" => "load.js" } }
+    [ [ reading, {}, reading, [] ],
+      [ reading + %w[command], {}, reading, %w[command] ],
+      [ reading + %w[command], own, %w[a11y zap browserless], %w[k6 command] ],
+      [ reading, { "zap" => { "mode" => "full" } }, %w[k6 a11y browserless], %w[zap] ],
+      [ reading, { "browserless" => clicks }, %w[k6 a11y zap], %w[browserless] ] ].each do |lanes, configs, first, last|
+      assert_equal first, stoppable(lanes, configs)
+      assert_equal first + last, @ran
+      assert_empty stoppable(lanes, configs, restartable: false)
+      assert_equal first + last, @ran
+    end
   end
 
   def test_test_cases_are_stopped_only_when_each_selected_one_may_run_again
@@ -91,11 +98,11 @@ class ChangeRunTest < Minitest::Test
       lanes = %w[k6 testcases zap]
       config = { "suites" => [ "a.yml" ] }
       check = ->(extra = {}, ctx = Ctx.new) { stoppable(lanes, { "testcases" => config.merge(extra) }, ctx: ctx, dir: dir) }
-      assert_equal %w[k6], check.call
-      assert_equal lanes, check.call({}, Ctx.new(nil, nil, [ "a/reads" ]))
-      assert_equal %w[k6], check.call({ "mode" => "playwright" }, Ctx.new(nil, nil, [ "a/reads" ]))
+      assert_equal %w[k6 zap], check.call
+      assert_equal %w[k6 testcases zap], check.call({}, Ctx.new(nil, nil, [ "a/reads" ]))
+      assert_equal %w[k6 zap], check.call({ "mode" => "playwright" }, Ctx.new(nil, nil, [ "a/reads" ]))
       File.write(File.join(dir, "b.yml"), "suite: [")
-      assert_equal %w[k6], check.call({ "suites" => [ "*.yml" ] }, Ctx.new(nil, nil, [ "a/reads" ])), "a suite that does not load"
+      assert_equal %w[k6 zap], check.call({ "suites" => [ "*.yml" ] }, Ctx.new(nil, nil, [ "a/reads" ])), "a suite that does not load"
     end
   end
 

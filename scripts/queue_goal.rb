@@ -4,14 +4,15 @@ require 'fileutils'
 require 'json'
 require 'open3'
 
-# The goal this machine works on first (see SuiteLock): a name and the repos
-# it covers. One file per machine user, outside any Claude account's folder, so
+# The goals this machine works on first, highest first (see SuiteLock): each a
+# name and the repos it covers. One file per machine user, outside any Claude account's folder, so
 # two accounts of the same person share it.
 #
 #   { "version": 1, "goals": [ { "name", "repos": [ { "path", "id" } ], "set_at", "set_by" } ] }
 #
-# `goals` is a list so more can be added later; today only the first is used. A
-# file of another version is ignored: without a goal the queue takes turns.
+# The queue ignores a file of another version and an entry it cannot read:
+# without a goal it takes turns. An edit refuses both, so it never drops a goal
+# unseen; `set` and `clear` replace them.
 module QueueGoal
   VERSION = 1
   DEFAULT_DIR = File.join(Dir.home, '.local', 'share', 'change-fabric', 'queue')
@@ -34,29 +35,86 @@ module QueueGoal
 
   def path = File.join(ENV.fetch('CF_SUITE_LOCK_DIR', DEFAULT_DIR), 'goal.json')
 
-  def current
-    data = JSON.parse(File.read(path))
-    goal = data['goals'].first if data['version'] == VERSION
-    return unless goal
+  def all = entries.compact
 
-    Goal.new(name: String(goal.fetch('name')), repos: goal.fetch('repos').map { |repo| { 'path' => String(repo['path']), 'id' => String(repo.fetch('id')) } },
-             set_at: goal['set_at'], set_by: goal['set_by'].is_a?(Hash) ? goal['set_by'] : nil)
-  rescue SystemCallError, JSON::ParserError, KeyError, NoMethodError, TypeError
+  # One goal per entry, nil for one that cannot be read.
+  def entries
+    data = JSON.parse(File.read(path))
+    return [ nil ] unless data['version'] == VERSION
+
+    data['goals'].map { |entry| read(entry) }
+  rescue Errno::ENOENT
+    []
+  rescue SystemCallError, JSON::ParserError, NoMethodError, TypeError
+    [ nil ]
+  end
+
+  def read(entry)
+    Goal.new(name: String(entry.fetch('name')), repos: entry.fetch('repos').map { |repo| { 'path' => String(repo['path']), 'id' => String(repo.fetch('id')) } },
+             set_at: entry['set_at'], set_by: entry['set_by'].is_a?(Hash) ? entry['set_by'] : nil)
+  rescue KeyError, NoMethodError, TypeError
     nil
   end
 
-  # Every path must be in a git repo, so that a typo cannot pin nothing.
+  # One edit at a time, or two at once would lose a goal.
+  def edit
+    FileUtils.mkdir_p(File.dirname(path))
+    File.open("#{path}.lock", File::RDWR | File::CREAT, 0o644) do |lock|
+      lock.flock(File::LOCK_EX)
+      yield
+    end
+  end
+
+  def change
+    edit do
+      goals = entries
+      raise Invalid, "#{path} has something this version cannot read; `goal set` or `goal clear` replaces it" if goals.include?(nil)
+
+      save(yield(goals))
+    end
+  end
+
+  # Pins this goal alone.
   def set(name, paths)
-    raise Invalid, 'a goal needs a name' if name.to_s.strip.empty?
+    goal = build(name, paths)
+    edit { save([ goal ]) }
+  end
+
+  # Pins it below the others, or in its place when the name is pinned already.
+  def add(name, paths)
+    goal = build(name, paths)
+    change do |goals|
+      at = goals.index { |other| other.name == goal.name } || goals.size
+      goals[at] = goal
+      goals
+    end
+  end
+
+  # The named goals first, in this order; the rest keep theirs, below.
+  def order(names)
+    change do |goals|
+      first = names.map { |name| find(goals, name) }.uniq
+      first + (goals - first)
+    end
+  end
+
+  def remove(name) = change { |goals| goals - [ find(goals, name) ] }
+
+  def find(goals, name) = goals.find { |goal| goal.name == clean(name) } || raise(Invalid, "no pinned goal is named #{clean(name)}")
+
+  def clean(name) = name.to_s.scrub('?').strip
+
+  # Every path must be in a git repo, so that a typo cannot pin nothing.
+  def build(name, paths)
+    raise Invalid, 'a goal needs a name' if clean(name).empty?
     raise Invalid, 'a goal needs at least one repo path' if paths.empty?
 
     repos = paths.map { |given| { 'path' => File.expand_path(given), 'id' => repo_id(given) || raise(Invalid, "not in a git repo: #{given}") } }
-    save('version' => VERSION, 'goals' => [ { 'name' => name.strip, 'repos' => repos.uniq { |repo| repo['id'] }, 'set_at' => Time.now.to_i,
-                                                'set_by' => { 'session' => ENV.fetch('CLAUDE_CODE_SESSION_ID', nil), 'folder' => Dir.pwd } } ])
-    current
+    Goal.new(name: clean(name), repos: repos.uniq { |repo| repo['id'] }, set_at: Time.now.to_i,
+             set_by: { 'session' => ENV.fetch('CLAUDE_CODE_SESSION_ID', nil), 'folder' => Dir.pwd })
   end
 
-  def clear = FileUtils.rm_f(path)
+  def clear = edit { FileUtils.rm_f(path) }
 
   # A repo's git dir, which all its worktrees share, or nil outside a repo.
   def repo_id(root)
@@ -66,10 +124,12 @@ module QueueGoal
     nil
   end
 
-  def save(data)
+  def save(goals)
+    data = { 'version' => VERSION, 'goals' => goals.map { |goal| goal.to_h.transform_keys(&:to_s) } }
     FileUtils.mkdir_p(File.dirname(path))
     temp = "#{path}.#{Process.pid}"
     File.write(temp, "#{JSON.pretty_generate(data)}\n")
     File.rename(temp, path)
+    goals
   end
 end
