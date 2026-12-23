@@ -17,7 +17,7 @@ require_relative 'queue_goal'
 #   ruby scripts/suite_lock.rb [--max-wait SECONDS] -- COMMAND...   (a full suite)
 #   ruby scripts/suite_lock.rb --name NAME --mem-mb N --cpus N [--restartable] -- COMMAND...
 #
-# `machine_queue.rb` shows the order and pins the goal that goes first.
+# `machine_queue.rb` shows the order and pins the goals that go first.
 #
 # Exit status is the command's, or 75 when the wait exceeded the maximum.
 # Callers check the suite-pass cache BEFORE queueing, so a cached pass never
@@ -37,10 +37,11 @@ require_relative 'queue_goal'
 # first), then arrival order inside a project. A job that does not fit lets
 # smaller ones pass until it has waited HOLD_LINE_SECONDS; then nothing passes.
 #
-# Jobs of the pinned goal (QueueGoal) come before all others, and nothing else
-# starts while one waits. When one does not fit, the newest other jobs that make
-# room for it are stopped and queued again (see `restartable`), only when that
-# is enough to let it start, and each job at most MAX_CANCELS times.
+# Jobs of the pinned goals (QueueGoal) come before all others, the highest goal
+# first, and nothing lower starts while one waits. When one does not fit, lower
+# jobs that make room for it are stopped and queued again (see `restartable`),
+# only when that is enough to let it start, and each job at most MAX_CANCELS
+# times, whatever goals it was stopped for.
 #
 # Locks are always taken in the order queue, then ChangeBootLock's port.
 # CI runs one job per machine, so with CI set there is no queue.
@@ -207,21 +208,24 @@ module SuiteLock
   # The queue at one moment: who goes next, who has to wait for what, and who
   # is stopped for the goal. Read under the store's lock; changes nothing.
   class Line
-    attr_reader :running, :goal
+    attr_reader :running, :goals
 
     def self.read(capacity, now: Time.now.to_f)
       running, waiting = Store.jobs(now: now).partition(&:running?)
       running += [ SuiteLock.outside_suite ].compact if running.none? { |job| job.kind == 'suite' }
-      new(running, waiting, last: Store.turns['last'] || {}, goal: QueueGoal.current, capacity: capacity, now: now)
+      new(running, waiting, last: Store.turns['last'] || {}, goals: QueueGoal.all, capacity: capacity, now: now)
     end
 
-    def initialize(running, waiting, last:, goal:, capacity:, now:)
-      @running, @waiting, @last, @goal, @capacity, @now = running, waiting, last, goal, capacity, now
+    def initialize(running, waiting, last:, goals:, capacity:, now:)
+      @running, @waiting, @last, @goals, @capacity, @now = running, waiting, last, goals, capacity, now
     end
 
-    def goal?(job) = !@goal.nil? && @goal.covers?(job.project)
+    def goal_of(job) = @goals.find { |goal| goal.covers?(job.project) }
 
-    def order = @order ||= @waiting.sort_by { |job| [ goal?(job) ? 0 : 1, @last[job.project].to_f, job.seq ] }
+    # 0 for the highest goal; a job of no goal comes after all of them.
+    def rank(job) = @goals.index(goal_of(job)) || @goals.size
+
+    def order = @order ||= @waiting.sort_by { |job| [ rank(job), @last[job.project].to_f, job.seq ] }
 
     def fits?(job, running = @running) = !over_budget?(job, running) && !(job.kind == 'suite' && running.any? { |other| other.kind == 'suite' })
 
@@ -233,53 +237,61 @@ module SuiteLock
     # The waiting job `mine` may not pass, or nil.
     def ahead(mine)
       order.take_while { |job| job.path != mine.path }.reject { |job| job.stale?(@now) }.find do |job|
-        fits?(job) || (goal?(job) && !goal?(mine)) || (over_budget?(job) && job.waited(@now) >= HOLD_LINE_SECONDS)
+        fits?(job) || rank(job) < rank(mine) || (over_budget?(job) && job.waited(@now) >= HOLD_LINE_SECONDS)
       end
     end
 
     # Why `mine` cannot start now, or nil when it can.
     def why(mine)
       other = ahead(mine)
-      return [ "it is the turn of #{other.label}#{' (pinned goal)' if goal?(other)}, waiting since #{other.queued_clock}", running_line ].compact.join('; ') if other
+      return [ "it is the turn of #{other.label}#{" (#{goal_label(other)})" if goal_of(other)}, waiting since #{other.queued_clock}", running_line ].compact.join('; ') if other
 
       running_line unless fits?(mine)
     end
 
-    # The jobs to stop so that `mine` can start: newest first, none that does
-    # not help, and none at all when stopping every one would not be enough.
+    # The jobs to stop so that `mine` can start: the lowest goal's first, then
+    # the newest, none that does not help, and none at all when stopping every
+    # one would not be enough.
     def victims(mine)
-      return [] unless goal?(mine) && ahead(mine).nil?
-      # A toolkit from before goals ignores them and would take the room.
-      return [] if @waiting.any? { |job| !job.data.key?('cancels') && !job.stale?(@now) }
+      return [] unless goal_of(mine) && ahead(mine).nil?
+      # A toolkit from before ranked goals would take the room for its own job.
+      return [] if @waiting.any? { |job| !job.data.key?('ranked') && !job.stale?(@now) }
 
       staying = @running.reject(&:stopping?)
       return [] if fits?(mine, staying)
 
       chosen = []
-      staying.select { |job| job.stoppable? && !goal?(job) }.sort_by { |job| -job.data['started_at'].to_f }.each do |job|
+      staying.select { |job| job.stoppable? && rank(job) > rank(mine) }.sort_by { |job| [ -rank(job), -job.data['started_at'].to_f ] }.each do |job|
         chosen << job
         break if fits?(mine, staying - chosen)
       end
       return [] unless fits?(mine, staying - chosen)
 
-      chosen.dup.each { |job| chosen -= [ job ] if fits?(mine, staying - (chosen - [ job ])) }
+      chosen.reverse.each { |job| chosen -= [ job ] if fits?(mine, staying - (chosen - [ job ])) }
       chosen
     end
 
     def running_line = @running.empty? ? nil : "running: #{@running.join(', ')}"
 
-    # What the pinned goal means for a running job.
+    def goal_label(job) = goal_of(job) && "pinned goal #{goal_of(job).name}"
+
+    # What the pinned goals mean for a running job.
     def standing(job)
       return "ran no work yet: waiting for #{job.data['waiting_for']}" if job.data['waiting_for']
       return "stopping for #{job.data['cancel']}" if job.stopping?
-      return 'pinned goal' if goal?(job)
-      return "stopped #{job.cancels} times already, so it runs to the end" if job.cancels >= MAX_CANCELS
 
-      job.stoppable? ? 'a pinned goal may stop it' : 'runs to the end'
+      [ goal_label(job), fate(job) ].compact.join('; ')
+    end
+
+    def fate(job)
+      return "stopped #{job.cancels} times already, so it runs to the end" if job.cancels >= MAX_CANCELS
+      return 'runs to the end' unless job.stoppable? && rank(job).positive?
+
+      goal_of(job) ? 'a higher goal may stop it' : 'a pinned goal may stop it'
     end
 
     def place(job)
-      [ ('pinned goal' if goal?(job)), ("stopped #{job.cancels}x for a goal" if job.cancels.positive?), why(job) || 'next to start' ].compact.join('; ')
+      [ goal_label(job), ("stopped #{job.cancels}x for a goal" if job.cancels.positive?), why(job) || 'next to start' ].compact.join('; ')
     end
   end
 
@@ -620,7 +632,7 @@ module SuiteLock
     def join
       @project = project
       data = { 'state' => 'waiting', 'kind' => @kind, 'pid' => Process.pid, 'root' => @root, 'project' => @project,
-               'mem_mb' => @weight[:mem_mb], 'cpus' => @weight[:cpus], 'cancels' => @cancels, 'queued_at' => Time.now.to_f }
+               'mem_mb' => @weight[:mem_mb], 'cpus' => @weight[:cpus], 'cancels' => @cancels, 'ranked' => true, 'queued_at' => Time.now.to_f }
       Store.locked { @path, @file = Store.add(data) }
     end
 
@@ -651,8 +663,8 @@ module SuiteLock
 
     def make_room(line, mine)
       line.victims(mine).each do |job|
-        Store.update(job.path, 'cancel' => line.goal.name)
-        @out.puts("[queue] stopping #{job} to make room for #{mine.label} (pinned goal #{line.goal.name}); it starts over later")
+        Store.update(job.path, 'cancel' => line.goal_of(mine).name)
+        @out.puts("[queue] stopping #{job} to make room for #{mine.label} (#{line.goal_label(mine)}); it starts over later")
       end
     end
 

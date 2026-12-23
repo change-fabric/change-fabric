@@ -878,16 +878,18 @@ class ChangeRun
   # Returns the lane instances alongside their findings so report_sections
   # can read a lane's own post-run state (today, browserless's per-cell
   # timing) without changing what #run itself returns.
-  # A lane may be stopped for the machine's pinned goal and the run started
-  # over, until a lane has started that must not run twice.
+  # A lane may be stopped for a pinned goal and the run started over, until a
+  # lane has started that must not run twice. Those lanes go last, so that a
+  # higher goal waits for them alone and nothing is ever repeated.
   def execute(config, lanes, ctx, restartable: false)
     findings = Findings.new
     instances = {}
-    lanes.each do |name|
+    configs = lanes.to_h { |name| [ name, scheduled_lane(config, name) ] }
+    repeatable, once = lanes.partition { |name| LANE_CLASSES.fetch(name).new(configs[name], ctx).repeatable? }
+    (repeatable + once).each do |name|
       log("[change] running #{name} lane")
-      lane_config = scheduled_lane(config, name)
-      run = -> { run_lane(name, lane_config, ctx) }
-      restartable &&= LANE_CLASSES.fetch(name).new(lane_config, ctx).repeatable?
+      run = -> { run_lane(name, configs[name], ctx) }
+      restartable &&= repeatable.include?(name)
       lane_findings, instances[name] = restartable ? SuiteLock.restartable(&run) : run.call
       lane_findings.each { |finding| findings.add(finding) }
     end
