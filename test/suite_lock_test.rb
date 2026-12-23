@@ -241,12 +241,30 @@ class SuiteLockTest < Minitest::Test
     assert_in_delta 99.7, lock.waits.last, 0.2
   end
 
+  def test_the_wait_leaves_the_hook_time_for_every_command
+    run = ReviewStage1::Run.new(npm_repo, runner: ->(*) { Done.new(0, "", false) }, lock: lock = fake_lock, files: [])
+    lock.define_singleton_method(:max_wait) { 7200 }
+    entries = Array.new(3) { |i| { name: "t#{i}", run: "make t#{i}", timeout: 1800 } }
+    run.instance_variable_set(:@to_run, entries)
+    run.send(:run_suite, entries.first)
+    assert_in_delta ReviewStage1::HOOK_BUDGET - 5400, lock.waits.last, 5
+  end
+
+  def test_a_lane_entry_that_is_not_plainly_a_test_run_takes_no_slot
+    run = ReviewStage1::Run.new(npm_repo, runner: ->(*) { Done.new(0, "", false) }, lock: lock = fake_lock, files: [])
+    run.send(:run_suite, { name: "ci", run: "bin/ci", timeout: 5, env: {} })
+    run.send(:run_suite, { name: "unit", run: "npm test", timeout: 5, env: {} })
+    run.send(:run_suite, { name: "rake", run: "bundle exec rake test", timeout: 5, env: {} })
+    assert_equal %w[tests suite], lock.kinds
+  end
+
   # A command lane entry has its own bare environment, built before the slot.
   def test_a_queued_command_inside_a_queued_entry_does_not_wait_for_it
     ENV["CF_QUEUE_CPUS"] = "3"
     run = ReviewStage1::Run.new(npm_repo, lock: SuiteLock, files: [])
-    inner = "#{RbConfig.ruby} #{SCRIPT} --max-wait 0.3 -- true"
-    row = capture_io { @row = run.send(:run_suite, { name: "t", run: inner, timeout: 20, env: ChangeEnv.build(declared: []).to_h[:env] }) } && @row
+    bare = ChangeEnv.build(declared: []).to_h[:env].merge("CF_QUEUE_CPUS" => "3")
+    inner = "#{RbConfig.ruby} #{SCRIPT} --max-wait 0.3 -- true # npm"
+    row = capture_io { @row = run.send(:run_suite, { name: "t", run: inner, timeout: 20, env: bare }) } && @row
     assert_equal "passed", row.status, row.findings.inspect
   end
 

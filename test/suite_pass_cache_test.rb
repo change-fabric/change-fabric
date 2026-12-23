@@ -155,7 +155,7 @@ end
   def npm_project
     File.delete(File.join(@repo, "Gemfile"), File.join(@repo, "Rakefile"))
     File.write(File.join(@repo, "package.json"), JSON.generate("scripts" => { "test" => "vitest" }))
-    File.write(File.join(@repo, ".gitignore"), "node_modules\n*.local\n")
+    File.write(File.join(@repo, ".gitignore"), "node_modules\n*.local\nconf/\ndist/\ncoverage/\n")
     FileUtils.mkdir_p(File.join(@repo, "node_modules"))
     File.write(File.join(@repo, "node_modules", ".package-lock.json"), "1")
     git("add", "-A")
@@ -171,7 +171,7 @@ end
   end
 
   # Runs the push gate and says whether the suite really ran.
-  def npm_test_ran?(status: 0, during: nil)
+  def npm_test_ran?(status: 0, during: nil, lock: nil)
     ran = false
     done = Struct.new(:exit_code, :output, :timed_out) { def success? = exit_code.zero? }
     runner = lambda do |command, *|
@@ -181,7 +181,7 @@ end
       during&.call
       done.new(status, "", false)
     end
-    ReviewStage1::Run.new(@repo, runner: runner, cache: SuitePassCache, files: []).call
+    ReviewStage1::Run.new(@repo, runner: runner, cache: SuitePassCache, lock: lock, files: []).call
     ran
   end
 
@@ -226,24 +226,100 @@ end
     end
   end
 
+  def write(path, text = rand.to_s)
+    FileUtils.mkdir_p(File.dirname(File.join(@repo, path)))
+    File.write(File.join(@repo, path), text)
+  end
+
+  def commit(path, text = rand.to_s)
+    write(path, text)
+    git("add", "-A")
+    git("commit", "-qm", path)
+  end
+
+  # Each change alone must force a real run.
   def test_what_ends_the_reuse_of_a_project_pass
+    names = %w[NODE_FAKE NPM_FAKE] + SuitePassCache::PROJECT_VARS
+    saved = ENV.to_h.slice(*names)
     npm_project do
       changes = {
-        "node" => -> { ENV["NODE_FAKE"] = "2" }, "npm" => -> { ENV["NPM_FAKE"] = "2" }, "a variable" => -> { ENV["NODE_ENV"] = "production" },
-        "installed packages" => -> { File.write(File.join(@repo, "node_modules", ".package-lock.json"), "2") },
-        "an ignored settings file" => -> { File.write(File.join(@repo, "settings.local"), "2") },
-        "a day" => -> { Dir.glob(File.join(@store, "*")).each { |path| File.utime(Time.now, Time.now - SuitePassCache::PROJECT_MAX_AGE - 1, path) } }
+        "node" => -> { ENV["NODE_FAKE"] = "2" }, "npm" => -> { ENV["NPM_FAKE"] = "2" }, "a lockfile" => -> { commit("package-lock.json") },
+        "an ignored settings file" => -> { write("settings.local") }, "one inside an ignored folder" => -> { write("conf/deep/app.yml") },
+        "a built package" => -> { write("dist/index.js") }, "a workspace's packages" => -> { write("web/node_modules/.package-lock.json") },
+        "a day" => -> { Dir.glob(File.join(@store, "*")).each { |path| File.utime(Time.now, Time.now - SuitePassCache::PROJECT_MAX_AGE - 1, path) } },
+        "a clock set back" => -> { Dir.glob(File.join(@store, "*")).each { |path| File.utime(Time.now, Time.now + 600, path) } }
       }
-      saved = ENV.to_h.slice("NODE_ENV")
+      SuitePassCache::INSTALL_RECORDS.each { |record| changes["installed packages, #{record}"] = -> { write("node_modules/#{record}") } }
+      SuitePassCache::PROJECT_VARS.each { |name| changes["the variable #{name}"] = -> { ENV[name] = "changed" } }
       npm_test_ran?
       changes.each do |what, change|
         refute npm_test_ran?, "before: #{what}"
         change.call
         assert npm_test_ran?, what
       end
-    ensure
-      %w[NODE_FAKE NPM_FAKE NODE_ENV].each { |name| ENV.delete(name) }
-      saved.each { |name, value| ENV[name] = value }
+    end
+  ensure
+    names.each { |name| ENV[name] = saved[name] }
+  end
+
+  # Another push passed this very state while this one waited in the queue.
+  def test_a_change_made_while_waiting_ends_the_reuse
+    npm_project do
+      [ [ false, -> { } ], [ true, -> { write("settings.local") } ] ].each do |runs, change|
+        FileUtils.rm_f(Dir.glob(File.join(@store, "*")).select { |path| File.file?(path) })
+        other = -> { npm_test_ran? }
+        lock = Module.new do
+          const_set(:WaitExceeded, Class.new(StandardError))
+          define_singleton_method(:max_wait) { 100 }
+          define_singleton_method(:with_slot) { |*, **, &block| other.call && change.call.then { sleep 0.6 } && block.call }
+        end
+        assert_equal runs, npm_test_ran?(lock: lock)
+      end
+    end
+  end
+
+  def test_what_a_run_writes_does_not_end_the_reuse
+    npm_project do
+      assert npm_test_ran?(during: -> { write("coverage/index.html") })
+      refute npm_test_ran?
+    end
+  end
+
+  # Each of these hides a difference from git's own diff, or cannot be checked.
+  def test_what_can_never_be_reused
+    { "skip-worktree" => -> { git("update-index", "--skip-worktree", "a.js") }, "assume-unchanged" => -> { git("update-index", "--assume-unchanged", "a.js") },
+      "a submodule" => -> { git("update-index", "--add", "--cacheinfo", "160000,#{git('rev-parse', 'HEAD')},sub") && git("commit", "-qm", "sub") && Dir.mkdir(File.join(@repo, "sub")) },
+      "no install record" => -> { File.delete(File.join(@repo, "node_modules", ".package-lock.json")) },
+      "a test filter" => -> { ENV["TEST"] = "one" } }.each do |what, hide|
+      teardown
+      setup
+      npm_project do
+        commit("a.js")
+        hide.call
+        assert npm_test_ran?, what
+        assert npm_test_ran?, what
+      end
+    end
+  end
+
+  def test_another_command_or_a_lane_entry_is_another_matter
+    npm_project do
+      tree = head_tree
+      refute_equal SuitePassCache.project_key(@repo, tree, "npm test"), SuitePassCache.project_key(@repo, tree, "npm run test:unit")
+      ran = 0
+      done = Struct.new(:exit_code, :output, :timed_out) { def success? = true }
+      run = ReviewStage1::Run.new(@repo, runner: ->(*) { (ran += 1) && done.new(0, "", false) }, cache: SuitePassCache, files: [])
+      2.times { |i| run.send(:run_suite, { name: "t", run: "npm test", timeout: 5, env: { "I" => i.to_s } }) }
+      assert_equal 2, ran
+      assert_empty Dir.glob(File.join(@store, "*")).select { |path| File.file?(path) }
+    end
+  end
+
+  def test_a_marker_folder_that_cannot_be_written_stops_nothing
+    npm_project do
+      ENV["CF_SUITE_PASS_DIR"] = File.join(@repo, "package.json")
+      assert npm_test_ran?
+      assert npm_test_ran?
     end
   end
 

@@ -42,6 +42,8 @@ module ReviewStage1
   # must fit a full suite: this repo's measured 947s on the mini, so 1800s
   # leaves about 1.9x headroom.
   DEFAULT_TIMEOUT = 1800
+  # The review gate hook's 9600 s (install.rb), less a margin for the lint checks.
+  HOOK_BUDGET = 9300
   MAX_FINDINGS = 20
   SKIP_DIRS = %w[node_modules vendor tmp dist build coverage log fixtures].freeze
   JS_EXTENSIONS = %w[js mjs cjs jsx].freeze
@@ -297,6 +299,7 @@ module ReviewStage1
       @base = base
       @memo = {}
       @queued = 0
+      @started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
     end
 
     def call
@@ -364,7 +367,8 @@ module ReviewStage1
 
       skipped = []
       notes = []
-      commands.each do |entry|
+      commands.each_with_index do |entry, index|
+        @to_run = commands.drop(index)
         if entry[:missing]
           return result("tests:#{entry[:name]}", 'unavailable', "declared env not set: #{entry[:missing].join(', ')}", command: entry[:run])
         end
@@ -412,6 +416,7 @@ module ReviewStage1
       waited = 0
       outcome = locked(entry) do |wait|
         waited = wait
+        key = @cache.project_key(@repo.root, tree, entry[:run]) if waited.positive?
         next cached_pass(entry, tree) if waited.positive? && key && @cache.project_hit?(key)
 
         run_entry(entry)
@@ -447,13 +452,25 @@ module ReviewStage1
     # the hook's own time budget. A wait that runs out is its own blocking row
     # that says the tests never ran, not a failed suite.
     def locked(entry, &)
-      @lock ? with_queue_slot(entry, &) : yield(0)
+      @lock && queued?(entry) ? with_queue_slot(entry, &) : yield(0)
+    end
+
+    # A command lane entry can be anything. One that is not plainly a test run
+    # (`bin/ci`) may queue its own suites, which a slot around it would hide.
+    def queued?(entry) = suite_command?(entry[:run]) || !entry.key?(:env) || entry[:run].match?(/\b(?:npm|pnpm|yarn|bun|npx)\b/)
+
+    # A hook that outlives its budget blocks nothing, so the wait leaves room
+    # for every command still to run.
+    def wait_limit(entry)
+      elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - @started
+      to_run = (@to_run || [ entry ]).sum { |item| item[:timeout] }
+      [ @lock.max_wait - @queued, HOOK_BUDGET - elapsed - to_run ].min.clamp(0..)
     end
 
     def with_queue_slot(entry)
       kind = suite_command?(entry[:run]) ? 'suite' : 'tests'
       queued = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-      @lock.with_slot(kind, root: @repo.root, max_wait: @lock.max_wait - @queued) do
+      @lock.with_slot(kind, root: @repo.root, max_wait: wait_limit(entry)) do
         waited = Process.clock_gettime(Process::CLOCK_MONOTONIC) - queued
         @queued += waited
         yield(waited.round)
