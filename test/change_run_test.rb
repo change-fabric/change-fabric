@@ -33,6 +33,26 @@ class ChangeRunTest < Minitest::Test
   TRUSTED = Object.new
   def TRUSTED.trusted?(_step) = true
 
+  # The whole boot-to-teardown cycle runs in one slot of the machine's queue.
+  def test_a_run_takes_a_slot_in_the_machine_queue
+    Dir.mktmpdir do |dir|
+      saved = ENV.to_h.slice("CF_SUITE_LOCK_DIR", "CI", SuiteLock::SLOT_ENV, SuiteLock::HELD_ENV)
+      saved.each_key { |key| ENV.delete(key) }
+      ENV["CF_SUITE_LOCK_DIR"] = dir
+      run = runner
+      run.define_singleton_method(:run_app) { |*, **| Dir.children(SuiteLock.jobs_dir).map { |job| JSON.parse(File.read(File.join(SuiteLock.jobs_dir, job))) } }
+      sweep = ChangeDocker.method(:sweep_dead_owners)
+      ChangeDocker.define_singleton_method(:sweep_dead_owners) { [] }
+      job = run.send(:with_app, Struct.new(:boot).new(Boot.new("")), trust: TRUSTED).first
+      assert_equal %w[cf:change running], job.values_at("kind", "state")
+      assert_empty Dir.children(SuiteLock.jobs_dir)
+    ensure
+      ChangeDocker.define_singleton_method(:sweep_dead_owners, sweep) if sweep
+      ENV.delete("CF_SUITE_LOCK_DIR")
+      saved.each { |key, value| ENV[key] = value }
+    end
+  end
+
   def test_boot_up_surfaces_captured_output_on_failure
     boot = Boot.new("sh -c 'echo BOOM 1>&2; exit 1'")
     output = capture_stderr { assert_raises(SystemExit) { runner.send(:boot_up, boot, trust: TRUSTED) } }

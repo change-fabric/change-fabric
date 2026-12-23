@@ -903,6 +903,17 @@ module ChangeDocker
     out
   end
 
+  # Removes cf's containers whose recorded owner process is gone, so a crashed run's
+  # browser does not take memory from the next one. Unlike `sweep` it never
+  # touches one without the label, nor a network, so it is safe while other
+  # runs are starting. Returns the names removed.
+  def sweep_dead_owners
+    rows = matching_names('docker', 'ps', '-a', '--filter', "label=#{OWNER_LABEL}", '--format', "{{.Names}} {{.Label \"#{OWNER_LABEL}\"}}")
+    dead = rows.map(&:split).select { |name, pid| name.start_with?(RESOURCE_PREFIX, QA_PREFIX) && !pid_alive?(pid.to_i) }.map(&:first)
+    # This repo's tests make containers with a dead owner on purpose.
+    dead.reject { |name| name.start_with?("#{RESOURCE_PREFIX}test-") }.each { |name| remove(name) }
+  end
+
   def orphaned_containers(prefix)
     rows = matching_names('docker', 'ps', '-a', '--filter', "name=#{prefix}", '--format', "{{.Names}} {{.Label \"#{OWNER_LABEL}\"}}")
     rows.map(&:split).reject { |_name, pid| pid && pid_alive?(pid.to_i) }.map(&:first)

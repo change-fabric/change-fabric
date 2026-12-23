@@ -2,44 +2,163 @@
 # frozen_string_literal: true
 
 require 'fileutils'
-require 'English'
+require 'json'
+require 'open3'
+require 'etc'
+require_relative 'resource_gate'
 
-# A machine-wide lock so full test suites queue instead of colliding. Several
-# agents in separate worktrees each start a ~25 minute `rake test` (pre-commit
-# hook, stage 1 review gate, direct runs); three at once cause timing flakes
-# and truncated gate failures, and a `ps` check before starting races.
+# One queue per machine for heavy work: cf:change runs, full test suites and
+# container runs, from every project and worktree. How many run at once follows
+# from the machine (Capacity) and its health right now (Health), so a large Mac
+# runs several side by side and a small one runs them in turn.
 #
-# One lock file under the cf state dir, taken with File#flock (macOS has no
-# flock(1)). The kernel drops the lock when the holder dies, so a crashed run
-# never wedges the queue. A sidecar file names the holder (PID and worktree)
-# so a waiter can say who it is waiting on.
-#
-#   ruby scripts/suite_lock.rb [--max-wait SECONDS] -- COMMAND...
+#   ruby scripts/suite_lock.rb [--max-wait SECONDS] -- COMMAND...   (a full suite)
 #
 # Exit status is the command's, or 75 when the wait exceeded the maximum.
-# Callers check the suite-pass cache BEFORE taking the lock, so a cached pass
-# never waits. Never wrap a targeted single-file run.
+# Callers check the suite-pass cache BEFORE queueing, so a cached pass never
+# waits. Never wrap a targeted single-file run.
 #
-# First come, first served: the flock alone wakes whichever poller wins the
-# race, so newer waiters starved older ones. Each waiter takes a ticket (a file
-# `queue/SEQ-PID` with a monotonic sequence from `queue.seq`, itself guarded by
-# a short flock) and only the lowest live ticket may try the flock. A ticket
-# whose PID is dead is pruned, so a killed waiter never blocks the line.
+# Each job is one file in `jobs/`, locked with File#flock by the process that
+# runs it for as long as it waits and runs. The kernel drops the lock when that
+# process dies, so a crash never wedges the queue. Every read and decision
+# happens under one short lock (`jobs.lock`).
 #
-# Budget: the wait is outside the stage 1 suite timeout (1800s), which starts
-# only once the lock is held. A suite takes 20 to 25 minutes (1500s), so
-# MAX_WAIT 7200s covers the holder plus three queued suites ahead (4 x 1500s =
-# 6000s) with margin. That 7200s plus the 1800s suite plus lint stays under
-# the review gate hook's 9600s budget (install.rb).
+# The lock is not inherited: Ruby opens files close-on-exec, so a server the job
+# leaves behind (cf:change boots one with nohup) cannot hold its slot. The job
+# file names the job's main process instead; when the queueing process is
+# killed and that one lives on, the job still counts, up to ORPHAN_SECONDS.
+#
+# Order: projects take turns (the one that started a job longest ago goes
+# first), then arrival order inside a project. A job that does not fit lets
+# smaller ones pass until it has waited HOLD_LINE_SECONDS; then nothing passes.
+#
+# Locks are always taken in the order queue, then ChangeBootLock's port.
+# CI runs one job per machine, so with CI set there is no queue.
+#
+# A full suite also takes `suite.lock`, which toolkit versions before this
+# queue use on its own: suites of both kinds still run one at a time.
+#
+# Budget: the wait is outside the stage 1 suite timeout (1800s). MAX_WAIT 7200s
+# plus that suite plus lint stays under the review gate hook's 9600s budget
+# (install.rb).
 module SuiteLock
   DEFAULT_DIR = File.join(Dir.home, '.claude', 'cf', 'state')
   MAX_WAIT = 7200
   POLL = 1.0
   REPORT_EVERY = 60
   HELD_ENV = 'CF_SUITE_LOCK_HELD'
+  SLOT_ENV = 'CF_QUEUE_SLOT'
   EXIT_WAIT_EXCEEDED = 75
+  HOLD_LINE_SECONDS = 600
+  # An unhealthy machine holds back even the only job for this long, not longer.
+  UNHEALTHY_WAIT = 300
+  ORPHAN_SECONDS = 3600
+  # A waiter that has not polled for this long (stopped with Ctrl-Z, or hung)
+  # keeps its place but no longer holds up the ones behind it.
+  STALE_WAITER = 30
+  # How long to try for the short lock before giving up on the queue.
+  STORE_WAIT = 10
+  # How long a stopped command's processes get before they are killed.
+  STOP_GRACE = 10
+
+  # What a job of each kind is counted as: peak memory and cores of its whole
+  # process tree and containers, rounded up from measured runs.
+  WEIGHTS = {
+    'suite' => { mem_mb: 3072, cpus: 3 },
+    'cf:change' => { mem_mb: 2560, cpus: 3 },
+    'docker' => { mem_mb: 2048, cpus: 2 }
+  }.freeze
+
+  CLOCK = -> { Process.clock_gettime(Process::CLOCK_MONOTONIC) }
 
   class WaitExceeded < StandardError; end
+
+  # How much heavy work fits at once.
+  module Capacity
+    MEM_SHARE = 0.5
+    SPARE_CPUS = 2
+
+    module_function
+
+    # The Docker VM is a share of the host's memory, not more of it.
+    def read(env: ENV, reader: ResourceGate::MemReader.new, docker: method(:docker_mb), cpus: Etc.nprocessors)
+      mem = Integer(env['CF_QUEUE_MEM_MB'].to_s, exception: false) ||
+            ([ reader.read[:total_mb], docker.call ].compact.min * MEM_SHARE).floor
+      { mem_mb: mem, cpus: Integer(env['CF_QUEUE_CPUS'].to_s, exception: false) || [ cpus - SPARE_CPUS, 1 ].max }
+    end
+
+    def docker_mb
+      bytes = ResourceGate::Runner.new(timeout: 5).call('docker_info', 'docker', 'info', '--format', '{{.MemTotal}}')[/^\d+$/].to_i
+      bytes.positive? ? bytes / (1024 * 1024) : nil
+    rescue ResourceGate::MeasurementError
+      nil
+    end
+  end
+
+  # Whether the machine can take another job now. Swap in use is not a test:
+  # macOS leaves idle pages there under no pressure at all. Pages being swapped
+  # out right now are.
+  class Health
+    MIN_FREE = 0.15
+    MAX_SWAPOUT_MB_PER_S = 8.0
+    # Two readings closer than this say nothing about a rate.
+    MIN_WINDOW = 0.5
+
+    def initialize(reader: ResourceGate::MemReader.new, swapped: -> { Health.swapped_mb }, clock: SuiteLock::CLOCK, pause: method(:sleep))
+      @reader, @swapped, @clock, @pause = reader, swapped, clock, pause
+      sample
+    end
+
+    # The reason to hold back, or nil.
+    def problem
+      memory = @reader.read
+      return 'the system reports memory pressure' if memory[:pressure_normal] == false
+      return "only #{memory[:available_mb]} MB of memory is free" if memory[:available_mb] < memory[:total_mb] * MIN_FREE
+
+      rate = swap_rate
+      "memory is being swapped out at #{rate.round} MB/s" if rate > MAX_SWAPOUT_MB_PER_S
+    end
+
+    def self.swapped_mb
+      if ResourceGate.platform == 'darwin'
+        out = ResourceGate::Runner.new.call('swap', 'vm_stat')
+        out[/Swapouts:\s+(\d+)/, 1].to_i * out[/page size of (\d+)/, 1].to_i / 1048576.0
+      else
+        File.read('/proc/vmstat')[/^pswpout (\d+)/, 1].to_i * Etc.sysconf(Etc::SC_PAGESIZE) / 1048576.0
+      end
+    end
+
+    private
+
+    def sample = @last = [ @swapped.call, @clock.call ]
+
+    def swap_rate
+      before, at = @last
+      short = MIN_WINDOW - (@clock.call - at)
+      @pause.call(short) if short.positive?
+      sample
+      seconds = @last[1] - at
+      seconds.positive? ? (@last[0] - before) / seconds : 0.0
+    end
+  end
+
+  # One job file as read under the queue lock.
+  Job = Struct.new(:path, :data, keyword_init: true) do
+    def running? = data['state'] == 'running'
+    def project = data['project'].to_s
+    def kind = data['kind'].to_s
+    def mem_mb = data['mem_mb'].to_f
+    def cpus = data['cpus'].to_f
+    def seq = File.basename(path).to_i
+    def waited(now) = now - data['queued_at'].to_f
+    def stale?(now) = now - (data['seen_at'] || data['queued_at']).to_f > STALE_WAITER
+
+    def label = "#{kind} for #{File.basename(project.delete_suffix('/.git'))}"
+
+    def to_s
+      "#{label} (pid #{data['pid']}, #{data['root']}), since #{Time.at(data['started_at'].to_f).strftime('%H:%M:%S')}"
+    end
+  end
 
   module_function
 
@@ -49,100 +168,319 @@ module SuiteLock
 
   def holder_path = File.join(dir, 'suite.lock.holder')
 
-  def queue_dir = File.join(dir, 'queue')
+  def jobs_dir = File.join(dir, 'jobs')
 
-  def seq_path = File.join(dir, 'queue.seq')
+  def turns_path = File.join(dir, 'jobs.turns.json')
 
-  def max_wait = Float(ENV.fetch('CF_SUITE_LOCK_MAX_WAIT', MAX_WAIT))
+  def max_wait = Float(ENV['CF_SUITE_LOCK_MAX_WAIT'].to_s, exception: false) || MAX_WAIT
 
   def poll = Float(ENV.fetch('CF_SUITE_LOCK_POLL', POLL))
 
-  def holder_line
-    info = File.read(holder_path).strip
-    info.empty? ? 'another run (holder unknown)' : info
-  rescue SystemCallError
-    'another run (holder unknown)'
+  # Runs the block as a full suite.
+  def with_lock(max_wait: self.max_wait, out: $stderr, root: Dir.pwd, &)
+    with_slot('suite', max_wait: max_wait, out: out, root: root, &)
   end
 
-  # Runs the block while holding the lock. Reentrant through HELD_ENV, so a
-  # wrapped command that reaches another wrapper does not deadlock on itself.
-  def with_lock(max_wait: self.max_wait, out: $stderr, root: Dir.pwd, clock: -> { Process.clock_gettime(Process::CLOCK_MONOTONIC) })
-    return yield if ENV[HELD_ENV] == '1'
+  # Runs the block in a slot of the machine's queue. Work started inside a slot
+  # is part of it and never queues, so nested runs cannot deadlock. A queue that
+  # cannot work runs the job with a warning; only a wait past `max_wait` stops it.
+  def with_slot(kind, max_wait: self.max_wait, out: $stderr, root: Dir.pwd, weight: WEIGHTS.fetch(kind), health: nil, capacity: nil)
+    return yield if ci? || inside_slot?
 
-    FileUtils.mkdir_p(queue_dir)
-    File.open(lock_path, File::RDWR | File::CREAT, 0o644) do |lock|
-      wait_for(lock, max_wait, out, clock)
-      File.write(holder_path, "pid #{Process.pid} worktree #{root} since #{Time.now.utc.strftime('%FT%TZ')}\n")
-      begin
-        saved = ENV.fetch(HELD_ENV, nil)
-        ENV[HELD_ENV] = '1'
-        yield
-      ensure
-        saved ? ENV[HELD_ENV] = saved : ENV.delete(HELD_ENV)
-        File.write(holder_path, '')
-      end
+    held = begin
+      Waiter.new(kind, weight, root, out, health: health, capacity: capacity).wait(max_wait)
+    rescue WaitExceeded
+      raise
+    rescue StandardError => e
+      out.puts("[queue] the machine queue is not working (#{e.class}: #{e.message}); running without it")
+      nil
+    end
+    return yield unless held
+
+    begin
+      held.export { yield }
+    ensure
+      held.release
     end
   end
 
-  def wait_for(lock, max_wait, out, clock)
-    ticket = take_ticket
-    started = clock.call
-    reported = nil
-    until my_turn?(ticket) && lock.flock(File::LOCK_EX | File::LOCK_NB)
-      waited = clock.call - started
-      raise WaitExceeded, "waited #{waited.round}s for the suite lock held by #{holder_line}; gave up after #{max_wait.round}s" if waited >= max_wait
+  def ci? = !ENV['CI'].to_s.empty? && ENV['CI'] != 'false'
 
-      if reported.nil? || waited - reported >= REPORT_EVERY
-        out.puts("[suite-lock] waiting for the full-suite lock, held by #{holder_line} (#{waited.round}s so far, #{ahead(ticket)} ahead)")
-        reported = waited
-      end
-      sleep(poll)
-    end
-    FileUtils.rm_f(ticket)
+  # The slot in the environment counts while its job file exists. A shell that
+  # outlived its job queues like any other. An older toolkit's suite sets only
+  # HELD_ENV, and waiting for that suite from inside it would never end.
+  def inside_slot?
+    slot = ENV[SLOT_ENV].to_s
+    return ENV[HELD_ENV] == '1' if slot.empty?
+
+    File.exist?(File.join(jobs_dir, File.basename(slot)))
+  end
+
+  # Names the process doing the job's work, for a job whose queueing process
+  # only waits on it. See ORPHAN_SECONDS. Only the process that holds the slot
+  # may say so: a nested run's command is not the job.
+  def worker(pid)
+    return unless @own_slot
+
+    started = Store.started(pid)
+    Store.locked { Store.update(@own_slot, 'worker' => pid, 'worker_started' => started) if File.file?(@own_slot) }
   rescue StandardError
-    FileUtils.rm_f(ticket) if ticket
-    raise
+    nil
   end
 
-  # Appends a ticket with the next sequence number. The sequence file is read
-  # and bumped under its own brief flock so two arrivals never share a number.
-  def take_ticket
-    FileUtils.mkdir_p(queue_dir)
-    File.open(seq_path, File::RDWR | File::CREAT, 0o644) do |seq|
-      seq.flock(File::LOCK_EX)
-      n = seq.read.to_i + 1
-      seq.rewind
-      seq.truncate(0)
-      seq.write(n.to_s)
-      path = File.join(queue_dir, format('%012d-%d', n, Process.pid))
-      File.write(path, "#{Dir.pwd}\n")
-      path
+  def own_slot=(path)
+    @own_slot = path
+  end
+
+  # The job files, read and written only inside `locked`.
+  module Store
+    module_function
+
+    def locked
+      FileUtils.mkdir_p(SuiteLock.jobs_dir)
+      File.open(File.join(SuiteLock.dir, 'jobs.lock'), File::RDWR | File::CREAT, 0o644) do |file|
+        deadline = CLOCK.call + STORE_WAIT
+        until file.flock(File::LOCK_EX | File::LOCK_NB)
+          raise "#{file.path} has been held for #{STORE_WAIT}s" if CLOCK.call > deadline
+
+          sleep 0.02
+        end
+        yield
+      end
     end
-  end
 
-  # Live tickets in order, after pruning those whose process is gone.
-  def tickets
-    Dir.children(queue_dir).sort.filter_map do |name|
-      pid = name.split('-', 2).last.to_i
-      path = File.join(queue_dir, name)
-      next path if alive?(pid)
+    # Creates and locks a job file. The returned handle holds the lock.
+    def add(data)
+      last = Dir.children(SuiteLock.jobs_dir).map(&:to_i).max.to_i
+      seq = [ last, turns['seq'].to_i ].max + 1
+      save_turns(turns.merge('seq' => seq))
+      path = File.join(SuiteLock.jobs_dir, format('%012d-%d', seq, Process.pid))
+      file = File.open(path, File::RDWR | File::CREAT, 0o644)
+      file.flock(File::LOCK_EX)
+      File.write(path, JSON.generate(data))
+      [ path, file ]
+    end
 
-      FileUtils.rm_f(path)
+    def update(path, changes) = File.write(path, JSON.generate(parse(path).merge(changes)))
+
+    # Every live job, oldest first. A job whose process and worker are gone is
+    # removed. An unreadable file that is still locked counts as a small job.
+    def jobs(now: Time.now.to_f)
+      Dir.children(SuiteLock.jobs_dir).sort.filter_map do |name|
+        path = File.join(SuiteLock.jobs_dir, name)
+        data = parse(path)
+        if held?(path)
+          data = { 'state' => 'running', 'kind' => 'unknown job' }.merge(WEIGHTS['docker'].transform_keys(&:to_s)) if data.empty?
+        elsif !orphan?(path, data, now)
+          FileUtils.rm_f(path)
+          next
+        end
+        Job.new(path: path, data: data)
+      end
+    end
+
+    def turns = parse(SuiteLock.turns_path)
+
+    def save_turns(data) = File.write(SuiteLock.turns_path, JSON.generate(data))
+
+    def parse(path)
+      data = JSON.parse(File.read(path))
+      data.is_a?(Hash) ? data : {}
+    rescue JSON::ParserError, SystemCallError
+      {}
+    end
+
+    def read_text(path)
+      File.read(path).strip
+    rescue SystemCallError
+      ''
+    end
+
+    def held?(path)
+      File.open(path, File::RDWR) { |file| !file.flock(File::LOCK_EX | File::LOCK_NB) }
+    rescue Errno::ENOENT
+      false
+    end
+
+    # A running job whose queueing process was killed while its worker lives.
+    def orphan?(path, data, now)
+      worker = data['worker'].to_i
+      return false unless data['state'] == 'running' && worker.positive? && data['worker_started'] && data['worker_started'] == started(worker)
+
+      update(path, 'orphaned_at' => now) unless data['orphaned_at']
+      now - (data['orphaned_at'] || now).to_f < ORPHAN_SECONDS
+    end
+
+    # When a pid started, so a reused pid is not taken for the same process.
+    def started(pid)
+      out, = Open3.capture2({ 'TZ' => 'UTC', 'LC_ALL' => 'C' }, 'ps', '-o', 'lstart=', '-p', pid.to_s, err: File::NULL)
+      out.strip.empty? ? nil : out.strip
+    rescue SystemCallError
       nil
     end
   end
 
-  def my_turn?(ticket) = tickets.first == ticket
+  # One process's place in the queue, from joining until it is released.
+  class Waiter
+    def initialize(kind, weight, root, out, health: nil, capacity: nil)
+      @kind, @weight, @root, @out = kind, weight, root, out
+      @health, @capacity = health, capacity
+    end
 
-  def ahead(ticket) = tickets.index(ticket) || 0
+    def wait(max_wait)
+      @capacity ||= Capacity.read
+      join
+      ready = false
+      waited = 0.0
+      polled = CLOCK.call
+      reported = nil
+      until try_start(waited)
+        # Time this process was asleep or stopped is not time spent waiting.
+        waited += [ CLOCK.call - polled, STALE_WAITER ].min
+        polled = CLOCK.call
+        raise WaitExceeded, "waited #{waited.round}s for the machine queue; #{@why}; gave up after #{max_wait.round}s" if waited >= max_wait
 
-  def alive?(pid)
-    Process.kill(0, pid)
-    true
-  rescue Errno::ESRCH
-    false
-  rescue SystemCallError
-    true
+        if reported.nil? || waited - reported >= REPORT_EVERY
+          @out.puts("[queue] waiting to start #{@kind}: #{@why} (#{waited.round}s so far)")
+          reported = waited
+        end
+        sleep(SuiteLock.poll)
+      end
+      ready = true
+      self
+    ensure
+      release unless ready
+    end
+
+    # The job's own children find the slot in their environment.
+    def export
+      saved = ENV.to_h.slice(SLOT_ENV, HELD_ENV)
+      ENV[SLOT_ENV] = File.basename(@path)
+      ENV[HELD_ENV] = '1' if @kind == 'suite'
+      SuiteLock.own_slot = @path
+      yield
+    ensure
+      SuiteLock.own_slot = nil
+      [ SLOT_ENV, HELD_ENV ].each { |key| ENV[key] = saved[key] }
+    end
+
+    def release
+      # The note goes first, while suite.lock still keeps another holder's out.
+      [ -> { File.write(SuiteLock.holder_path, '') if @suite }, -> { @suite&.close },
+        -> { FileUtils.rm_f(@path) if @path }, -> { @file&.close } ].each do |step|
+        step.call
+      rescue SystemCallError, IOError
+        nil
+      end
+    end
+
+    private
+
+    def join
+      @project = project
+      data = { 'state' => 'waiting', 'kind' => @kind, 'pid' => Process.pid, 'root' => @root, 'project' => @project,
+               'mem_mb' => @weight[:mem_mb], 'cpus' => @weight[:cpus], 'queued_at' => Time.now.to_f }
+      Store.locked { @path, @file = Store.add(data) }
+    end
+
+    # A repo's worktrees share its git dir, so they share one turn.
+    def project
+      out, status = Open3.capture2('git', '-C', @root, 'rev-parse', '--path-format=absolute', '--git-common-dir', err: File::NULL)
+      status.success? ? out.strip : @root
+    rescue SystemCallError
+      @root
+    end
+
+    def try_start(waited)
+      sick = unhealthy
+      Store.locked do
+        now = Time.now.to_f
+        Store.update(@path, 'seen_at' => now)
+        running, waiting = Store.jobs(now: now).partition(&:running?)
+        running += [ outside_suite ].compact if running.none? { |job| job.kind == 'suite' }
+        next false unless first?(running, waiting, now)
+
+        if sick && (running.any? || waited < UNHEALTHY_WAIT)
+          @why = [ sick, running_line(running) ].compact.join('; ')
+          next false
+        end
+        next false if @kind == 'suite' && !take_suite_lock
+
+        @out.puts("[queue] #{sick}, but nothing else is running; starting #{@kind} anyway") if sick
+        start(now)
+      end
+    end
+
+    def start(now)
+      Store.update(@path, 'state' => 'running', 'started_at' => now)
+      turns = Store.turns
+      Store.save_turns(turns.merge('last' => (turns['last'] || {}).merge(@project => now).max_by(200) { |_, at| at }.to_h))
+      true
+    end
+
+    # Whether this job is the one to start next.
+    def first?(running, waiting, now)
+      last = Store.turns['last'] || {}
+      line = waiting.sort_by { |job| [ last[job.project].to_f, job.seq ] }
+      mine = line.find { |job| job.path == @path } or raise "the job file #{@path} is gone"
+
+      line.take_while { |job| job != mine }.reject { |job| job.stale?(now) }.each do |job|
+        blocked = fits?(job, running) || (over_budget?(job, running) && job.waited(now) >= HOLD_LINE_SECONDS)
+        next unless blocked
+
+        @why = [ "it is the turn of #{job.label}, waiting since " \
+                 "#{Time.at(job.data['queued_at'].to_f).strftime('%H:%M:%S')}", running_line(running) ].compact.join('; ')
+        return false
+      end
+      return true if fits?(mine, running)
+
+      @why = running_line(running)
+      false
+    end
+
+    def fits?(job, running) = !over_budget?(job, running) && !(job.kind == 'suite' && running.any? { |other| other.kind == 'suite' })
+
+    # A job larger than the whole budget still runs, alone.
+    def over_budget?(job, running)
+      running.any? && (running.sum(&:mem_mb) + job.mem_mb > @capacity[:mem_mb] || running.sum(&:cpus) + job.cpus > @capacity[:cpus])
+    end
+
+    def running_line(running) = running.empty? ? nil : "running: #{running.join(', ')}"
+
+    # A suite of a toolkit from before this queue: it holds suite.lock and has
+    # no job file, but it takes the same room.
+    def outside_suite
+      return unless File.exist?(SuiteLock.lock_path) && Store.held?(SuiteLock.lock_path)
+
+      pid, root = Store.read_text(SuiteLock.holder_path).match(/pid (\d+) worktree (\S+)/)&.captures
+      since = File.exist?(SuiteLock.holder_path) ? File.mtime(SuiteLock.holder_path) : Time.now
+      Job.new(path: SuiteLock.lock_path, data: { 'state' => 'running', 'kind' => 'suite', 'pid' => pid || '?', 'root' => root || 'an older toolkit',
+                                                 'project' => root || 'unknown', 'started_at' => since.to_f,
+                                                 'mem_mb' => WEIGHTS['suite'][:mem_mb], 'cpus' => WEIGHTS['suite'][:cpus] })
+    rescue SystemCallError
+      nil
+    end
+
+    def take_suite_lock
+      file = File.open(SuiteLock.lock_path, File::RDWR | File::CREAT, 0o644)
+      if file.flock(File::LOCK_EX | File::LOCK_NB)
+        File.write(SuiteLock.holder_path, "pid #{Process.pid} worktree #{@root} since #{Time.now.utc.strftime('%FT%TZ')}\n")
+        return @suite = file
+      end
+
+      file.close
+      @why = "an older toolkit's suite just took suite.lock"
+      false
+    end
+
+    # A reading that fails must not stop work: warn once and carry on.
+    def unhealthy
+      (@health ||= Health.new).problem
+    rescue StandardError => e
+      @out.puts("[queue] could not read memory (#{e.message}); not checking it") unless @warned
+      @warned = true
+      nil
+    end
   end
 
   def run(argv)
@@ -154,11 +492,53 @@ module SuiteLock
     argv.shift if argv.first == '--'
     return warn('usage: suite_lock.rb [--max-wait SECONDS] -- COMMAND...') || 2 if argv.empty?
 
-    status = with_lock(max_wait: wait) { system(*argv) }
-    status.nil? ? 127 : ($CHILD_STATUS&.exitstatus || 1)
+    with_lock(max_wait: wait) { command(argv) }
   rescue WaitExceeded => e
-    warn("[suite-lock] #{e.message}")
+    warn("[queue] #{e.message}")
     EXIT_WAIT_EXCEEDED
+  end
+
+  # Runs a command as the slot's work and returns its exit status.
+  def command(argv, **options)
+    pid = Process.spawn(*argv, **options)
+    worker(pid)
+    Process.wait2(pid).last.exitstatus || 1
+  rescue SignalException => e
+    stop(pid, e.signo) if pid
+    raise
+  rescue SystemCallError => e
+    warn("[queue] #{e.message}")
+    127
+  end
+
+  # Stops a command and everything it started, so the slot is not given away
+  # while the work goes on. The command shares this process's group (whoever
+  # kills the group means both), so its processes are found by parent.
+  def stop(pid, signo)
+    tree = process_tree(pid)
+    tree.each { |member| signal(signo, member) }
+    waiter = Process.detach(pid)
+    deadline = CLOCK.call + STOP_GRACE
+    sleep 0.05 while tree.any? { |member| signal(0, member) } && CLOCK.call < deadline
+  ensure
+    # Also when a second signal cuts the wait short.
+    tree&.each { |member| signal('KILL', member) }
+    waiter&.join(1)
+  end
+
+  def process_tree(pid)
+    tree = [ pid ]
+    children = Open3.capture2('ps', '-axo', 'pid=,ppid=').first.lines.map { |line| line.split.map(&:to_i) }.group_by(&:last)
+    tree.each { |parent| tree.concat(children.fetch(parent, []).map(&:first)) }
+  rescue SystemCallError
+    [ pid ]
+  end
+
+  def signal(signo, pid)
+    Process.kill(signo, pid)
+    true
+  rescue SystemCallError
+    false
   end
 end
 

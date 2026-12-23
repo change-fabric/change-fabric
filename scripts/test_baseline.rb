@@ -65,7 +65,7 @@ module TestBaseline
     record['gate_wait_s'], record['gate_exit'] = gate.call(root)
     Dir.mktmpdir do |tmp|
       report = File.join(tmp, 'run.jsonl')
-      suite ||= ->(env) { system(env, 'bundle', 'exec', 'rake', 'test', chdir: root) }
+      suite ||= ->(env) { SuiteLock.command([ env, 'bundle', 'exec', 'rake', 'test' ], chdir: root).zero? }
       asked = clock
       status = lock.call(root: root) do
         record['lock_wait_s'] = (clock - asked).round(3)

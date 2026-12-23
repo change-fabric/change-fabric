@@ -123,21 +123,21 @@ at a stricter `min_level` (`auto: min_level:`, from `CF_DOCTRINE_LEVEL` or
 `~/.claude/cf/doctrine_level`). After a compaction `skill_detect.rb` re-emits
 the rubrics already surfaced.
 
-### Suite lock
+### Machine queue
 
-When a workflow runs `rake test`, the full suite is CI's: the pre-commit hook
-and stage 1 `tests:rake` run only the changed test files
-(`scripts/changed_tests.rb`), with no lock. Otherwise full `rake test` runs
-(about 25 minutes) queue on one machine-wide lock, `~/.claude/cf/state/suite.lock`,
-taken by `scripts/suite_lock.rb` with `File#flock`; the kernel frees it if the
-holder dies. Stage 1 `tests:rake` and `rake test:locked` use it. A waiter prints
-the holder's PID and worktree every 60s. The suite-pass cache is checked first,
-so a cached pass never waits. Waiters are first come, first served by sequenced
-ticket; tickets of dead PIDs are pruned. The wait is capped at 7200s
-(`CF_SUITE_LOCK_MAX_WAIT`) and then fails clearly (exit 75). Stage 1's 1800s
-suite timeout starts only after the lock is held, inside the review gate hook's
-9600s budget. Any green full `rake test` records a pass for the index tree (a
-Rakefile hook), so stage 1 skips the rerun.
+`scripts/suite_lock.rb` is one queue per machine, across projects, for cf:change
+runs and full `rake test` runs. Each job counts as fixed memory and cores; jobs
+run side by side up to half of the smaller of host and Docker VM memory and all
+cores but two (`CF_QUEUE_MEM_MB`, `CF_QUEUE_CPUS`), while macOS reports no memory
+pressure, 15% is free and little is being swapped out. Projects take turns. A job
+that does not fit is passed by smaller ones for 10 minutes. Suites never overlap.
+A job is a file in `~/.claude/cf/state/jobs/` under `File#flock`, freed by the
+kernel on a crash; work started inside a job never queues. A queue that breaks
+warns and runs the job. With `CI` set there is no queue. A waiter prints who is
+running and gives up after 7200s (`CF_SUITE_LOCK_MAX_WAIT`, exit 75). When CI runs
+`rake test`, the commit and push gates run only the changed test files
+(`scripts/changed_tests.rb`), unqueued. Any green full `rake test` records a pass
+for the index tree (a Rakefile hook), so stage 1 skips the rerun and the wait.
 
 ### Host portability
 

@@ -39,6 +39,7 @@ module ChangeProcess
     pid = Process.spawn(env, '/bin/sh', '-c', cmd.to_s, unsetenv_others: true, chdir: chdir, pgroup: true,
                                                          in: File::NULL, out: writer, err: writer)
     writer.close
+    SuiteLock.worker(pid) if defined?(SuiteLock)
     output = +''
     drain = Thread.new { copy(reader, output) }
     status, timed_out = wait(pid, timeout, grace, watch)
@@ -46,6 +47,11 @@ module ChangeProcess
     drain.kill if drain.alive?
     reader.close unless reader.closed?
     build_result(status, timed_out, output, now - started)
+  rescue SignalException
+    # The step has its own process group, so stopping this process would leave
+    # it running with nobody counting it.
+    kill_group(pid, grace) if pid
+    raise
   end
 
   def build_result(status, timed_out, output, duration)
