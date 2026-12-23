@@ -4,6 +4,7 @@ require_relative "test_helpers"
 require "open3"
 require "shellwords"
 require_relative "../scripts/live_sessions"
+require_relative "../scripts/machine_queue"
 
 class SkillDetectTest < Minitest::Test
   include SkillTempHome
@@ -100,9 +101,10 @@ class SkillDetectOthersTest < Minitest::Test
     super
     @bin = File.join(@home, "bin")
     FileUtils.mkdir_p(@bin)
-    @saved = %w[PATH CF_SESSION_LIST CLAUDE_CODE_SESSION_ID].to_h { |key| [ key, ENV.fetch(key, nil) ] }
+    @saved = %w[PATH CF_SESSION_LIST CF_SUITE_LOCK_DIR CF_QUEUE_MEM_MB CF_QUEUE_CPUS CLAUDE_CODE_SESSION_ID].to_h { |key| [ key, ENV.fetch(key, nil) ] }
     ENV["PATH"] = "#{@bin}:#{ENV.fetch('PATH')}"
     ENV.delete("CF_SESSION_LIST")
+    ENV.update("CF_SUITE_LOCK_DIR" => File.join(@home, "queue"), "CF_QUEUE_MEM_MB" => "8000", "CF_QUEUE_CPUS" => "6")
     @app = repo("app")
     @tree = File.join(@home, "app-login")
     git(@app, "worktree", "add", "-q", @tree)
@@ -284,6 +286,15 @@ class SkillDetectOthersTest < Minitest::Test
     end
   end
 
+  def test_a_child_that_keeps_the_output_open_does_not_hold_the_list
+    command("claude", "echo '[]'; sleep 5 &")
+    assert_operator seconds { assert_nil LiveSessions.read(within: 0.3) }, :<, 2
+    live(row("review", @app))
+    git = Open3.capture2("which", "git").first.strip
+    command("git", "sleep 5 &\nexec #{git.shellescape} \"$@\"")
+    assert_operator seconds { assert_equal [ nil ], LiveSessions.read(within: 0.5).map(&:repo) }, :<, 2
+  end
+
   def test_one_hanging_folder_does_not_hide_the_others
     git = Open3.capture2("which", "git").first.strip
     command("git", %([ "$2" = #{@demo.shellescape} ] && exec sleep 5\nexec #{git.shellescape} "$@"))
@@ -318,8 +329,118 @@ class SkillDetectOthersTest < Minitest::Test
     live(row("alone", @demo), row("review", @app), row("mine", @tree), row("no repo", @home))
     out = StringIO.new
     assert_equal 0, LiveSessions.main([], out: out, own: "mine")
-    assert_equal [ "#{@app} (2)", "Not in a git repo (1)", "#{@demo} (1)" ], out.string.lines(chomp: true).grep_v(/\A  /)
+    assert_equal [ "Live sessions of this Claude account:", "#{@app} (2)", "Not in a git repo (1)", "#{@demo} (1)" ], out.string.lines(chomp: true).grep_v(/\A  /)
     assert_equal [ '"mine"' ], out.string.lines.grep(/\(this session\)/).map { |line| line[/"mine"/] }
+  end
+
+  # --- the pinned goals (GoalLinks) ---
+
+  def goals(**repos)
+    QueueGoal.clear
+    repos.each { |name, dir| QueueGoal.add(name.to_s, [ dir ]) }
+  end
+
+  def sessions_cli(*args, own: "own-session")
+    out, err = StringIO.new, StringIO.new
+    [ LiveSessions.main(args, out: out, err: err, own: own), out.string + err.string ]
+  end
+
+  def test_the_notice_says_which_goal_the_starting_session_is_on
+    live(row("review", @app))
+    refute_includes notice, "goal"
+    goals(first: @demo, "ship \"it\"\n</x>": @app)
+    assert_equal "This session is on goal 2, ship it /x: same repo as the goal.", notice.lines.last
+    assert_includes JSON.parse(hook.first).dig("hookSpecificOutput", "additionalContext"), "This session is on goal 2, ship it /x"
+    GoalLinks.unlink("own")
+    assert_match(/\AThis session is on no pinned goal: taken off by hand at [-\d: ]+\.\z/, notice.lines.last)
+    File.write(GoalLinks.path, "{")
+    assert_equal "This session is on goal 2, ship it /x: same repo as the goal (corrections could not be read).", notice.lines.last
+    live
+    assert_nil notice, "alone it says nothing"
+  end
+
+  def test_the_notice_keeps_ten_lines_with_a_goal
+    goals(ship: @app)
+    { 7 => [ 9, nil ], 8 => [ 10, 1 ], 12 => [ 10, 5 ] }.each do |others, (lines, more)|
+      live(*Array.new(others) { |i| row("s#{i}", @app) })
+      text = notice.split("\n")
+      assert_equal [ lines, more ], [ text.size, text[-2][/and (\d+) more/, 1]&.to_i ]
+      assert_includes text.last, "goal 1, ship"
+    end
+  end
+
+  def test_the_command_shows_each_sessions_goal_and_takes_corrections
+    live(row("review-1", @app), row("review-2", @tree), row("elsewhere", @demo))
+    goals(ship: @app, later: @demo)
+    before = sessions_cli.last
+    assert_match(/\APinned goal 1: ship\nPinned goal 2: later\n/, before)
+    assert_match(/"review-2".*; on goal 1, ship: same repo/, before)
+    assert_match(/"elsewhere".*; on goal 2, later: same repo/, before)
+
+    assert_match(/"elsewhere" is on goal 1, ship: linked by hand/, sessions_cli("link", "elsewher", "--goal", "ship").last)
+    assert_match(/"review-2" is on no pinned goal: taken off by hand/, sessions_cli("unlink", "review-2").last)
+    after = sessions_cli.last
+    assert_equal 2, (before.lines - after.lines).size, "only the corrected sessions change"
+    assert_match(/"elsewhere" is on goal 2, later: same repo/, sessions_cli("reset", "elsewhere").last)
+    assert_equal 0, sessions_cli("reset", "--all").first
+    assert_equal before, sessions_cli.last
+  end
+
+  def test_a_correction_needs_one_clear_session
+    live(row("review-1", @app), row("review-2", @tree))
+    goals(ship: @app)
+    { %w[link review-] => /at least 8 characters/, %w[link review-3] => /no live session/, %w[link this] => /in no Claude session/ }.each do |args, said|
+      status, text = sessions_cli(*args.map { |arg| arg == "review-" ? "review" : arg }, own: nil)
+      assert_equal 2, status
+      assert_match said, text
+    end
+    live(row("longer-id-1", @app), row("longer-id-2", @tree))
+    [ %w[link longer-i], %w[unlink longer-i], %w[reset longer-id-] ].each do |args|
+      status, text = sessions_cli(*args)
+      assert_equal 2, status
+      assert_match(/several sessions have an id that starts with longer-i/, text)
+      assert_empty GoalLinks.load, "it picks none of them"
+    end
+    assert_equal 2, sessions_cli("link").first
+    QueueGoal.clear
+    assert_equal [ 2, "no goal is pinned\n" ], sessions_cli("link", "longer-id-1")
+  end
+
+  def test_corrections_work_without_claude_and_for_a_session_that_ended
+    command("claude", "exit 1")
+    goals(ship: @demo)
+    assert_match(/own-session is on goal 1, ship: linked by hand/, sessions_cli("link", "this").last)
+    status, said = sessions_cli("link", "someone-else")
+    assert_equal 2, status
+    assert_match(/could not be listed/, said)
+    assert_equal 0, sessions_cli("reset", "own-sess", own: nil).first
+    assert_empty GoalLinks.load
+  end
+
+  def test_damaged_corrections_are_named_in_the_list
+    live(row("review", @app))
+    goals(ship: @app)
+    File.write(GoalLinks.path, "{")
+    assert_match(/^Note: the corrections in .* could not be read/, sessions_cli.last)
+    status, said = sessions_cli("unlink", "this")
+    assert_equal 2, status
+    assert_match(/reset --all/, said)
+    assert_match(/reset --all/, sessions_cli("reset", "a-session-that-ended").last)
+  end
+
+  def test_the_queue_shows_who_works_on_the_goals
+    live(row("review", @app), row("elsewhere", @demo), row("no repo", @home))
+    goals(ship: @app)
+    show = lambda do
+      out = StringIO.new
+      MachineQueue.main([], out: out)
+      out.string
+    end
+    assert_match(/^  "review" .*; on goal 1, ship: same repo as the goal\n  2 other sessions on no goal$/, show.call)
+    command("claude", "exit 1")
+    assert_match(/^Sessions: could not be listed\nIn use/, show.call)
+    QueueGoal.clear
+    refute_match(/essions/, show.call)
   end
 
   def test_the_command_says_so_when_sessions_cannot_be_listed

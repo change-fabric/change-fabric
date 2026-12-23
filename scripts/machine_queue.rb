@@ -1,6 +1,7 @@
 #!/usr/bin/env ruby
 # frozen_string_literal: true
 
+require_relative 'live_sessions'
 require_relative 'suite_lock'
 
 # Shows this machine's queue (SuiteLock) and pins the goals it serves first.
@@ -54,10 +55,23 @@ module MachineQueue
     goals.map.with_index(1) { |goal, rank| "Pinned goal #{rank}: #{goal.name} (#{goal.paths.join(', ')}), #{goal.origin}" }
   end
 
+  def session_lines(sessions)
+    standing = LiveSessions::Standings.new
+    note = [ ("Note: #{standing.problem}" if standing.problem) ].compact
+    return note << 'Sessions: could not be listed' unless sessions
+
+    on, off = sessions.partition { |session| standing.link(session.id, session.repo).goal }
+    note + on.sort_by { |session| standing.goals.index(standing.link(session.id, session.repo).goal) }
+             .map { |session| "  #{session}; #{standing.of(session.id, session.repo)}" } << "  #{off.size} other session#{'s' if off.size != 1} on no goal"
+  end
+
   def status(out, health: SuiteLock::Health.new)
     capacity = SuiteLock::Capacity.read
+    # Asked before the queue's lock is taken: claude can be slow.
+    sessions = QueueGoal.all.any? ? LiveSessions.read : []
     line = SuiteLock::Store.locked { SuiteLock::Line.read(capacity) }
     out.puts(goal_lines(line.goals))
+    out.puts(session_lines(sessions)) if line.goals.any?
     out.puts("In use: #{line.running.sum(&:mem_mb).round} of #{capacity[:mem_mb].round} MB, #{line.running.sum(&:cpus).round} of #{capacity[:cpus]} cores")
     problem = line.order.any? && health.problem
     out.puts("Machine: #{problem}; that holds waiting jobs back for now") if problem
