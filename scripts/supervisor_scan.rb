@@ -201,7 +201,8 @@ class SupervisorScan
 
     links = GoalLinks.load
     repos = sessions.map(&:cwd).uniq.to_h { |cwd| [ cwd, QueueGoal.repo_id(cwd, timeout: @goals_max * 0.4) ] }
-    on = sessions.map { |session| [ GoalLinks.of(entries.compact, session: session.id, repo: repos[session.cwd], links: links), session ] }
+    # By id: the folder lists its files in any order.
+    on = sessions.sort_by(&:id).map { |session| [ GoalLinks.of(entries.compact, session: session.id, repo: repos[session.cwd], links: links), session ] }
     ranked = entries.compact.map do |goal|
       mine = on.select { |link, _| link.goal == goal }
       { 'name' => LiveSessions.clean(goal.name), 'on' => mine.map { |link, session| goal_session(link, session) } }

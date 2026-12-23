@@ -14,10 +14,17 @@ class SupervisorScanTest < Minitest::Test
 
   def setup
     super
+    @prev_queue = ENV.fetch("CF_SUITE_LOCK_DIR", nil)
+    ENV["CF_SUITE_LOCK_DIR"] = File.join(@home, "queue") # the goals' folder too
     @mails = []
     @live = [ PID ]
     @started = t(-61)
     session_file
+  end
+
+  def teardown
+    ENV["CF_SUITE_LOCK_DIR"] = @prev_queue
+    super
   end
 
   def session_file(text = nil, pid: PID, session: @session, **extra)
@@ -119,10 +126,28 @@ class SupervisorScanTest < Minitest::Test
     GoalLinks.unlink("session-two")
     first, later = scan(6)["goals"]["ranked"]
     assert_equal %w[app] + [ File.basename(@home) ], first["on"].map { |session| session["project"] }
-    assert_match(/linked by hand at/, first["on"].last["why"])
+    assert_match(/linked by hand at/, first["on"].find { |session| session["project"] != "app" }["why"])
     assert_empty later["on"]
     QueueGoal.clear
     refute scan(11).key?("goals")
+  end
+
+  def test_the_order_of_the_session_files_does_not_matter
+    goals
+    GoalLinks.link("session-three", "ship app")
+    GoalLinks.link("session-two", "ship app")
+    children = Dir.method(:children)
+    orders = [ :sort, :reverse, :shuffle ].product([ 19, 25, 4000 ]).map do |order, pid|
+      FileUtils.rm_f(Dir.glob(File.join(@home, ".claude", "sessions", "*.json")))
+      pids = { "s1" => pid, "session-two" => 2, "session-three" => 3 }
+      pids.each { |id, number| session_file(session: id, pid: number, cwd: File.join(@home, "app")) }
+      @live = pids.values
+      Dir.define_singleton_method(:children) { |*args| children.call(*args).sort.public_send(order) }
+      scan(1)["goals"]["ranked"].first["on"].map { |session| [ session["session"], session["why"][/same|linked/] ] }
+    end
+    assert_equal [ [ %w[s1 same], %w[session- linked], %w[session- linked] ] ], orders.uniq
+  ensure
+    Dir.define_singleton_method(:children, children) if children
   end
 
   # What the goals cost when they cannot be read: only their own key.
