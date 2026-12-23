@@ -81,7 +81,9 @@ module SuiteLock
 
   # What a job of each kind is counted as: peak memory and cores of its whole
   # process tree and containers, rounded up from measured runs.
+  # 'tests' is any other project's suite at the push gate, not measured.
   WEIGHTS = {
+    'tests' => { mem_mb: 2048, cpus: 3 },
     'suite' => { mem_mb: 3072, cpus: 3 },
     'cf:change' => { mem_mb: 2560, cpus: 3 },
     'docker' => { mem_mb: 2048, cpus: 2 }

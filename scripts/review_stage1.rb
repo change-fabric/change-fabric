@@ -42,6 +42,8 @@ module ReviewStage1
   # must fit a full suite: this repo's measured 947s on the mini, so 1800s
   # leaves about 1.9x headroom.
   DEFAULT_TIMEOUT = 1800
+  # The review gate hook's 9600 s (install.rb), less a margin for the lint checks.
+  HOOK_BUDGET = 9300
   MAX_FINDINGS = 20
   SKIP_DIRS = %w[node_modules vendor tmp dist build coverage log fixtures].freeze
   JS_EXTENSIONS = %w[js mjs cjs jsx].freeze
@@ -284,8 +286,8 @@ module ReviewStage1
     # cache: a SuitePassCache-like module; the rake suite is skipped for a
     # HEAD tree it holds a pass for, and recorded after a green run. nil (the
     # default, and what tests use) never reads or writes a marker.
-    # lock: a SuiteLock-like module; the rake suite runs while holding the
-    # machine-wide suite lock, and the timeout starts only once it is held.
+    # lock: a SuiteLock-like module; every test command runs in a slot of the
+    # machine's queue, and its timeout starts only once it has the slot.
     # nil (the default, and what tests use) takes no lock.
     def initialize(root, timeout: DEFAULT_TIMEOUT, runner: nil, files: nil, base: nil, cache: nil, lock: nil)
       @repo = Repo.new(File.realpath(root))
@@ -296,6 +298,8 @@ module ReviewStage1
       @files = files
       @base = base
       @memo = {}
+      @queued = 0
+      @started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
     end
 
     def call
@@ -394,10 +398,18 @@ module ReviewStage1
         # A suite ahead in the queue may have just passed this very tree.
         next cached_pass(entry, tree) if waited.positive? && tree && @cache.hit?(@repo.root, tree)
 
-        run_commands("tests:#{entry[:name]}", [ entry[:run] ], entry[:timeout], env: entry[:env], mask: entry[:mask])
+        run_entry(entry)
       end
       @cache.record(@repo.root, tree) if tree && outcome.status == 'passed'
       note_wait(outcome, waited)
+    end
+
+    # An entry's environment was built before it had a slot; without the slot's
+    # name a queue command inside it would wait for its own caller.
+    def run_entry(entry)
+      env = entry[:env]&.merge(ENV.to_h.slice(*ChangeEnv::QUEUE_NAMES))
+      timeout = [ entry[:timeout], time_left.floor ].min.clamp(1..)
+      run_commands("tests:#{entry[:name]}", [ entry[:run] ], timeout, env: env, mask: entry[:mask])
     end
 
     def cached_pass(entry, tree) = result("tests:#{entry[:name]}", 'passed', "suite already passed for tree #{tree[0, 12]}")
@@ -414,21 +426,35 @@ module ReviewStage1
       outcome
     end
 
-    # The cache check above runs first, so a cached pass never waits. Only a
-    # full rake suite queues. The block gets the seconds spent waiting for the
-    # lock (the run timeout starts after it). A wait that runs out is its own
-    # blocking row that says the tests never ran, not a failed suite.
-    def locked(entry, &block)
-      return yield(0) unless @lock && suite_command?(entry[:run])
-
-      with_suite_lock(entry, &block)
+    # The cache check above runs first, so a cached pass never waits. The block
+    # gets the seconds spent waiting for the slot (the run timeout starts after
+    # it). All waits of one pass share one limit, so several commands still fit
+    # the hook's own time budget. A wait that runs out is its own blocking row
+    # that says the tests never ran, not a failed suite.
+    def locked(entry, &)
+      @lock && queued?(entry) ? with_queue_slot(entry, &) : yield(0)
     end
 
-    def with_suite_lock(entry)
+    # A command lane entry can be anything. One that is not plainly a test run
+    # (`bin/ci`) may queue its own suites, which a slot around it would hide.
+    def queued?(entry) = suite_command?(entry[:run]) || !entry.key?(:env) || entry[:run].match?(/\b(?:npm|pnpm|yarn|bun|npx)\b/)
+
+    # A hook that outlives its budget blocks nothing, so the wait leaves room
+    # for the command, and a command gets no more time than the hook has left.
+    def wait_limit(entry) = [ @lock.max_wait - @queued, time_left - entry[:timeout] ].min.clamp(0..)
+
+    def time_left = HOOK_BUDGET - (Process.clock_gettime(Process::CLOCK_MONOTONIC) - @started)
+
+    def with_queue_slot(entry)
+      kind = suite_command?(entry[:run]) ? 'suite' : 'tests'
       queued = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-      @lock.with_lock(root: @repo.root) { yield((Process.clock_gettime(Process::CLOCK_MONOTONIC) - queued).round) }
+      @lock.with_slot(kind, root: @repo.root, max_wait: wait_limit(entry)) do
+        waited = Process.clock_gettime(Process::CLOCK_MONOTONIC) - queued
+        @queued += waited
+        yield(waited.round)
+      end
     rescue @lock::WaitExceeded => e
-      result("tests:#{entry[:name]}", 'timed_out', "tests did not run: gave up waiting for the suite lock (#{e.message}). " \
+      result("tests:#{entry[:name]}", 'timed_out', "tests did not run: gave up waiting for the machine queue (#{e.message}). " \
                                                     'Push again once the queue clears.', command: entry[:run])
     end
 
@@ -437,7 +463,7 @@ module ReviewStage1
     def note_wait(outcome, waited)
       return outcome unless waited.positive? && outcome.blocking?
 
-      outcome.detail += " (queued #{waited}s for the suite lock first; the run's own timeout started after that wait)"
+      outcome.detail += " (queued #{waited}s in the machine queue first; the run's own timeout started after that wait)"
       outcome
     end
 
