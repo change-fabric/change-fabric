@@ -146,6 +146,18 @@ class InboxTeamTransferTest < Minitest::Test
     assert_equal data, File.binread(got["path"])
   end
 
+  # Ctrl-C reaches the thread that waits. A worker can be interrupted too.
+  def test_an_interrupted_upload_leaves_no_worker_behind
+    waiting = Thread.current
+    { "the waiting thread" => -> { waiting.raise(Interrupt) }, "a worker" => -> { raise Interrupt } }.each do |who, interrupt|
+      @wire.puts.clear
+      @wire.before_put = ->(_url, _body, count) { (interrupt.call if count == 1) || (sleep(0.05) && nil) }
+      before = Thread.list
+      assert_raises(Interrupt) { send_file(bytes(5 * PART)) }
+      assert_empty (Thread.list - before).select(&:alive?), who
+    end
+  end
+
   def test_a_source_that_changed_is_never_finished
     @wire.before_put = ->(_url, _body, count) { raise Interrupt if count == 2 }
     path = source(bytes(5 * PART))
