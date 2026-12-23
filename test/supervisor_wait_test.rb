@@ -820,8 +820,10 @@ class SupervisorWaitTest < Minitest::Test
   end
 
   # Replaces the one method that would reach the network's caller.
-  def with_judge(answer)
+  def with_judge(answer, enabled: true)
     asked = []
+    shipped = SupervisorJudge.send(:remove_const, :ENABLED)
+    SupervisorJudge.const_set(:ENABLED, enabled)
     real = SupervisorJudge.instance_method(:decide)
     SupervisorJudge.send(:remove_method, :decide)
     SupervisorJudge.define_method(:decide) do |question:, context:, **|
@@ -832,6 +834,19 @@ class SupervisorWaitTest < Minitest::Test
   ensure
     SupervisorJudge.send(:remove_method, :decide)
     SupervisorJudge.define_method(:decide, real)
+    SupervisorJudge.send(:remove_const, :ENABLED)
+    SupervisorJudge.const_set(:ENABLED, shipped)
+  end
+
+  def test_as_shipped_the_judge_is_not_asked_and_no_text_is_kept_for_it
+    pass_waiting_eval
+    with_judge(false, enabled: SupervisorJudge::ENABLED) do |asked|
+      stamp("UserPromptSubmit", prompt: "how do I reindex?")
+      stop("Is that the index you meant?")
+      refute_includes File.read(File.join(dir, "waiting.json")), "reindex"
+      assert_equal 0, run_waiter
+      assert_empty asked
+    end
   end
 
   def test_the_judge_is_asked_only_with_its_setting_its_eval_and_the_project_switch

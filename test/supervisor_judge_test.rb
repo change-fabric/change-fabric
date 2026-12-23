@@ -15,6 +15,8 @@ class SupervisorJudgeTest < Minitest::Test
   ENV_NAMES = %w[HOME CF_SENSITIVE_TERMS_FILE].freeze
   Response = SupervisorJudge::Typesafe::Response
 
+  SHIPPED = SupervisorJudge::ENABLED
+
   def setup
     @home = File.realpath(Dir.mktmpdir)
     @env_before = ENV_NAMES.to_h { |name| [ name, ENV.fetch(name, nil) ] }
@@ -28,9 +30,16 @@ class SupervisorJudgeTest < Minitest::Test
     @sleeps = []
     @responses = [ ok(0.95) ]
     @judge = judge
+    enabled(true)
+  end
+
+  def enabled(value)
+    SupervisorJudge.send(:remove_const, :ENABLED)
+    SupervisorJudge.const_set(:ENABLED, value)
   end
 
   def teardown
+    enabled(SHIPPED)
     CfProviderRegistry.define_singleton_method(:default_path, @real_path)
     @env_before.each { |name, value| ENV[name] = value }
     FileUtils.remove_entry(@home)
@@ -256,6 +265,25 @@ class SupervisorJudgeTest < Minitest::Test
   def test_the_environment_is_never_a_key_source
     CfSecretStore.remove_key(slug, "typesafe")
     cannot("unconfigured", via: judge(env: { "TYPESAFE_API_KEY" => "made-up" }))
+  end
+
+  def test_as_shipped_nothing_is_sent_whatever_the_settings_say
+    pass_eval
+    pass_eval(WAITING)
+    count = @requests.size
+    refute SHIPPED
+    enabled(SHIPPED)
+    [ "", "judge: on", "judge: on\njudge_waiting: on\nprojects: { '#{@project}': { judge: on } }" ].each do |text|
+      config(text)
+      refute_predicate @judge, :allowed?
+      [ STALLED, WAITING ].each do |question|
+        refute @judge.ready?(question)
+        assert_equal "unconfigured", assert_raises(SupervisorJudge::CannotJudge) { judge(env: { "CF_JUDGE" => "on" }).decide(question: question, context: "x") }.reason
+      end
+      assert_equal [ :send, nil ], @judge.review { flunk "the excerpt must not be read" }.to_h.values
+      %w[probe eval].each { |command| refute_equal 0, cli(command).first }
+    end
+    assert_equal count, @requests.size
   end
 
   def test_every_off_switch_stops_the_call

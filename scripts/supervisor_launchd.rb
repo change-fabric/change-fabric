@@ -112,6 +112,10 @@ class SupervisorLaunchd
     report(out, problems.empty? ? 0 : 1, problems.empty? ? 'healthy' : "unhealthy: #{problems.join('; ')}")
   end
 
+  # Over SSH `security` searches only the System keychain, so a good key looks missing.
+  KEY_PROBLEM = 'not readable from here, or not ACCESS_KEY_ID:SECRET_ACCESS_KEY. It is read from the login keychain, which SSH and ' \
+                'background sessions cannot search: check again in Terminal on the Mac itself'
+
   # Every check runs, so one report names every missing piece.
   def setup(out, profile: nil)
     publisher = @publisher || SupervisorNotify.publisher(path: JOB_PATH)
@@ -120,7 +124,7 @@ class SupervisorLaunchd
     checks = {
       'launchd job' => (state unless state == 'installed'),
       'SNS config' => (config && "#{config} in #{SupervisorNotify.config_path}"),
-      'Keychain key' => ('not readable, or not ACCESS_KEY_ID:SECRET_ACCESS_KEY' unless publisher.credentials?),
+      'Keychain key' => (KEY_PROBLEM unless publisher.credentials?),
       'aws CLI' => ("not on the job's PATH (#{JOB_PATH})" unless publisher.cli?),
       'SNS subscription' => (subscription unless subscription == 'confirmed')
     }
