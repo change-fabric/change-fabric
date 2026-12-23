@@ -50,10 +50,11 @@ class ChangeLaneZapTargetsTest < Minitest::Test
   def test_run_fails_a_killed_target_and_keeps_the_clean_one
     original = ChangeDocker.method(:run)
     dead = killed
-    ChangeDocker.define_singleton_method(:run) do |args:, **|
+    ChangeDocker.define_singleton_method(:run) do |args:, mounts:, **|
       target = args[args.index("-t") + 1]
       next [ dead.output, dead ] if target.include?("slow")
 
+      File.write(File.join(mounts.keys.first, "report.json"), '{"site":[]}')
       [ "done", ChangeProcess::Result.new(status: :pass, exit_code: 0, outcome: "PASS", output: "done") ]
     end
     rows = lane({ "targets" => %w[http://slow:3000 http://fast:3000] }).run

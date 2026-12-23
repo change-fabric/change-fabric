@@ -98,16 +98,29 @@ class ChangeFlowCompiler
   # the general vocabulary, because an OTP is an OTP whichever one asked for it.
   CODE_SOURCE_JS = <<~JS
     // Polls a code_source url (an HTTP endpoint reachable on the run
-    // network, e.g. a Mailpit/MailHog dev inbox API) with Node's own
-    // fetch until its body matches, so an out-of-band OTP is read live
-    // rather than ever landing in CHANGE.md or the host environment.
-    async function resolveCodeSource(codeSource) {
+    // network, e.g. a Mailpit/MailHog dev inbox API) until its body
+    // matches, so an out-of-band OTP is read live rather than ever landing
+    // in CHANGE.md or the host environment. It opens the url in its own tab:
+    // this module runs inside a browser page, where fetch() of another
+    // origin is refused before the request leaves the browser.
+    async function readInOwnTab(page, url, timeoutMs) {
+      const tab = await page.browser().newPage();
+      try {
+        const res = await tab.goto(url, { waitUntil: "domcontentloaded", timeout: timeoutMs });
+        if (!res || !res.ok()) throw new Error(`http ${res ? res.status() : "no response"}`);
+        return await res.text();
+      } finally {
+        await tab.close().catch(() => null);
+        await page.bringToFront().catch(() => null);
+      }
+    }
+
+    async function resolveCodeSource(page, codeSource) {
       const deadline = Date.now() + codeSource.timeoutMs;
       let lastErr = null;
       while (Date.now() < deadline) {
         try {
-          const res = await fetch(codeSource.url);
-          const text = await res.text();
+          const text = await readInOwnTab(page, codeSource.url, Math.max(1, deadline - Date.now()));
           if (codeSource.pattern) {
             const match = text.match(new RegExp(codeSource.pattern));
             if (match) return match[1] || match[0];
@@ -133,7 +146,7 @@ class ChangeFlowCompiler
   AUTH_JS = <<~JS
     async function fillField(session, field, timeoutMs) {
       await session.page.waitForSelector(field.selector, { timeout: timeoutMs });
-      const value = field.codeSource ? await resolveCodeSource(field.codeSource) : field.value;
+      const value = field.codeSource ? await resolveCodeSource(session.page, field.codeSource) : field.value;
       await session.page.type(field.selector, value);
     }
 
@@ -594,7 +607,7 @@ class ChangeFlowCompiler
           return null;
         case "fill": {
           const el = await cfWait(page, step, timeout);
-          const value = step.codeSource ? await resolveCodeSource(step.codeSource) : step.value;
+          const value = step.codeSource ? await resolveCodeSource(page, step.codeSource) : step.value;
           await el.type(value);
           return null;
         }

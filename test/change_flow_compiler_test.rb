@@ -414,7 +414,7 @@ class ChangeFlowCompilerTest < Minitest::Test
                                 base_url: "https://app.example.org", env: ENV_FIXTURE).function_module
     assert_includes js, "export default async ({ page }) =>"
     assert_includes js, "async function cfRunFlow(page, steps, options = {})"
-    assert_includes js, "async function resolveCodeSource(codeSource)"
+    assert_includes js, "async function resolveCodeSource(page, codeSource)"
     assert_includes js, '"verb":"expectVisible"'
   end
 
@@ -515,7 +515,7 @@ class ChangeFlowCompilerTest < Minitest::Test
     js = lane({}).send(:scan_module, [], nil, {})
     assert_includes js, "async function runAuthStep(session, step)"
     assert_includes js, "async function fillField(session, field, timeoutMs)"
-    assert_includes js, "async function resolveCodeSource(codeSource)"
+    assert_includes js, "async function resolveCodeSource(page, codeSource)"
   end
 
   # --- waits (suite_version 4) ---------------------------------------------------
