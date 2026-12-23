@@ -23,6 +23,22 @@ class ChangeProcessTest < Minitest::Test
     skip "/bin/sh is not available" unless File.executable?("/bin/sh")
   end
 
+  # A step runs in its own group, so nothing else would stop it.
+  def test_stopping_the_caller_stops_the_step
+    Dir.mktmpdir do |dir|
+      pidfile = File.join(dir, "pid")
+      lib = File.expand_path("../scripts/change_process", __dir__)
+      code = "require #{lib.inspect}; ChangeProcess.run('sleep 30 & echo $! > #{pidfile}; wait', env: #{ENV_MIN.inspect}, chdir: '/')"
+      caller_pid = Process.spawn(RbConfig.ruby, "-e", code, err: File::NULL)
+      sleep 0.02 until File.exist?(pidfile) && !File.empty?(pidfile)
+      Process.kill("TERM", caller_pid)
+      Process.wait(caller_pid)
+      step = File.read(pidfile).to_i
+      50.times { Process.kill(0, step) && sleep(0.02) } rescue nil
+      assert_raises(Errno::ESRCH) { Process.kill(0, step) }
+    end
+  end
+
   def test_captures_merged_output_and_exit_code
     result = ChangeProcess.run("echo out; echo err 1>&2; exit 3", env: ENV_MIN, chdir: Dir.tmpdir)
     assert_equal :fail, result.status

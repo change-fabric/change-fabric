@@ -321,6 +321,60 @@ class SuiteLockTest < Minitest::Test
   end
 
   # cf:change boots a preview server with nohup, which lives past the run.
+  # Swaps a SuiteLock constant for the block, so a limit can be reached quickly.
+  def with_limit(name, value)
+    saved = SuiteLock.send(:remove_const, name)
+    SuiteLock.const_set(name, value)
+    yield
+  ensure
+    SuiteLock.send(:remove_const, name)
+    SuiteLock.const_set(name, saved)
+  end
+
+  def stubborn_command
+    ready = File.join(@dir, "ready")
+    FileUtils.rm_f(ready)
+    pid = Process.spawn("/bin/sh", "-c", "trap '' TERM; echo > #{ready}; while :; do sleep 0.1; done")
+    sleep 0.02 until File.exist?(ready)
+    pid
+  end
+
+  def test_a_command_that_ignores_the_signal_is_killed
+    pid = stubborn_command
+    with_limit(:STOP_GRACE, 0.2) { SuiteLock.stop(pid, "TERM") }
+    assert_raises(Errno::ESRCH) { Process.kill(0, pid) }
+  end
+
+  def test_a_second_signal_still_stops_the_command
+    pid = stubborn_command
+    stopping = Thread.new { SuiteLock.stop(pid, "TERM") }
+    stopping.report_on_exception = false
+    sleep 0.5
+    stopping.raise(SignalException, "TERM")
+    assert_raises(SignalException) { stopping.join }
+    assert_raises(Errno::ESRCH) { Process.kill(0, pid) }
+  end
+
+  def test_a_stop_without_ps_still_reaches_the_command
+    pid = stubborn_command
+    path = ENV.fetch("PATH")
+    ENV["PATH"] = @dir
+    with_limit(:STOP_GRACE, 0.2) { SuiteLock.stop(pid, "TERM") }
+    assert_raises(Errno::ESRCH) { Process.kill(0, pid) }
+  ensure
+    ENV["PATH"] = path
+  end
+
+  def test_a_hung_process_in_the_queue_does_not_block_a_job
+    FileUtils.mkdir_p(SuiteLock.jobs_dir)
+    out = StringIO.new
+    File.open(File.join(@dir, "jobs.lock"), "w") do |file|
+      file.flock(File::LOCK_EX)
+      with_limit(:STORE_WAIT, 0.2) { assert_equal :ran, SuiteLock.with_slot("docker", out: out, root: "/wt/me") { :ran } }
+    end
+    assert_match(/running without it/, out.string)
+  end
+
   def test_a_server_left_behind_does_not_hold_the_slot
     pidfile = File.join(@dir, "server.pid")
     system(RbConfig.ruby, SCRIPT, "--", "sh", "-c", "nohup sleep 30 >/dev/null 2>&1 & echo $! > #{pidfile}", err: File::NULL)
@@ -425,6 +479,8 @@ class SuiteLockTest < Minitest::Test
     ENV["CF_QUEUE_CPUS"] = "1"
     ENV[SuiteLock::HELD_ENV] = "1"
     assert_equal :ran, slot("cf:change") { :ran }
+    ENV[SuiteLock::SLOT_ENV] = "a-job-that-ended"
+    assert_raises(SuiteLock::WaitExceeded, "a shell that outlived its suite queues again") { slot("cf:change") { flunk } }
   end
 
   # The command lane and boot steps run with a bare environment.

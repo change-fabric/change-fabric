@@ -210,10 +210,10 @@ module SuiteLock
   # outlived its job queues like any other. An older toolkit's suite sets only
   # HELD_ENV, and waiting for that suite from inside it would never end.
   def inside_slot?
-    return true if ENV[HELD_ENV] == '1'
-
     slot = ENV[SLOT_ENV].to_s
-    !slot.empty? && File.exist?(File.join(jobs_dir, File.basename(slot)))
+    return ENV[HELD_ENV] == '1' if slot.empty?
+
+    File.exist?(File.join(jobs_dir, File.basename(slot)))
   end
 
   # Names the process doing the job's work, for a job whose queueing process
@@ -331,10 +331,13 @@ module SuiteLock
       @capacity ||= Capacity.read
       join
       ready = false
-      started = CLOCK.call
+      waited = 0.0
+      polled = CLOCK.call
       reported = nil
-      until try_start(CLOCK.call - started)
-        waited = CLOCK.call - started
+      until try_start(waited)
+        # Time this process was asleep or stopped is not time spent waiting.
+        waited += [ CLOCK.call - polled, STALE_WAITER ].min
+        polled = CLOCK.call
         raise WaitExceeded, "waited #{waited.round}s for the machine queue; #{@why}; gave up after #{max_wait.round}s" if waited >= max_wait
 
         if reported.nil? || waited - reported >= REPORT_EVERY
@@ -450,8 +453,9 @@ module SuiteLock
       return unless File.exist?(SuiteLock.lock_path) && Store.held?(SuiteLock.lock_path)
 
       pid, root = Store.read_text(SuiteLock.holder_path).match(/pid (\d+) worktree (\S+)/)&.captures
+      since = File.exist?(SuiteLock.holder_path) ? File.mtime(SuiteLock.holder_path) : Time.now
       Job.new(path: SuiteLock.lock_path, data: { 'state' => 'running', 'kind' => 'suite', 'pid' => pid || '?', 'root' => root || 'an older toolkit',
-                                                 'project' => root || 'unknown', 'started_at' => File.mtime(SuiteLock.holder_path).to_f,
+                                                 'project' => root || 'unknown', 'started_at' => since.to_f,
                                                  'mem_mb' => WEIGHTS['suite'][:mem_mb], 'cpus' => WEIGHTS['suite'][:cpus] })
     rescue SystemCallError
       nil
@@ -511,15 +515,23 @@ module SuiteLock
   # while the work goes on. The command shares this process's group (whoever
   # kills the group means both), so its processes are found by parent.
   def stop(pid, signo)
-    tree = [ pid ]
-    children = Open3.capture2('ps', '-axo', 'pid=,ppid=').first.lines.map { |line| line.split.map(&:to_i) }.group_by(&:last)
-    tree.each { |parent| tree.concat(children.fetch(parent, []).map(&:first)) }
+    tree = process_tree(pid)
     tree.each { |member| signal(signo, member) }
     waiter = Process.detach(pid)
     deadline = CLOCK.call + STOP_GRACE
     sleep 0.05 while tree.any? { |member| signal(0, member) } && CLOCK.call < deadline
-    tree.each { |member| signal('KILL', member) }
-    waiter.join(1)
+  ensure
+    # Also when a second signal cuts the wait short.
+    tree&.each { |member| signal('KILL', member) }
+    waiter&.join(1)
+  end
+
+  def process_tree(pid)
+    tree = [ pid ]
+    children = Open3.capture2('ps', '-axo', 'pid=,ppid=').first.lines.map { |line| line.split.map(&:to_i) }.group_by(&:last)
+    tree.each { |parent| tree.concat(children.fetch(parent, []).map(&:first)) }
+  rescue SystemCallError
+    [ pid ]
   end
 
   def signal(signo, pid)

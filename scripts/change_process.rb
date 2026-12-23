@@ -47,6 +47,11 @@ module ChangeProcess
     drain.kill if drain.alive?
     reader.close unless reader.closed?
     build_result(status, timed_out, output, now - started)
+  rescue SignalException
+    # The step has its own process group, so stopping this process would leave
+    # it running with nobody counting it.
+    kill_group(pid, grace) if pid
+    raise
   end
 
   def build_result(status, timed_out, output, duration)
