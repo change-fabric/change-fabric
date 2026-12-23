@@ -412,13 +412,14 @@ module SuiteLock
 
   # What was running when the job was told to stop. A process whose parent has
   # already gone is only known from that list. A killed worker still runs its
-  # `ensure`, which may wait for one of those processes, so it is joined last.
+  # `ensure`, which may wait for one of those processes, so it is waited for last.
   def finish_stop(children, workers = [])
     deadline = CLOCK.call + STOP_GRACE
     sleep 0.05 while children.any? { |pid| signal(0, pid) } && CLOCK.call < deadline
     children.each { |pid| signal('KILL', pid) }
     deadline = CLOCK.call + STOP_GRACE
-    workers.each { |worker| worker.join([ deadline - CLOCK.call, 0 ].max) }
+    # Not joined: that would raise a worker's own error in place of Preempted.
+    sleep 0.05 while workers.any?(&:alive?) && CLOCK.call < deadline
     remove_containers(children)
   end
 

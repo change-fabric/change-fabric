@@ -716,7 +716,9 @@ class SuiteLockTest < Minitest::Test
           sleep
         ensure
           sleep 0.3 # slow to clean up
+          raise IOError, "the cleanup failed"
         end
+        worker.report_on_exception = false
         SuiteLock::Store.update(File.join(SuiteLock.jobs_dir, jobs.first), "cancel" => "ship it")
         sleep 5
       end
