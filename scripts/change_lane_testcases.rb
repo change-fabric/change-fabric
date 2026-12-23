@@ -80,6 +80,16 @@ class ChangeLaneTestcases < ChangeLane
     @sleeper = sleeper || ->(seconds) { sleep(seconds) }
   end
 
+  # Only when every case this run selects says so (`safe_rerun: true`), the
+  # same declaration a case's own retries need.
+  def repeatable?
+    return false if playwright_mode?
+
+    suite_set.errors.empty? && suite_set.selected(tags, selectors: selectors, case_ids: case_ids).all?(&:safe_rerun)
+  rescue StandardError
+    false
+  end
+
   # Each run case's timing and attempt record, in case order: `started_at_ms`
   # (offset from the lane's first call), `duration_ms`, and `attempts`, one
   # entry per call the container accepted with its outcome and duration.

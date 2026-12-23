@@ -747,7 +747,7 @@ class ChangeRun
   def with_app(config, make_artifact = nil, trust:, prefix: '', &)
     boot = config.boot
     port = boot.up? ? ChangeBootLock.port(boot) : nil
-    SuiteLock.with_slot('cf:change', root: repo_root, on_requeue: method(:forget_attempt)) do
+    SuiteLock.with_slot('cf:change', root: repo_root, on_requeue: -> { forget_attempt(config) }) do
       ChangeDocker.sweep_dead_owners
       SuiteLock.waiting_for("boot port #{port}, held by another gate") do |ready|
         ChangeBootLock.hold(port, log: method(:log)) do
@@ -764,9 +764,11 @@ class ChangeRun
   # does too: a second attempt would not find that one in its first state.
   def may_start_over?(config) = @args.for_tag.nil? && @args.target_url.nil? && config.boot.up?
 
-  def forget_attempt
-    (@evidence_dirs || {}).each_value { |dir| FileUtils.rm_rf(dir) }
-    @evidence_dirs = @boot_run_id = nil
+  # Only this app's evidence: in a sweep, the apps before it are finished.
+  def forget_attempt(config)
+    dir = @evidence_dirs&.delete(config.object_id)
+    FileUtils.rm_rf(dir) if dir
+    @boot_run_id = nil
   end
 
   def run_app(config, artifact, trust:, prefix:)
@@ -877,14 +879,16 @@ class ChangeRun
   # can read a lane's own post-run state (today, browserless's per-cell
   # timing) without changing what #run itself returns.
   # A lane may be stopped for the machine's pinned goal and the run started
-  # over, except the command lane, whose commands are the project's own.
+  # over, until a lane has started that must not run twice.
   def execute(config, lanes, ctx, restartable: false)
     findings = Findings.new
     instances = {}
     lanes.each do |name|
       log("[change] running #{name} lane")
-      run = -> { run_lane(name, scheduled_lane(config, name), ctx) }
-      lane_findings, instances[name] = restartable && name != 'command' ? SuiteLock.restartable(&run) : run.call
+      lane_config = scheduled_lane(config, name)
+      run = -> { run_lane(name, lane_config, ctx) }
+      restartable &&= LANE_CLASSES.fetch(name).new(lane_config, ctx).repeatable?
+      lane_findings, instances[name] = restartable ? SuiteLock.restartable(&run) : run.call
       lane_findings.each { |finding| findings.add(finding) }
     end
     [ findings, instances ]

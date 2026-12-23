@@ -45,6 +45,9 @@ class ChangeLaneZap < ChangeLane
     targets.flat_map { |target| scan(target) }
   end
 
+  # An active scan submits forms.
+  def repeatable? = mode == 'baseline'
+
   # baseline (passive, the default) or full (active). Read from the lane config.
   def mode = @config.fetch('mode', 'baseline').to_s
 
