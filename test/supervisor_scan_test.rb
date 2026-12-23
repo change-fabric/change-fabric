@@ -3,6 +3,7 @@
 require_relative "pulse_helper"
 require "open3"
 require "rbconfig"
+require_relative "../scripts/goal_links"
 require_relative "../scripts/supervisor_scan"
 require_relative "../scripts/pulse_stamp"
 
@@ -42,7 +43,7 @@ class SupervisorScanTest < Minitest::Test
     lock = File.join(SupervisorAlerts.root, "scan.lock")
     File.utime(t(minute - gap), t(minute - gap), lock) if File.exist?(lock)
     notify = ->(entry, **) { @mails << entry.slice("session", "kind", "subject") && "sent" }
-    SupervisorScan.new(now: t(minute), notify: @notify || notify, alive: ->(pid) { @live.include?(pid) }, started_at: ->(_) { @started }, **).run
+    SupervisorScan.new(now: t(minute), notify: @notify || notify, alive: ->(pid) { @live.include?(pid) }, started_at: ->(_) { @started }, goals_max: 30, **).run
   end
 
   def stall(at: 0)
@@ -69,6 +70,112 @@ class SupervisorScanTest < Minitest::Test
     assert_equal [ 1, 0, [], [] ], row.values_at("sessions", "problems", "sent", "notify")
     assert_equal row, JSON.parse(File.readlines(File.join(SupervisorAlerts.root, "scan.log.jsonl")).last)
     assert_empty lines
+  end
+
+  # --- the pinned goals ---
+
+  def repo(name)
+    path = File.join(@home, name)
+    assert system("git", "init", "-q", path)
+    path
+  end
+
+  # Three sessions: one in each goal's repo, one in none.
+  def goals(first: "ship app", folder: "app")
+    app, api = repo(folder), repo("api")
+    QueueGoal.set(first, [ app ])
+    QueueGoal.add("later", [ api ])
+    @live = [ PID, 2, 3 ]
+    session_file(cwd: app)
+    session_file(pid: 2, session: "session-two", cwd: api)
+    session_file(pid: 3, session: "session-three", cwd: @home)
+  end
+
+  def fake_git(script)
+    dir = File.join(@home, "bin")
+    FileUtils.mkdir_p(dir)
+    File.write(File.join(dir, "git"), "#!/bin/sh\n#{script}\n", perm: 0o755)
+    path = ENV.fetch("PATH")
+    ENV["PATH"] = "#{dir}:#{path}"
+    yield
+  ensure
+    ENV["PATH"] = path
+  end
+
+  def goal_code_raising(error)
+    entries = QueueGoal.method(:entries)
+    QueueGoal.define_singleton_method(:entries) { raise error }
+    yield
+  ensure
+    QueueGoal.define_singleton_method(:entries, entries)
+  end
+
+  def test_the_row_names_the_sessions_on_each_goal_in_rank_order
+    goals
+    same = "same repo as the goal"
+    assert_equal({ "ranked" => [ { "name" => "ship app", "on" => [ { "session" => "s1", "project" => "app", "why" => same } ] },
+                                 { "name" => "later", "on" => [ { "session" => "session-", "project" => "api", "why" => same } ] } ], "no_repo" => 1 }, scan(1)["goals"])
+    GoalLinks.link("session-three", "ship app")
+    GoalLinks.unlink("session-two")
+    first, later = scan(6)["goals"]["ranked"]
+    assert_equal %w[app] + [ File.basename(@home) ], first["on"].map { |session| session["project"] }
+    assert_match(/linked by hand at/, first["on"].last["why"])
+    assert_empty later["on"]
+    QueueGoal.clear
+    refute scan(11).key?("goals")
+  end
+
+  # What the goals cost when they cannot be read: only their own key.
+  def test_whatever_goes_wrong_with_the_goals_changes_nothing_else
+    goals
+    outcome = lambda do |**options|
+      FileUtils.rm_rf([ SupervisorAlerts.root, SupervisorAlerts.alert_file(@session) ])
+      @mails = []
+      stall
+      row = scan(16, **options)
+      [ row.except("goals"), lines, @mails, row["goals"] ]
+    end
+    *expected, seen = outcome.call
+    assert_equal [ true, 1 ], expected.first.values_at("ok", "problems")
+    assert_equal 1, expected.last.size
+    assert_equal 2, seen["ranked"].size
+
+    broken = {
+      "no time left" => -> { outcome.call(goals_latest: 0) },
+      "took too long" => -> { fake_git("sleep 5 &") { outcome.call(goals_max: 0.3) } },
+      "git fails" => -> { fake_git("exit 1") { outcome.call } },
+      "no code" => -> { goal_code_raising(LoadError) { outcome.call } },
+      "no memory" => -> { goal_code_raising(NoMemoryError) { outcome.call } },
+      "too deep" => -> { goal_code_raising(SystemStackError) { outcome.call } },
+      "huge links" => -> { File.write(GoalLinks.path, "") && File.truncate(GoalLinks.path, 2**40) && outcome.call },
+      "damaged" => -> { File.write(QueueGoal.path, "{") && File.write(GoalLinks.path, "{") && outcome.call }
+    }
+    found = broken.to_h do |name, run|
+      *same, goals = run.call
+      assert_equal expected, same, name
+      [ name, goals ]
+    end
+    assert_equal({ "error" => "no time left" }, found["no time left"])
+    assert_equal({ "error" => "took too long" }, found["took too long"])
+    assert_equal(%w[LoadError NoMemoryError SystemStackError], found.values_at("no code", "no memory", "too deep").map { |goals| goals["error"] })
+    assert_equal({ "error" => "a file is too large" }, found["huge links"])
+    assert_equal [ [], [], 3 ], found["git fails"].then { |goals| [ *goals["ranked"].map { |goal| goal["on"] }, goals["no_repo"] ] }
+    assert_equal({ "ranked" => [], "unread" => [ "some goals", "the corrections" ], "no_repo" => 1 }, found["damaged"])
+  end
+
+  # launchd starts the job without a locale.
+  def test_a_goal_with_an_accent_is_logged_without_a_locale
+    goals(first: "caf\u00E9 \"x\"\e[31m#{'y' * 80}", folder: "caf\u00E9")
+    session_file(cwd: File.join(@home, "caf\u00E9"), pid: Process.pid, startedAt: Time.now.to_i * 1000)
+    out, status = Open3.capture2e({ "LC_ALL" => "C", "LANG" => nil }, RbConfig.ruby, File.expand_path("../scripts/supervisor_scan.rb", __dir__))
+    assert status.success?, out
+    assert_empty out
+    row = JSON.parse(File.readlines(SupervisorAlerts.scan_log, encoding: "UTF-8").last)
+    assert_equal true, row["ok"]
+    name = row.dig("goals", "ranked", 0, "name")
+    assert name.start_with?("caf\u00E9 xyyy"), name
+    assert_equal 60, name.size
+    assert_equal [ "caf\u00E9" ], row.dig("goals", "ranked", 0, "on").map { |session| session["project"] }
   end
 
   # Through the real hook, in a session with no Workflow, one agent at most and

@@ -153,9 +153,26 @@ class SupervisorLaunchd
     good, bad = scan_rows.partition { |row| row['ok'] }.map(&:last)
     age = good && @clock.call - Time.parse(good['at'])
     out.puts "last successful scan: #{good ? "#{good['at']} (#{(age / 60).floor} minutes ago)" : 'never'}"
+    goals(out, good, age) if good
     out.puts "last failed scan: #{bad ? "#{bad['at']} (#{bad['error'] || 'sessions not listed'})" : 'none'}"
     # abs: a time in the future says nothing about now.
     "no successful scan in the last #{STALE_S / 60} minutes" unless age && age.abs <= STALE_S
+  end
+
+  # Information only: a goal nobody works on is no problem of the job's.
+  def goals(out, row, age)
+    seen = row['goals'] or return out.puts('goals: none pinned')
+    return out.puts("goals: not known (#{seen['error']})") if seen['error']
+
+    out.puts "goals, #{(age / 60).floor} minutes ago, with #{row['sessions']} sessions live:"
+    seen['ranked'].each.with_index(1) do |goal, rank|
+      out.puts "  #{rank}. #{goal['name']}: #{goal['on'].empty? ? 'nobody works on it' : "#{goal['on'].size} on it"}"
+      goal['on'].each { |session| out.puts "       #{session.values_at('project', 'session').join(' ')}: #{session['why']}" }
+    end
+    out.puts "  in no git repo, or git did not answer: #{seen['no_repo']}" if seen['no_repo']
+    out.puts "  not readable: #{seen['unread'].join(' and ')}" if seen['unread']
+  rescue NoMethodError, TypeError
+    out.puts 'goals: not known (the log row has another shape)'
   end
 
   # Oldest first, the rotated file included. A line that is torn is skipped.

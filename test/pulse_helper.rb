@@ -7,12 +7,15 @@ require "fileutils"
 require "time"
 require "stringio"
 
-# Points HOME at a temp dir so session and budget state stay isolated.
+# Points HOME and the machine queue's folder at a temp dir so session, budget and
+# goal state stay isolated.
 module PulseHome
   def setup
     @home = Dir.mktmpdir
     @prev_home = ENV["HOME"]
     ENV["HOME"] = @home
+    @prev_queue = ENV["CF_SUITE_LOCK_DIR"]
+    ENV["CF_SUITE_LOCK_DIR"] = File.join(@home, "queue")
     @session = "s1"
     @dir = File.join(@home, ".claude", "cf", "sessions", @session)
     FileUtils.mkdir_p(@dir)
@@ -20,6 +23,7 @@ module PulseHome
 
   def teardown
     ENV["HOME"] = @prev_home
+    ENV["CF_SUITE_LOCK_DIR"] = @prev_queue
     FileUtils.remove_entry(@home)
   end
 

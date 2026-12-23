@@ -337,9 +337,10 @@ macOS only for now: elsewhere its commands say so and exit 3, and the session
 waiter works as usual. It is opt-in, and runs only while the user is logged in (a
 locked screen is fine): not during sleep, and not after a reboot until login.
 Email needs the login Keychain unlocked. `supervisor_launchd.rb status` prints
-the last good and failed scans and the alerts still waiting for their email. It
-exits 1 with no good scan in 15 minutes or a failed email pending; it may say so
-for up to 5 minutes after sleep or install. The user runs:
+the last good and failed scans, the pinned goals with the sessions that work on
+each and why, and the alerts still waiting for their email. It exits 1 with no
+good scan in 15 minutes or a failed email pending; it may say so for up to 5
+minutes after sleep or install. The user runs:
 
 1. In their own AWS account: an SNS topic with a confirmed email subscription,
    and an IAM user allowed only `sns:Publish` on that topic. cf creates no AWS
