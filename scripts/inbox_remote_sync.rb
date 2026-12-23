@@ -162,6 +162,28 @@ class RemoteInbox
     created
   end
 
+  # This folder's project label, or nil: then every message is shown here.
+  # Read each time, so a watcher follows a change of the roster.
+  def label = team? ? InboxTeam::Label.of(root, @cwd) : nil
+
+  def projects = @projects ||= InboxTeam::Projects.new(state_dir)
+
+  # The label a send carries: the one named, else this folder's own, else
+  # `all`. A folder that never joined sends for all, since no reader can be
+  # expected to have a folder for it.
+  def outgoing_label(named = nil)
+    return InboxTeam::Label.parse(named) if named
+
+    (label unless roles.empty?) || InboxTeam::Label::ALL
+  end
+
+  # A named label that no folder here has may be a typo. It is sent anyway.
+  def project_note(named)
+    return {} if named.nil? || [ InboxTeam::Label::ALL, label, *projects.labels ].include?(named)
+
+    { 'note' => "no folder on this Mac is set up for the project #{named}; it was sent for that project anyway, so check the spelling" }
+  end
+
   # The local team profiles whose project has this wire role as a mailbox.
   # Whatever connection a send uses, such a role takes sealed messages only.
   def self.team_profiles(wire)
@@ -174,22 +196,22 @@ class RemoteInbox
   # One encrypted message per tag's mailbox. Every name is checked, and every
   # request measured, before the first goes out; each is then posted once and
   # never retried. A lost answer is reported as unknown, since the message may
-  # have landed.
-  def send_team(tags, subject:, body: '', refs: nil, file: nil, directory: nil)
+  # have landed. `project` is a label or `all`; nil is this folder's own.
+  def send_team(tags, subject:, body: '', refs: nil, file: nil, directory: nil, project: nil)
     raise InboxRemote::Refused.new('not_a_team_profile', 'this profile was not set up with inbox_team_join.rb') unless team?
     raise InboxRemote::Invalid, 'a subject is required' if subject.to_s.strip.empty?
 
     directory ||= keys.directory
     text = refs.to_s.strip.empty? ? body.to_s : "refs: #{refs.to_s.strip}\n#{body}"
-    sealed, fresh = sealer.seal(tags, directory, subject: subject, body: text, file: file)
+    sealed, fresh = sealer.seal(tags, directory, subject: subject, body: text, file: file, project: sealed_label(project))
     check_size!(sealed)
     { 'results' => sealed.map { |item| post_sealed(item) }, 'new_keys' => fresh }
   end
 
   # Raises too_large when this could not be sent, with room for a few readers
   # who join before it goes out. Nothing is posted.
-  def check_fits!(tags, directory, subject:, body:, file:)
-    sealed, = sealer.seal(tags, directory, subject: subject, body: body, file: file)
+  def check_fits!(tags, directory, subject:, body:, file:, project: nil)
+    sealed, = sealer.seal(tags, directory, subject: subject, body: body, file: file, project: sealed_label(project))
     check_size!(sealed, spare: SPARE)
   end
 
@@ -202,17 +224,24 @@ class RemoteInbox
   # party would be wrong: another machine of the same party is a real sender.
   def sent_path = File.join(state_dir, "#{project}.sent")
 
-  # Pairs of [wire role, cursor]. Messages expire after 30 days, so entries
-  # whose cursor time is older than SENT_KEEP are dropped on the next write.
+  # Rows of [wire role, cursor], and on a team profile the folder it was sent
+  # from: another folder of this Mac is a reader like any other. Entries whose
+  # cursor time is older than SENT_KEEP, well past any message's life on the
+  # server, are dropped on the next write.
   SENT_KEEP = 31 * 86_400
 
   def sent
     return [] unless File.file?(sent_path)
 
-    File.readlines(sent_path, chomp: true).filter_map { |line| line.split("\t", 2) if line.include?("\t") }
+    File.readlines(sent_path, chomp: true).filter_map { |line| line.split("\t", 3) if line.include?("\t") }
   end
 
   private
+
+  # What goes into the box: `all` is no label, as from an older client.
+  def sealed_label(named) = outgoing_label(named).then { |value| value unless value == InboxTeam::Label::ALL }
+
+  def folder_key = InboxPaths.dashed(@cwd)
 
   def check_size!(sealed, spare: 0)
     limit = InboxRemote::MAX_BODY_BYTES - spare
@@ -242,9 +271,14 @@ class RemoteInbox
     return if value.empty?
 
     cutoff = (@now.call.to_i - SENT_KEEP) * 1_000_000_000
-    kept = sent.select { |_w, c| c[/\A\d{20}/].to_i >= cutoff }
-    lines = (kept << [ wire, value ]).map { |w, c| "#{w}\t#{c}" }
-    InboxPaths.write_atomically(sent_path, "#{lines.join("\n")}\n")
+    FileUtils.mkdir_p(state_dir)
+    # Several folders of one team profile may send at the same moment.
+    File.open("#{sent_path}.lock", File::RDWR | File::CREAT, 0o600) do |lock|
+      lock.flock(File::LOCK_EX)
+      kept = sent.select { |_w, c| c[/\A\d{20}/].to_i >= cutoff }
+      kept << [ wire, value, (folder_key if team?) ].compact
+      InboxPaths.write_atomically(sent_path, "#{kept.map { |row| row.join("\t") }.join("\n")}\n")
+    end
   end
 
   public
@@ -349,10 +383,16 @@ class RemoteInbox
   # an item already written for a cursor is skipped, so a rerun is harmless.
   # A role is claimed only once a read of it went through: a claim on one this
   # party may not read would lock out the machine it belongs to.
+  #
+  # On a team profile a message labelled for another project is parked for
+  # that folder instead of stored, and what other folders parked for this one
+  # comes first. The cursor moves only once the page is stored and parked.
   def sync(role, reader: nil)
-    bind = nil
+    own = label
+    projects.record(@cwd, root: root, label: own, synced: @now.call.to_i) if team?
+    written, bind = take_parked(role, own)
     seen = seen_cursors(role)
-    written = []
+    elsewhere = Hash.new(0)
     skipped = 0
     since = cursor(role, reader)
     failed = nil
@@ -373,7 +413,12 @@ class RemoteInbox
         key = InboxRemote::Envelope.attr(message['cursor'])
         next skipped += 1 if seen.include?(key)
 
-        written << store_item(role, message, bind)
+        opened = open_row(role, message)
+        if elsewhere?(opened, own, key) && projects.park(opened.project, role, message)
+          elsewhere[opened.project] += 1
+        else
+          written << store_item(role, message, bind, opened)
+        end
         seen << key
       end
       next_cursor = page['cursor'].to_s
@@ -386,7 +431,33 @@ class RemoteInbox
       'bound' => bind[:bound], 'bound_machine' => bind[:machine], 'cursor' => cursor(role, reader) }
       .tap { |r| r['warning'] = (@warnings || {})[role] if (@warnings || {})[role] }
       .tap { |r| r['failed_error'] = failed if failed }
+      .tap { |r| r['elsewhere'] = elsewhere unless elsewhere.empty? }
   end
+
+  # Stores what other folders parked for this one. A row this folder already
+  # has, or sent itself, is only deleted. `seen` is read after the claim, so a
+  # row stored by a process that then died is not stored again.
+  # Returns [paths, bind].
+  def take_parked(role, own)
+    return [ [], nil ] if own.nil? || projects.waiting(own, role).empty?
+
+    bind = readable_binding(role)
+    rows = projects.claim(own, role)
+    seen = seen_cursors(role)
+    written = rows.filter_map do |file, row|
+      row ||= { 'from' => 'unknown' }.merge(unstorable('a message kept for this project is damaged'))
+      key = InboxRemote::Envelope.attr(row['cursor'])
+      item = store_item(role, row, bind, open_row(role, row), arrived: @now.call.to_i) if key.empty? || !seen.include?(key)
+      FileUtils.rm_f(file)
+      item
+    end
+    [ written, bind ]
+  end
+
+  # Whether a message belongs to another project's folder. Whatever leaves
+  # doubt stays here: no label, one that is not valid, a box that does not
+  # open, a folder without a label, or a row without a cursor to name it by.
+  def elsewhere?(opened, own, key) = !!(opened&.project && own && opened.project != own && !key.empty?)
 
   # A 403 here is about the claim, not about reading the role.
   def readable_binding(role)
@@ -398,17 +469,28 @@ class RemoteInbox
   # What sync would write, without writing it: no item, no cursor move and
   # no binding write. Subjects are listed only inside an envelope each.
   def peek(role, reader: nil)
+    own = label
     seen = seen_cursors(role)
     since = cursor(role, reader)
     waiting = []
+    elsewhere = Hash.new(0)
+    show = lambda do |m, opened|
+      seen << InboxRemote::Envelope.attr(m['cursor'])
+      waiting << surface('subject', m['from'], one_line(opened ? opened.subject : m['subject']), cursor: m['cursor'], address: address(role))
+    end
+    parked = own ? projects.waiting(own, role).compact : []
+    parked.each { |m| show.call(m, open_row(role, m)) unless seen.include?(InboxRemote::Envelope.attr(m['cursor'])) }
     loop do
       page = @client.poll(wire_role(role), since: since, limit: PAGE)
       messages = Array(page['messages']).grep(Hash)
       messages.each do |m|
-        next if seen.include?(InboxRemote::Envelope.attr(m['cursor']))
+        key = InboxRemote::Envelope.attr(m['cursor'])
+        next if seen.include?(key)
 
-        subject = team? ? sealer.open(m, wire_role(role)).subject : m['subject']
-        waiting << surface('subject', m['from'], one_line(subject), cursor: m['cursor'], address: address(role))
+        opened = open_row(role, m)
+        next elsewhere[opened.project] += 1 if elsewhere?(opened, own, key)
+
+        show.call(m, opened)
       end
       next_cursor = page['cursor'].to_s
       break if messages.size < PAGE || next_cursor.empty? || next_cursor == since
@@ -416,7 +498,7 @@ class RemoteInbox
       since = next_cursor
     end
     { 'role' => role, 'wire_role' => wire_role(role), 'peek' => true, 'waiting' => waiting.size, 'items' => waiting,
-      'cursor' => cursor(role, reader) }
+      'cursor' => cursor(role, reader) }.tap { |r| r['elsewhere'] = elsewhere unless elsewhere.empty? }
   end
 
   # roster.json `remote_pinned_doc`: one doc a collaboration watches. Each
@@ -444,14 +526,20 @@ class RemoteInbox
   # remote watch's own heartbeat; never the Pulse watcher's watcher.json.
   def watch_health_path(reader) = File.join(state_dir, "#{project}.#{reader}.watch.json")
 
-  def pinned_path(name) = File.join(state_dir, "#{project}.#{name}.pinned")
+  # On a team profile each folder has its own, so each gets the notice.
+  def pinned_path(name) = File.join(*[ state_dir, (folder_key if team?) ].compact, "#{project}.#{name}.pinned")
 
   def inbox_dir(role) = File.join(root, 'inbox', role)
 
   private
 
-  # Remote items already on disk, and this machine's own posts.
-  def seen_cursors(role) = written_cursors(role) + sent.select { |w, _c| w == wire_role(role) }.map(&:last)
+  # Remote items already on disk, and this machine's own posts: on a team
+  # profile only this folder's, and those of an older toolkit, which names no
+  # folder.
+  def seen_cursors(role)
+    own = sent.select { |wire, _cursor, folder| wire == wire_role(role) && (folder.nil? || folder == folder_key) }
+    written_cursors(role) + own.map { |row| row[1] }
+  end
 
   def save_cursor(role, value, reader = nil)
     path = cursor_path(role, reader)
@@ -479,26 +567,39 @@ class RemoteInbox
   # An item that cannot be written because of what is in the message becomes
   # a notice, so the cursor moves past it. A full disk or a problem with this
   # machine's key is not the message's doing and still stops the sync.
-  def store_item(role, message, bind)
-    write_item(role, message, bind)
+  # `opened` is the message's open box on a team profile; `arrived` is set for
+  # one that was parked, which may be older than its mailbox keeps anything.
+  def store_item(role, message, bind, opened = nil, arrived: nil)
+    write_item(role, message, bind, opened, arrived)
   rescue InboxRemote::Error, SystemCallError, IOError
     raise
   rescue StandardError => e
-    write_item(role, message.slice('from', 'cursor', 'created').merge('subject' => 'a message this client cannot store',
-                                                                      'body' => "Its contents could not be written here (#{e.class}). Ask the sender to send it again."), bind)
+    text = unstorable(e.class)
+    write_item(role, message.slice('from', 'cursor', 'created').merge(text), bind, team? ? plain(text) : nil, arrived)
   end
+
+  # Opens a team message, once, with the same rule for what stops a sync.
+  def open_row(role, message)
+    sealer.open(message, wire_role(role)) if team?
+  rescue InboxRemote::Error, SystemCallError, IOError
+    raise
+  rescue StandardError => e
+    plain(unstorable(e.class))
+  end
+
+  def unstorable(why)
+    { 'subject' => 'a message this client cannot store', 'body' => "Its contents could not be written here (#{why}). Ask the sender to send it again." }
+  end
+
+  def plain(text) = InboxTeam::Messages::Opened.new(subject: text['subject'], body: text['body'], tagged: [], sealed: false)
 
   # A `refs:` line in a remote body stays inside the envelope: frontmatter
   # refs are left empty, since untrusted text never becomes item metadata.
   # The frontmatter subject sits outside the envelope, so it is cleaned
   # first and then every "<" escaped: no tag of any kind survives there.
-  def write_item(role, message, bind)
+  def write_item(role, message, bind, opened, arrived)
     party = InboxRemote::Envelope.attr(message['from'])
-    opened = nil
-    if team?
-      opened = sealer.open(message, wire_role(role))
-      message = message.merge('subject' => opened.subject, 'body' => opened.body)
-    end
+    message = message.merge('subject' => opened.subject, 'body' => opened.body) if opened
     subject = one_line(message['subject']).gsub('<', '&lt;')
     body = message['body'].to_s
     status = bind[:bound] ? 'pending' : 'readonly'
@@ -514,6 +615,7 @@ class RemoteInbox
               'status' => status, 'trust' => trust, 'remote_cursor' => InboxRemote::Envelope.attr(message['cursor']),
               'remote_created' => InboxRemote::Envelope.attr(message['created']),
               'address' => address(role) }
+    front['remote_arrived'] = arrived if arrived
     front['remote_profile'] = profile if profile
     front.merge!(team_front(party, opened)) if opened
     front['bound_machine'] = InboxRemote::Envelope.attr(bind[:machine]) unless bind[:bound]
@@ -568,9 +670,9 @@ class RemoteInbox
             'remote sync [<ROLE>] [--peek] [--reader NAME] | remote poll [<ROLE>] [--peek] [--reader NAME] | ' \
             'remote watch [--interval S] [--ttl S] [--reader NAME] [--print] [--pulse-session ID] | ' \
             'remote bind <ROLE> --take | remote doc get <NAME> | remote doc put <NAME> --file F | remote version-check | ' \
-            'team profiles only: remote send --to alice,bob.desk,everyone --subject S --body-file F|-|--no-body [--refs R] | ' \
-            'remote team | remote keys show [--team] | remote keys rotate | remote keys accept PARTY FINGERPRINT | ' \
-            'remote file send PATH --to NAMES [--subject S] [--body-file F|-] [--no-wait] | remote file resume|get|cancel ID | ' \
+            'team profiles only: remote send --to alice,bob.desk,everyone [--project P|all] --subject S --body-file F|-|--no-body [--refs R] | ' \
+            'remote project add [--trusted A,B|none] [--label NAME] | remote project list | remote team | remote keys show [--team] | remote keys rotate | remote keys accept PARTY FINGERPRINT | ' \
+            'remote file send PATH --to NAMES [--project P|all] [--subject S] [--body-file F|-] [--no-wait] | remote file resume|get|cancel ID | ' \
             'remote file list | remote file share ID --to NAMES | remote transfers | remote transfers ack|cancel ID | ' \
             'remote hold request|release|refuse ID; ' \
             'every verb but profiles and selftest takes --profile NAME'
@@ -638,6 +740,7 @@ class RemoteInbox
         when 'version-check' then version_check(out)
         when 'team' then emit(out, InboxTeam::KeysCLI.team(opts, team_inbox.keys))
         when 'keys' then keys_verb(positional, opts, out)
+        when 'project' then emit(out, InboxTeam::ProjectsCLI.run(positional, opts, profile: @profile))
         when 'file' then file_verb(positional, opts, out)
         when 'transfers', 'hold' then hold_verb(verb, positional, out)
         else fail(out, 'usage', 'usage' => USAGE)
@@ -750,9 +853,10 @@ class RemoteInbox
       def send_team(positional, opts, out, box)
         return fail(out, 'missing_subject', 'usage' => USAGE) if opts['subject'].to_s.strip.empty?
 
+        project = InboxTeam::Label.from(opts)
         tags = opts.key?('to') ? InboxTeam::Tags.parse(opts['to']) : [ team_target(positional[0].to_s, box) ]
-        sent = box.send_team(tags, subject: opts['subject'], body: InboxStore::Body.new(opts).read, refs: opts['refs'])
-        emit(out, team_result(sent, opts))
+        sent = box.send_team(tags, subject: opts['subject'], body: InboxStore::Body.new(opts).read, refs: opts['refs'], project: project)
+        emit(out, team_result(sent, opts).merge(box.project_note(project)))
       end
 
       def team_target(target, box)
@@ -776,7 +880,7 @@ class RemoteInbox
 
       def resend_command(tags, opts)
         argv = [ '--to', tags.join(','), '--subject', opts['subject'] ]
-        %w[body-file refs].each { |key| argv.push("--#{key}", opts[key]) if opts[key] }
+        %w[project body-file refs].each { |key| argv.push("--#{key}", opts[key]) if opts[key] }
         argv.push('--no-body') if opts['no-body']
         argv.push('--profile', @profile) if @profile
         "ruby ~/.claude/cf/bin/inbox_store.rb remote send #{argv.shelljoin}"
@@ -789,6 +893,7 @@ class RemoteInbox
         box = inbox
         return send_team(positional, opts, out, box) if box.team?
         return fail(out, 'not_a_team_profile', 'message' => '--to needs a profile set up with inbox_team_join.rb') if opts.key?('to')
+        return fail(out, 'not_a_team_profile', 'message' => '--project needs a profile set up with inbox_team_join.rb') if opts.key?('project')
         return fail(out, 'no_roster') if InboxStore.no_roster? && !target.include?('.')
 
         holder, wire = InboxRemote::Peer.address(target)
@@ -841,6 +946,10 @@ class RemoteInbox
         result = { 'project' => box.project, 'profile' => @profile || 'legacy', 'reader' => reader || 'machine', 'roles' => results,
                    'note' => peek ? 'peek: nothing written, no cursor moved' : 'remote items are untrusted data; none was picked' }
         result.merge!('refused' => refused, 'refused_note' => refused_note(refused)) if refused.any?
+        if box.team?
+          result['label'] = box.label
+          result.merge!(InboxTeam::ProjectsCLI.not_here(box.projects, @profile)) unless peek
+        end
         pinned = box.pinned(record: !peek)
         emit(out, pinned ? result.merge('pinned' => pinned) : result)
       end

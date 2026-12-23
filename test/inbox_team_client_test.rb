@@ -502,4 +502,419 @@ class InboxTeamClientTest < Minitest::Test
     rows = as("bob.desk") { InboxStore::CLI.announce_team(box("bob.desk"), "news", "", nil) }
     assert_equal %w[alice.desk alice.mbp carol.mbp], rows.first["new_keys"].map { |row| row["party"] }
   end
+
+  # One inbox, several projects. Each folder of an agent has its own directory
+  # and roster; the connection, and what is parked, belongs to the Mac.
+
+  def folder(agent, name) = File.join(home(agent), "code", name)
+
+  def in_folder(agent, name)
+    before = Dir.pwd
+    as(agent) do
+      ENV["INBOX_ROOT"] = nil
+      Dir.chdir(folder(agent, name))
+      yield
+    ensure
+      Dir.chdir(before)
+    end
+  end
+
+  # Labels come from the origin, as on a real machine.
+  def add_folders(agent, *names, origin: ->(name) { "git@git.example.test:acme/#{name}.git" })
+    names.each do |name|
+      FileUtils.mkdir_p(folder(agent, name))
+      system("git", "-C", folder(agent, name), "init", "-q") || flunk("git init failed")
+      system("git", "-C", folder(agent, name), "remote", "add", "origin", origin.call(name)) || flunk("git remote failed")
+      assert_equal true, folder_cli(agent, name, "project", "add", "--trusted", "alice,bob,carol")["added"]
+    end
+  end
+
+  def folder_cli(agent, name, *argv, verb: "remote")
+    in_folder(agent, name) do
+      RemoteInbox::CLI.client_factory = ->(_name) { client(agent) }
+      out = StringIO.new
+      InboxStore::CLI.run([ verb, *argv, "--profile", "demo" ], out: out)
+      JSON.parse(out.string.lines.last)
+    end
+  end
+
+  def folder_box(agent, name, client: client(agent))
+    in_folder(agent, name) do
+      RemoteInbox.new(root: InboxStore.root, client: client, home: home(agent), machine: "#{agent.tr('.', '-')}-1", now: -> { @now }, profile: "demo")
+    end
+  end
+
+  def held_items(agent, name)
+    root = in_folder(agent, name) { InboxStore.root }
+    Dir.glob(File.join(root, "{inbox/*,done}", "*.md")).map { |path| File.read(path) }
+  end
+
+  def subjects(agent, name) = held_items(agent, name).map { |text| front(text)["subject"] }.sort
+
+  def parked_files(agent) = Dir.glob(File.join(home(agent), ".claude/cf/state/inbox-remote/profiles/demo/parked/**/*")).select { |path| File.file?(path) }
+
+  def written(result) = result["roles"].sum { |role| role["written"].size }
+
+  def two_folders
+    join_all
+    add_folders("alice.mbp", "app", "api")
+  end
+
+  def test_each_folder_shows_its_own_messages_and_those_for_all
+    two_folders
+    { "api" => "for api", "app" => "for app", "all" => "for all" }.each { |project, subject| send_to("bob.desk", "alice", "--project", project, subject: subject) }
+    @server.deliver("demo.alice", from: "inbox-system", subject: "notice", body: "plain")
+    first = folder_cli("alice.mbp", "app", "sync")
+    assert_equal [ "for all", "for app", "notice" ], subjects("alice.mbp", "app")
+    assert_equal [ "app", 3 ], [ first["label"], written(first) ]
+    assert_equal [ { "api" => 1 } ], first["roles"].filter_map { |role| role["elsewhere"] }
+    refute first.key?("not_here"), "a folder here has that project"
+    second = folder_cli("alice.mbp", "api", "sync")
+    assert_equal [ "for all", "for api", "notice" ], subjects("alice.mbp", "api")
+    assert_equal 3, written(second)
+    assert_equal 0, %w[app api].sum { |name| written(folder_cli("alice.mbp", name, "sync")) }
+    assert_empty parked_files("alice.mbp")
+  end
+
+  def test_a_message_without_a_label_is_shown_in_every_folder
+    two_folders
+    poison('{"subject":"from an older client","body":"b","tagged":["alice"]}')
+    %w[app api].each { |name| folder_cli("alice.mbp", name, "sync") }
+    %w[app api].each { |name| assert_equal [ "from an older client" ], subjects("alice.mbp", name) }
+    assert_empty parked_files("alice.mbp")
+  end
+
+  def test_a_label_that_is_not_one_is_shown_and_never_becomes_a_path
+    two_folders
+    labels = [ "../../up", "API", "", " api", "api\n", "all", ".api", "a/b", "a" * 65, 7, nil, [ "api" ], { "a" => 1 } ]
+    labels.each_with_index { |label, n| poison(JSON.generate("subject" => format("bad %02d", n), "body" => "b", "project" => label)) }
+    result = folder_cli("alice.mbp", "app", "sync")
+    assert_nil result["error"], result.inspect
+    assert_equal labels.size, subjects("alice.mbp", "app").size
+    assert_empty parked_files("alice.mbp")
+    assert_empty Dir.glob(File.join(@base, "**", "up"))
+  end
+
+  def test_a_message_that_does_not_open_is_a_notice_in_every_folder
+    two_folders
+    send_to("bob.desk", "alice", "--project", "api")
+    @server.messages["demo.alice"].first["from"] = "carol.mbp"
+    %w[app api].each do |name|
+      folder_cli("alice.mbp", name, "sync")
+      assert_equal [ "true" ], held_items("alice.mbp", name).map { |text| front(text)["unreadable"] }
+    end
+  end
+
+  def test_a_folder_without_a_usable_label_shows_everything
+    join_all
+    add_folders("alice.mbp", "all")
+    send_to("bob.desk", "alice", "--project", "api")
+    assert_nil folder_cli("alice.mbp", "all", "sync")["label"]
+    assert_equal 1, held_items("alice.mbp", "all").size
+  end
+
+  def test_a_parked_message_waits_sealed_and_arrives_after_the_server_dropped_it
+    two_folders
+    send_to("bob.desk", "alice,everyone", "--project", "api", "--body-file", body_file(SECRET_TEXT), subject: "heron")
+    folder_cli("alice.mbp", "app", "sync")
+    assert_equal 2, parked_files("alice.mbp").size
+    parked_files("alice.mbp").each { |path| refute_includes File.read(path), "heron" }
+    @server.messages.clear
+    @now += 8 * 86_400
+    result = folder_cli("alice.mbp", "api", "sync")
+    assert_equal 2, written(result)
+    assert(held_items("alice.mbp", "api").all? { |text| text.include?(SECRET_TEXT) })
+    assert_empty parked_files("alice.mbp")
+  end
+
+  # `list` drops a note to everyone after 7 days, counted from its arrival
+  # here when it was parked.
+  def test_a_note_to_everyone_that_was_parked_for_long_is_still_listed
+    two_folders
+    @now -= 9 * 86_400
+    send_to("bob.desk", "everyone", "--project", "api")
+    folder_cli("alice.mbp", "app", "sync")
+    @now += 9 * 86_400
+    folder_cli("alice.mbp", "api", "sync")
+    in_folder("alice.mbp", "api") do
+      assert_equal 1, InboxStore.notices.size
+      assert_equal 2, InboxPromptHook.notice_lines.size
+    end
+  end
+
+  def test_the_folder_that_takes_a_message_decides_on_trust
+    two_folders
+    roster = File.join(in_folder("alice.mbp", "api") { InboxStore.root }, "roster.json")
+    File.write(roster, JSON.generate(JSON.parse(File.read(roster)).merge("trusted_parties" => [])))
+    send_to("bob.desk", "alice", "--project", "api")
+    %w[app api].each { |name| folder_cli("alice.mbp", name, "sync") }
+    assert_equal [ "data" ], held_items("alice.mbp", "api").map { |text| front(text)["trust"] }
+  end
+
+  def test_a_crash_between_parking_and_the_cursor_loses_and_doubles_nothing
+    two_folders
+    send_to("bob.desk", "alice", "--project", "api")
+    box = folder_box("alice.mbp", "app")
+    box.define_singleton_method(:save_cursor) { |*| raise Interrupt }
+    as("alice.mbp") { assert_raises(Interrupt) { box.sync("PERSON") } }
+    found = parked_files("alice.mbp")
+    assert_equal 1, found.size, "parked before the cursor moves"
+    assert_nil box.cursor("PERSON")
+    folder_cli("alice.mbp", "app", "sync")
+    assert_equal found, parked_files("alice.mbp")
+    assert_equal 1, written(folder_cli("alice.mbp", "api", "sync"))
+  end
+
+  def test_a_message_that_cannot_be_parked_stops_before_the_cursor_or_is_shown
+    two_folders
+    send_to("bob.desk", "alice", "--project", "api")
+    box = folder_box("alice.mbp", "app")
+    box.projects.define_singleton_method(:park) { |*| raise Errno::ENOSPC }
+    as("alice.mbp") { assert_raises(Errno::ENOSPC) { box.sync("PERSON") } }
+    assert_nil box.cursor("PERSON")
+    row = @server.messages["demo.alice"].first
+    odd = row.merge("extra" => "\xff")
+    box = folder_box("alice.mbp", "app")
+    box.client.define_singleton_method(:poll) { |*, **| { "messages" => [ odd ], "cursor" => odd["cursor"] } }
+    as("alice.mbp") { assert_equal 1, box.sync("PERSON")["written"].size, "what cannot be kept for its folder is shown here" }
+  end
+
+  def test_a_row_parked_after_its_folder_synced_is_only_deleted
+    two_folders
+    send_to("bob.desk", "alice", "--project", "api")
+    folder_cli("alice.mbp", "api", "sync")
+    folder_cli("alice.mbp", "app", "sync")
+    assert_equal 1, parked_files("alice.mbp").size
+    assert_equal 0, written(folder_cli("alice.mbp", "api", "sync"))
+    assert_equal 1, held_items("alice.mbp", "api").size
+    assert_empty parked_files("alice.mbp")
+  end
+
+  def test_one_process_takes_a_parked_row_and_a_dead_ones_claim_is_taken_again
+    two_folders
+    send_to("bob.desk", "alice", "--project", "api")
+    folder_cli("alice.mbp", "app", "sync")
+    @server.messages.clear
+    file = parked_files("alice.mbp").first
+    held = "#{file}.#{Process.ppid}"
+    File.rename(file, held)
+    assert_equal 0, written(folder_cli("alice.mbp", "api", "sync")), "a live process has it"
+    assert File.file?(held)
+    gone = Process.spawn("true").tap { |pid| Process.wait(pid) }
+    File.rename(held, "#{file}.#{gone}")
+    assert_equal 1, written(folder_cli("alice.mbp", "api", "sync"))
+    assert_empty parked_files("alice.mbp")
+  end
+
+  def test_a_claim_whose_pid_was_reused_does_not_hide_the_row_for_good
+    two_folders
+    send_to("bob.desk", "alice", "--project", "api")
+    folder_cli("alice.mbp", "app", "sync")
+    file = parked_files("alice.mbp").first
+    held = "#{file}.#{Process.ppid}"
+    File.rename(file, held)
+    File.utime(Time.now - 3600, Time.now - 3600, held)
+    @server.messages.clear
+    assert_equal 1, written(folder_cli("alice.mbp", "api", "sync"))
+  end
+
+  def test_a_local_key_problem_keeps_a_parked_row
+    two_folders
+    send_to("bob.desk", "alice.mbp", "--project", "api")
+    folder_cli("alice.mbp", "app", "sync")
+    @server.messages.clear
+    path = as("alice.mbp") { box("alice.mbp").keys.key_path }
+    kept = File.read(path)
+    File.write(path, "junk")
+    assert_equal "bad_private_key", folder_cli("alice.mbp", "api", "sync")["error"]
+    File.write(path, kept)
+    assert_equal 1, written(folder_cli("alice.mbp", "api", "sync"))
+  end
+
+  def test_damaged_parked_rows_each_leave_a_notice
+    two_folders
+    2.times { |n| send_to("bob.desk", "alice", "--project", "api", subject: "n#{n}") }
+    folder_cli("alice.mbp", "app", "sync")
+    @server.messages.clear
+    parked_files("alice.mbp").each do |path|
+      File.write(path, "{")
+      File.rename(path, "#{path}.keep")
+    end
+    2.times do
+      kept = Dir.glob("#{File.dirname(parked_files('alice.mbp').first)}/*.keep").first
+      File.rename(kept, kept.delete_suffix(".keep"))
+      assert_equal 1, written(folder_cli("alice.mbp", "api", "sync"))
+    end
+  end
+
+  def test_a_parked_row_that_cannot_be_read_now_is_kept
+    two_folders
+    send_to("bob.desk", "alice", "--project", "api")
+    folder_cli("alice.mbp", "app", "sync")
+    @server.messages.clear
+    File.chmod(0, *parked_files("alice.mbp"))
+    assert_raises(Errno::EACCES) { folder_cli("alice.mbp", "api", "sync") }
+    File.chmod(0o600, *parked_files("alice.mbp"))
+    assert_equal %w[plan], folder_cli("alice.mbp", "api", "sync")["roles"].flat_map { |role| role["written"] }.map { |path| front(File.read(path))["subject"] }
+  end
+
+  def test_parked_rows_arrive_oldest_first
+    two_folders
+    8.times { |n| send_to("bob.desk", "alice", "--project", "api", subject: "n#{n}") }
+    folder_cli("alice.mbp", "app", "sync")
+    paths = folder_cli("alice.mbp", "api", "sync")["roles"].flat_map { |role| role["written"] }
+    assert_equal (0..7).map { |n| "n#{n}" }, paths.map { |path| front(File.read(path))["subject"] }
+  end
+
+  def test_a_parked_row_whose_key_is_gone_is_a_notice
+    two_folders
+    send_to("bob.desk", "alice.mbp", "--project", "api")
+    folder_cli("alice.mbp", "app", "sync")
+    2.times do
+      as("alice.mbp") { box("alice.mbp").keys.rotate }
+      @now += 23 * 86_400
+    end
+    @server.messages.clear
+    folder_cli("alice.mbp", "api", "sync")
+    assert_includes held_items("alice.mbp", "api").first, "no_wrap"
+  end
+
+  def test_a_project_this_mac_does_not_have_is_named_and_delivered_once_added
+    join_all
+    add_folders("alice.mbp", "app")
+    2.times { send_to("bob.desk", "alice", "--project", "api") }
+    result = folder_cli("alice.mbp", "app", "sync")
+    assert_equal [ { "project" => "api", "messages" => 2 } ], result["not_here"]
+    assert_includes result["not_here_note"], "remote project add --profile demo"
+    @server.messages.clear
+    @now += 20 * 86_400
+    add_folders("alice.mbp", "api")
+    listed = folder_cli("alice.mbp", "app", "project", "list")
+    assert_equal({ "app" => 0, "api" => 2 }, listed["projects"].to_h { |row| row.values_at("label", "parked") })
+    assert_equal 2, written(folder_cli("alice.mbp", "api", "sync"))
+    refute folder_cli("alice.mbp", "app", "sync").key?("not_here")
+  end
+
+  def test_a_folder_that_is_gone_no_longer_counts
+    two_folders
+    send_to("bob.desk", "alice", "--project", "api")
+    FileUtils.remove_entry(folder("alice.mbp", "api"))
+    assert_equal [ "api" ], folder_cli("alice.mbp", "app", "sync")["not_here"].map { |row| row["project"] }
+  end
+
+  def test_peek_shows_parked_rows_counts_the_rest_and_writes_nothing
+    two_folders
+    send_to("bob.desk", "alice", "--project", "api", subject: "parked one")
+    folder_cli("alice.mbp", "app", "sync")
+    send_to("bob.desk", "alice", "--project", "web")
+    before = Dir.glob(File.join(home("alice.mbp"), "**", "*"), File::FNM_DOTMATCH).select { |path| File.file?(path) && !path.end_with?(".stamp") }.to_h { |path| [ path, File.read(path) ] }
+    person = ->(result) { result["roles"].find { |role| role["role"] == "PERSON" } }
+    api = person.call(folder_cli("alice.mbp", "api", "sync", "--peek"))
+    assert_equal [ 1, { "web" => 1 } ], api.values_at("waiting", "elsewhere")
+    assert_includes api["items"].first, "parked one"
+    assert_equal [ 0, { "web" => 1 } ], person.call(folder_cli("alice.mbp", "app", "sync", "--peek")).values_at("waiting", "elsewhere")
+    after = Dir.glob(File.join(home("alice.mbp"), "**", "*"), File::FNM_DOTMATCH).select { |path| File.file?(path) && !path.end_with?(".stamp") }.to_h { |path| [ path, File.read(path) ] }
+    assert_equal before, after
+    @server.messages.clear
+    assert_equal 1, person.call(folder_cli("alice.mbp", "api", "sync", "--peek"))["waiting"], "the parked row alone"
+  end
+
+  def test_a_parked_message_wakes_only_the_watcher_of_its_folder
+    two_folders
+    send_to("bob.desk", "alice", "--project", "api")
+    RemoteInbox::CLI.watch_seams = { clock: -> { @now }, sleeper: ->(seconds) { @now += seconds } }
+    assert_equal "timeout", folder_cli("alice.mbp", "app", "watch", "--ttl", "60")["event"]
+    @server.messages.clear
+    assert_equal [ "inbox_items", 1 ], folder_cli("alice.mbp", "api", "watch", "--ttl", "60").values_at("event", "items")
+  end
+
+  # Sending.
+
+  def test_a_post_reaches_the_other_folder_of_the_same_mac_and_not_its_own
+    two_folders
+    assert_equal true, folder_cli("alice.mbp", "app", "send", "--to", "alice", "--project", "api", "--subject", "x", "--no-body")["sent"]
+    assert_equal true, folder_cli("alice.mbp", "app", "send", "--to", "alice", "--project", "all", "--subject", "y", "--no-body")["sent"]
+    folder_cli("alice.mbp", "app", "sync")
+    folder_cli("alice.mbp", "api", "sync")
+    assert_empty subjects("alice.mbp", "app")
+    assert_equal %w[x y], subjects("alice.mbp", "api")
+  end
+
+  def test_a_post_of_an_older_toolkit_stays_an_own_post_in_every_folder
+    two_folders
+    cursor = @server.deliver("demo.alice", from: "alice.mbp", subject: "mine", body: "plain")
+    File.write(folder_box("alice.mbp", "app").sent_path, "demo.alice\t#{cursor}\n")
+    assert_equal 0, %w[app api].sum { |name| written(folder_cli("alice.mbp", name, "sync")) }
+  end
+
+  def test_a_send_carries_the_folders_label_inside_the_box
+    two_folders
+    add_folders("bob.desk", "api", origin: ->(_name) { "https://git.example.test/bob/API.git" })
+    folder_cli("bob.desk", "api", "send", "--to", "alice", "--subject", "x", "--no-body")
+    refute_includes JSON.generate(@server.messages), "api"
+    folder_cli("alice.mbp", "app", "sync")
+    assert_empty subjects("alice.mbp", "app")
+    folder_cli("alice.mbp", "api", "sync")
+    assert_equal %w[x], subjects("alice.mbp", "api")
+  end
+
+  def test_a_send_from_a_folder_that_never_joined_is_for_all
+    join_all
+    FileUtils.mkdir_p(folder("alice.mbp", "notes"))
+    box = folder_box("alice.mbp", "notes")
+    box.define_singleton_method(:label) { "notes" }
+    assert_equal "all", box.outgoing_label
+  end
+
+  def test_a_label_nobody_here_has_is_sent_with_a_note_and_a_bad_one_is_not_sent
+    two_folders
+    ask = ->(*project) { folder_cli("alice.mbp", "app", "send", "--to", "bob", "--subject", "x", "--no-body", "--project", *project) }
+    assert_equal [ true, true ], ask.call("wbe").then { |row| [ row["sent"], row["note"].include?("wbe") ] }
+    %w[api app all API].each { |label| refute ask.call(label).key?("note"), label }
+    count = @server.messages["demo.bob"].size
+    [ "../x", "a b", "" ].each { |label| assert_equal "bad_project", ask.call(label)["error"], label.inspect }
+    assert_equal count, @server.messages["demo.bob"].size
+  end
+
+  def test_a_retry_keeps_the_project
+    join_all
+    @server.fault("POST", %r{/messages/demo\.carol}, [ 500, { error: "internal" } ])
+    assert_includes send_to("bob.desk", "carol", "--project", "api")["retry"], "--project api"
+  end
+
+  def test_an_announcement_is_sorted_too_and_a_bad_project_announces_nothing
+    two_folders
+    announce = ->(*more) { folder_cli("alice.mbp", "app", "--from", "PERSON", "--subject", "news", "--no-body", *more, verb: "announce") }
+    assert_equal "bad_project", announce.call("--remote", "--project", "../x")["error"]
+    assert_equal "project_needs_remote", announce.call("--project", "api")["error"]
+    assert_empty held_items("alice.mbp", "app")
+    assert_equal true, announce.call("--remote", "--project", "api")["remote"].first["sent"]
+    folder_cli("alice.mbp", "api", "sync")
+    assert_equal %w[news], subjects("alice.mbp", "api")
+  end
+
+  def test_each_folder_gets_the_notice_of_a_changed_pinned_doc
+    two_folders
+    %w[app api].each do |name|
+      path = File.join(in_folder("alice.mbp", name) { InboxStore.root }, "roster.json")
+      File.write(path, JSON.generate(JSON.parse(File.read(path)).merge("remote_pinned_doc" => "plan")))
+    end
+    client("bob.desk").put_doc("plan", "one")
+    changed = -> { %w[app api].map { |name| folder_cli("alice.mbp", name, "sync").dig("pinned", "changed") } }
+    assert_equal [ false, false ], changed.call
+    client("bob.desk").put_doc("plan", "two")
+    assert_equal [ true, true ], changed.call
+    assert_equal [ false, false ], changed.call
+  end
+
+  # What the client before projects read from a box: these names, nothing else.
+  def test_an_older_client_reads_a_labelled_message
+    join_all
+    send_to("bob.desk", "alice.mbp", "--project", "api", "--body-file", body_file(SECRET_TEXT))
+    row = @server.messages["demo.alice.mbp"].first
+    box = JSON.parse(row["body"])
+    key = as("alice.mbp") { box("alice.mbp").keys.unwrap(box["wraps"], "msg:#{box['id']}") }
+    data = InboxTeam::Crypto.open_message(key, box["box"], id: box["id"], from: "bob.desk", mailbox: "demo.alice.mbp")
+    assert_equal [ 1, "plan", SECRET_TEXT, %w[alice.mbp], "api" ], [ box["cf_sealed"], *data.values_at("subject", "body", "tagged", "project") ]
+  end
 end

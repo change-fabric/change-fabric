@@ -9,6 +9,7 @@ require_relative 'inbox_remote'
 require_relative 'inbox_roster'
 require_relative 'inbox_store'
 require_relative 'inbox_team_keys'
+require_relative 'inbox_team_projects'
 
 # Joins a team inbox as one agent. The joiner runs it in a real terminal, in
 # the project's directory:
@@ -37,7 +38,7 @@ class InboxTeamJoin
   USAGE = 'usage: inbox_team_join.rb --profile NAME --project NAME --party PERSON.AGENT --endpoint https://... --trusted A,B|none'
   OPTIONS = %w[profile project party endpoint trusted].freeze
 
-  Stop = Class.new(StandardError)
+  Stop = InboxTeam::Folder::Stop
 
   def initialize(stdin: $stdin, stdout: $stdout, stderr: $stderr, home: Dir.home, cwd: Dir.pwd, root: nil,
                  client_factory: ->(settings) { InboxRemote::Client.new(settings, stamps: InboxRemote::StampFile.for(settings)) })
@@ -113,41 +114,17 @@ class InboxTeamJoin
   end
 
   # Nothing already on this machine is replaced: not another agent's profile,
-  # and not a roster whose roles would move to another project.
+  # and not a roster in other use (InboxTeam::Folder).
   def check_place!(opts, root)
     here = InboxRemote::Config.profiles.find { |row| row['profile'] == opts[:profile] && !row['legacy'] }
     if here && [ here['party'], here['endpoint'].to_s.chomp('/') ] != [ opts[:party], opts[:endpoint].chomp('/') ]
       raise Stop, "the profile #{opts[:profile]} here belongs to #{here['party']} at #{here['endpoint']}; pick another --profile"
     end
-    mapped = InboxRoster.wire_roles(root)['AGENT']
-    raise Stop, "this project's inbox here already belongs to #{mapped}; each agent needs its own inbox root" if mapped && mapped != opts[:party]
-
-    clash = mapped ? [] : InboxRoster.roles(root) & InboxRoster::TEAM_ROLES
-    raise Stop, "roster.json already uses the role #{clash.first} for something else; set INBOX_ROOT to a new directory" unless clash.empty?
-
-    others = InboxRoster.roles(root) - InboxRoster::TEAM_ROLES
-    project = InboxRoster.remote_project(root) || derived_project(root) unless others.empty?
-    unless [ nil, opts[:project] ].include?(project)
-      raise Stop, "roster.json already has roles for the project #{project}; set INBOX_ROOT to a new directory for #{opts[:project]}"
-    end
-
-    check_default!(opts, InboxRoster.remote_profile(root), others)
+    folder(opts, root).check!
   end
 
-  # The team profile becomes the one used when no --profile is given, so a
-  # plain `remote send` is encrypted. It never takes that place from another
-  # connection by itself.
-  def check_default!(opts, current, others)
-    return if current == opts[:profile] || (current.nil? && others.empty?)
-
-    why = current ? "roster.json uses the profile #{current} by default" : "roster.json has roles of another connection (#{others.join(', ')})"
-    raise Stop, "#{why}. Either set INBOX_ROOT to a new directory, or set \"remote_profile\": \"#{opts[:profile]}\" in roster.json first; " \
-                'the older roles then need --profile (legacy, or their own) on each command'
-  end
-
-  def derived_project(root)
-    require_relative 'inbox_remote_sync'
-    RemoteInbox.project_name(root, @cwd)
+  def folder(opts, root)
+    InboxTeam::Folder.new(root: root, cwd: @cwd, profile: opts[:profile], project: opts[:project], party: opts[:party])
   end
 
   def secret_for(opts)
@@ -202,12 +179,7 @@ class InboxTeamJoin
     InboxRemote::Config.write_team(opts[:profile], project: opts[:project])
     InboxRemote::Config.write(endpoint: settings.endpoint, party: settings.party, profile: opts[:profile])
     InboxRemote::Config.write_secret(settings.party, settings.secret, profile: opts[:profile])
-    person, agent = settings.party.split('.', 2)
-    FileUtils.mkdir_p(root)
-    InboxRoster.set_team(root, project: opts[:project], person: person, agent: agent, profile: opts[:profile])
-    InboxRoster.set_trusted_parties(root, InboxRoster.trusted_parties(root) | trusted(opts) | [ person ])
-    [ *InboxRoster::TEAM_ROLES.map { |role| File.join('inbox', role) }, 'done', 'status', 'ledger' ].each { |dir| FileUtils.mkdir_p(File.join(root, dir)) }
-    FileUtils.touch(File.join(root, 'LEDGER.md'))
+    folder(opts, root).write(trusted: trusted(opts))
   end
 
   def finish(keys, fingerprint, verified, directory)

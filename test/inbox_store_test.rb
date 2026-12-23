@@ -2,6 +2,7 @@
 
 require "minitest/autorun"
 require "json"
+require "open3"
 require "stringio"
 require "tmpdir"
 require "fileutils"
@@ -37,6 +38,17 @@ class InboxStoreTest < Minitest::Test
   def test_append_refuses_with_no_roster_when_roster_json_is_absent
     result = run_cli([ "append", "BUILD", "--from", "PLAN", "--subject", "hello", "--no-body" ])
     assert_equal "no_roster", result["error"]
+  end
+
+  # Called by its full path, as installed, a verb whose file requires
+  # inbox_store must not load the command a second time and run it twice.
+  def test_the_command_runs_once_when_called_by_its_full_path
+    script = File.expand_path("../scripts/inbox_store.rb", __dir__)
+    [ %w[remote file list], %w[remote transfers], %w[remote hold request x] ].each do |argv|
+      out, err, = Open3.capture3(RbConfig.ruby, script, *argv, "--profile", "nope")
+      assert_empty err, argv.join(" ")
+      assert_equal [ "remote_config_missing" ], out.lines.map { |line| JSON.parse(line)["error"] }
+    end
   end
 
   def test_root_outside_a_project_raises_not_a_project

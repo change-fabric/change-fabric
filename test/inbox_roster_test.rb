@@ -85,4 +85,11 @@ class InboxRosterTest < Minitest::Test
     assert_equal({}, InboxRoster.load(@root))
     assert_equal [], InboxRoster.roles(@root)
   end
+
+  def test_remote_label_is_one_added_key
+    InboxRoster.write(@root, roles: %w[PLAN])
+    assert_nil InboxRoster.remote_label(@root)
+    InboxRoster.set_remote_label(@root, "app")
+    assert_equal [ "app", %w[PLAN] ], [ InboxRoster.remote_label(@root), InboxRoster.roles(@root) ]
+  end
 end

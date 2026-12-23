@@ -5,6 +5,11 @@ require 'json'
 require 'time'
 require 'fileutils'
 require 'io/wait'
+
+# Run as the command, this file is not a loaded feature, so a verb's own
+# `require_relative 'inbox_store'` would load it again and run the command twice.
+$LOADED_FEATURES.push(*[ File.expand_path(__FILE__), File.realpath(__FILE__) ].uniq) if __FILE__ == $PROGRAM_NAME
+
 require_relative 'inbox_paths'
 require_relative 'inbox_roster'
 
@@ -166,12 +171,13 @@ module InboxStore
       meta = frontmatter(File.read(path))
       next unless meta['status'] == 'fyi' && meta['remote_cursor']
 
-      sent = meta['remote_cursor'][/\A\d{20}/].to_i / 1_000_000_000
-      next if sent < now.to_i - age
+      # One parked for another folder counts from when it got here.
+      since = meta['remote_arrived'] ? meta['remote_arrived'].to_i : meta['remote_cursor'][/\A\d{20}/].to_i / 1_000_000_000
+      next if since < now.to_i - age
 
       item = { 'path' => path, 'from' => meta['from'], 'to' => meta['to'], 'subject' => meta['subject'], 'refs' => meta['refs'], 'status' => 'fyi' }
       TEAM_FIELDS.each { |key| item[key] = meta[key] if meta[key] }
-      [ meta['remote_cursor'], item ]
+      [ [ since, meta['remote_cursor'] ], item ]
     end.sort_by(&:first).reverse.map(&:last)
   rescue StandardError
     []
@@ -343,7 +349,7 @@ module InboxStore
   class CLI
     USAGE = 'inbox_store.rb init --roles A,B,C | root | ' \
             'append <TO> --from <FROM> --subject S [--refs R] --body-file F|-|--no-body | ' \
-            'announce --from <ROLE> --subject S --body-file F|-|--no-body [--refs R] | ' \
+            'announce --from <ROLE> --subject S --body-file F|-|--no-body [--refs R] [--remote [--project P|all]] | ' \
             'bind <ROLE> [--session-name NAME] [--session ID] | ' \
             'list [--role R] [--json] | pick <path> | done <path> [--clause C] [--note N] [--blocked] | ' \
             'unblock <path> | ' \
@@ -478,6 +484,9 @@ module InboxStore
       return fail(out, 'bad_actor', 'from' => from, 'actors' => InboxStore.actors) unless InboxStore.actors.include?(from)
       return fail(out, 'missing_subject', 'usage' => USAGE) if subject.empty?
 
+      return fail(out, 'project_needs_remote', 'message' => '--project sorts a remote announcement; add --remote') if opts.key?('project') && !opts['remote']
+
+      project = announce_project(opts)
       body = Body.new(opts).read
       slug = InboxStore.slugify(opts['slug'] || subject)
       refs = opts['refs'].to_s
@@ -491,13 +500,23 @@ module InboxStore
       line = InboxStore.append_ledger(InboxStore.ledger_line(from, 'all', 'note', slug, subject))
       result = { 'paths' => paths, 'roles' => roles, 'slug' => slug, 'ledger' => line,
                  'doorbell' => "Inbox announce: #{subject} - notify #{roles.join(', ')}" }
-      result['remote'] = announce_remote(subject, body, refs, opts['profile']) if opts['remote']
+      result['remote'] = announce_remote(subject, body, refs, opts['profile'], project) if opts['remote']
       emit(out, result)
+    end
+
+    # Checked before the local half is written, so a typo announces nothing.
+    def self.announce_project(opts)
+      return nil unless opts.key?('project')
+
+      require_relative 'inbox_remote_sync'
+      InboxTeam::Label.from(opts)
+    rescue InboxRemote::Refused => e
+      raise Body::Refused.new(e.code, e.message)
     end
 
     # One remote post per roster role. Each is sent once and never retried;
     # a failure is reported for that role and the rest still go.
-    def self.announce_remote(subject, body, refs, profile_flag)
+    def self.announce_remote(subject, body, refs, profile_flag, project = nil)
       require_relative 'inbox_remote_sync'
       begin
         profile = RemoteInbox::CLI.resolve_profile(profile_flag)
@@ -507,7 +526,8 @@ module InboxStore
         return { 'sent' => false, 'error' => 'remote_config_missing', 'message' => e.message }
       end
       box = RemoteInbox.new(root: InboxStore.root, client: client, profile: profile)
-      return announce_team(box, subject, body, refs) if box.team?
+      return announce_team(box, subject, body, refs, project) if box.team?
+      return { 'sent' => false, 'error' => 'not_a_team_profile', 'message' => '--project needs a profile set up with inbox_team_join.rb' } if project
 
       box.roles.map do |role|
         box.send_message(role, subject: subject, body: body, refs: refs)
@@ -518,9 +538,11 @@ module InboxStore
     end
 
     # A team inbox has one mailbox for this, so it is one encrypted post.
-    def self.announce_team(box, subject, body, refs)
-      sent = box.send_team([ 'everyone' ], subject: subject, body: body, refs: refs)
-      sent['new_keys'].empty? ? sent['results'] : sent['results'].map { |row| row.merge('new_keys' => sent['new_keys']) }
+    def self.announce_team(box, subject, body, refs, project = nil)
+      sent = box.send_team([ 'everyone' ], subject: subject, body: body, refs: refs, project: project)
+      extra = box.project_note(project)
+      extra['new_keys'] = sent['new_keys'] unless sent['new_keys'].empty?
+      sent['results'].map { |row| row.merge(extra) }
     rescue InboxRemote::Refused => e
       [ { 'to' => 'everyone', 'sent' => false, 'error' => e.code, 'message' => e.message } ]
     rescue InboxRemote::Error => e

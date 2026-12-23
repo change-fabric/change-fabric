@@ -147,6 +147,29 @@ class InboxTeamAcceptanceTest < Minitest::Test
   # Scoped reads already keep others from fetching a message. This shows the
   # encryption does so by itself: the stored body goes straight to agents the
   # tag does not name, as if they could read the table.
+  # Two folders of one Mac over the real server, which drops a message after 7
+  # days. The labels are in the rosters.
+  def test_a_folder_that_syncs_after_the_server_dropped_its_message_still_gets_it
+    word = "quince-label"
+    folders = [ "medlar-label", word ].to_h do |label|
+      root = File.join(home("alice.mbp"), label)
+      cwd = File.join(root, "repo")
+      FileUtils.mkdir_p(cwd)
+      InboxRoster.set_team(root, project: "demo", person: "alice", agent: "mbp", profile: "demo")
+      InboxRoster.set_trusted_parties(root, %w[bob])
+      InboxRoster.set_remote_label(root, label)
+      [ label, -> { RemoteInbox.new(root: root, client: client("alice.mbp"), cwd: cwd, home: home("alice.mbp"), machine: "alice-mbp-1", now: -> { @now }, profile: "demo") } ]
+    end
+    assert_equal true, cli("bob.desk", "send", "--to", "alice", "--project", word, "--subject", "late", "--no-body")["sent"]
+    first = as("alice.mbp") { folders.values.first.call.sync("PERSON") }
+    assert_equal [ [], { word => 1 } ], first.values_at("written", "elsewhere")
+    refute_includes @server.everything, word
+    @now += 8 * 86_400
+    assert_empty polled("alice.mbp", "demo.alice"), "the server has dropped it"
+    second = as("alice.mbp") { folders[word].call.sync("PERSON") }
+    assert_equal [ "late" ], second["written"].map { |path| front(File.read(path))["subject"] }
+  end
+
   def test_a_stored_message_is_wrapped_only_for_its_tag_and_opens_for_nobody_else
     { "alice" => [ "demo.alice", %w[alice.desk alice.mbp] ], "alice.desk" => [ "demo.alice.desk", %w[alice.desk] ],
       "everyone" => [ "demo.ALL", TeamHomes::AGENTS.sort ] }.each do |tag, (mailbox, readers)|

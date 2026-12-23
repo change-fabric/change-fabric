@@ -218,7 +218,9 @@ module InboxTeam
 
     def self.path(box, id) = File.join(dir(box), "#{id}.json")
 
-    def start(path, tags, subject:, body:, wait:)
+    # `project` is fixed here and kept in the journal, so a resume from another
+    # folder still names the project the file was sent for.
+    def start(path, tags, subject:, body:, wait:, project: nil)
       source = File.realpath(path)
       stat = File.stat(source)
       raise Refused.new('not_a_file', 'only a regular file can be sent; pack a folder into an archive first') unless stat.file?
@@ -230,10 +232,11 @@ module InboxTeam
       names = tags.flat_map { |tag| directory.resolve(tag) }.uniq
       wraps, skipped, fresh = wraps_for(names, directory, key, id)
       note = { 'subject' => subject, 'body' => body }
+      project = @box.outgoing_label(project)
       # The message goes out last, so one that cannot be sent stops here.
-      @box.check_fits!(tags, directory, **message_for(id, stat.size, base_name(source), note))
+      @box.check_fits!(tags, directory, project: project, **message_for(id, stat.size, base_name(source), note))
       journal = Journal.new(self.class.path(@box, id), {
-        'id' => id, 'path' => source, 'size' => stat.size, 'source' => identity(stat), 'tags' => tags, 'recipients' => wraps.map { |w| w['party'] },
+        'id' => id, 'path' => source, 'size' => stat.size, 'source' => identity(stat), 'tags' => tags, 'project' => project, 'recipients' => wraps.map { |w| w['party'] },
         'wraps' => wraps, 'hashes' => {}, 'notified' => [], 'maybe' => [], 'state' => 'new', 'created' => Time.now.to_i,
         'note' => Crypto.seal_message(key, note, id: id, from: keys.party, mailbox: 'journal')
       })
@@ -253,7 +256,7 @@ module InboxTeam
     end
 
     # Adds readers to a file already sent, and tells them.
-    def share(id, tags)
+    def share(id, tags, project: nil)
       directory = files_directory
       Tags.check!(tags, directory)
       view = client.file(id)
@@ -264,7 +267,7 @@ module InboxTeam
       wraps, skipped, fresh = wraps_for(tags.flat_map { |tag| directory.resolve(tag) }.uniq, directory, key, id)
       added = retrying { client.add_wraps(id, wraps) }['added']
       name = manifest['name'].to_s
-      sent = tell(id, view['size'], name, tags, { 'subject' => nil, 'body' => '' }, directory)
+      sent = tell(id, view['size'], name, tags, { 'subject' => nil, 'body' => '' }, directory, project)
       result = { 'id' => id, 'shared_with' => Array(added).map { |party| InboxRemote::Envelope.attr(party) } - [ keys.party ], 'results' => sent['results'] }
       result.merge!({ 'skipped' => skipped, 'new_keys' => fresh }.reject { |_, v| v.empty? })
       sent['results'].all? { |row| row['sent'] == true } ? result : result.merge('error' => 'not_all_told')
@@ -411,7 +414,7 @@ module InboxTeam
       note = Crypto.open_message(key, journal['note'], id: id, from: keys.party, mailbox: 'journal')
       maybe = Array(journal['maybe'])
       left = journal['tags'] - journal['notified'] - maybe
-      results = left.empty? ? [] : tell_once(journal, left, maybe) { tell(id, journal['size'], base_name(journal['path']), left, note, directory)['results'] }
+      results = left.empty? ? [] : tell_once(journal, left, maybe) { tell(id, journal['size'], base_name(journal['path']), left, note, directory, project_of(journal))['results'] }
       result = { 'id' => id, 'state' => 'complete', 'size' => journal['size'], 'recipients' => journal['recipients'] - [ keys.party ], 'results' => results }
       result.merge(untold(journal))
     end
@@ -440,12 +443,16 @@ module InboxTeam
 
       text = [ 'the file is uploaded, but not every message is known to have gone out.' ]
       text << "To send the rest: remote file resume #{journal['id']}." unless failed.empty?
-      text << "No answer came for #{maybe.join(', ')}, so it may have arrived and is not sent again. Ask, or send it again with: remote file share #{journal['id']} --to #{maybe.join(',')}" unless maybe.empty?
+      text << "No answer came for #{maybe.join(', ')}, so it may have arrived and is not sent again. Ask, or send it again with: remote file share #{journal['id']} --to #{maybe.join(',')} --project #{project_of(journal)}" unless maybe.empty?
       { 'error' => 'not_all_told', 'maybe_told' => maybe, 'message' => text.join(' ') }.reject { |_, value| value == [] }
     end
 
-    def tell(id, size, name, tags, note, directory)
-      @box.send_team(tags, directory: directory, **message_for(id, size, name, note))
+    # A journal from an older toolkit names no project, so its message is for
+    # every folder.
+    def project_of(journal) = journal['project'] || Label::ALL
+
+    def tell(id, size, name, tags, note, directory, project)
+      @box.send_team(tags, directory: directory, project: project, **message_for(id, size, name, note))
     end
 
     def message_for(id, size, name, note)
@@ -725,8 +732,8 @@ module InboxTeam
 
   # `remote file <verb>`.
   module TransferCLI
-    USAGE = 'remote file send PATH --to NAMES [--subject S] [--body-file F|-] [--no-wait] | remote file resume ID | remote file get ID | ' \
-            'remote file list | remote file cancel ID | remote file share ID --to NAMES'
+    USAGE = 'remote file send PATH --to NAMES [--project P|all] [--subject S] [--body-file F|-] [--no-wait] | remote file resume ID | remote file get ID | ' \
+            'remote file list | remote file cancel ID | remote file share ID --to NAMES [--project P|all]'
 
     module_function
 
@@ -736,22 +743,24 @@ module InboxTeam
       upload = Upload.new(box: box, storage: storage, sleeper: sleeper, log: log, url_rule: url_rule)
       return list(box) if verb == 'list'
       raise Refused.new('usage', USAGE) if target.to_s.empty?
-      return start(upload, target, opts, wait) if verb == 'send'
+      return start(box, upload, target, opts, wait) if verb == 'send'
       raise InboxRemote::Invalid, "bad file id: #{target.inspect}" unless target.match?(InboxRemote::Client::FILE_ID)
 
       case verb
       when 'resume' then upload.resume(target, wait: wait)
-      when 'share' then upload.share(target, Tags.parse(opts['to']))
+      when 'share' then upload.share(target, Tags.parse(opts['to']), project: Label.from(opts)).merge(box.project_note(Label.from(opts)))
       when 'get' then Download.new(box: box, storage: storage, sleeper: sleeper, log: log, free_bytes: free_bytes, url_rule: url_rule).get(target, wait: wait)
       when 'cancel' then cancel(box, target)
       else raise Refused.new('usage', USAGE)
       end
     end
 
-    def start(upload, path, opts, wait)
+    def start(box, upload, path, opts, wait)
       raise Refused.new('no_such_file', 'no such file', { 'file' => path }) unless File.exist?(path)
 
-      upload.start(path, Tags.parse(opts['to']), subject: opts['subject'], body: InboxStore::Body.new(opts).read(optional: true), wait: wait)
+      project = Label.from(opts)
+      upload.start(path, Tags.parse(opts['to']), project: project, subject: opts['subject'], body: InboxStore::Body.new(opts).read(optional: true), wait: wait)
+            .merge(box.project_note(project))
     end
 
     def cancel(box, id)

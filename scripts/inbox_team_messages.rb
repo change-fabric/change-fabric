@@ -5,6 +5,7 @@ require 'securerandom'
 require 'shellwords'
 require_relative 'inbox_remote'
 require_relative 'inbox_team_keys'
+require_relative 'inbox_team_projects'
 
 module InboxTeam
   # Tags a sender types: a person (`alice`), one agent (`alice.mbp`) or
@@ -40,8 +41,8 @@ module InboxTeam
   end
 
   # Seals and opens team messages. A message is one JSON object in the body
-  # under a fixed subject; its subject, body and tags are inside a box under a
-  # fresh key, wrapped once per reader. There is no plaintext path: a mailbox
+  # under a fixed subject; its subject, body, tags and project label are inside
+  # a box under a fresh key, wrapped once per reader. There is no plaintext path: a mailbox
   # nobody can read is refused.
   class Messages
     SUBJECT = '[encrypted]'
@@ -50,21 +51,22 @@ module InboxTeam
 
     # One mailbox's share of a send: either `body` to post, or `error`.
     Sealed = Struct.new(:tag, :mailbox, :body, :skipped, :error, :message, keyword_init: true)
-    Opened = Struct.new(:subject, :body, :tagged, :file, :sealed, :error, keyword_init: true)
+    Opened = Struct.new(:subject, :body, :tagged, :file, :project, :sealed, :error, keyword_init: true)
 
     def initialize(keys:, project:)
       @keys, @project = keys, project
     end
 
     # Seals one message for each tag's mailbox. Returns [sealed list, newly
-    # pinned keys].
-    def seal(tags, directory, subject:, body:, file: nil)
+    # pinned keys]. `project` is the label the readers' folders sort by; nil
+    # is for all of them.
+    def seal(tags, directory, subject:, body:, file: nil, project: nil)
       Tags.check!(tags, directory)
       ready, skipped, fresh = @keys.usable(tags.flat_map { |tag| directory.resolve(tag) }.uniq, directory)
       list = tags.map do |tag|
         names = directory.resolve(tag)
         seal_one(tag, ready.slice(*names), skipped.select { |row| names.include?(row['party']) },
-                 { 'subject' => utf8(subject), 'body' => utf8(body), 'tagged' => tags, 'file' => file }.compact)
+                 { 'subject' => utf8(subject), 'body' => utf8(body), 'tagged' => tags, 'file' => file, 'project' => project }.compact)
       end
       [ list, fresh ]
     end
@@ -135,7 +137,8 @@ module InboxTeam
       return failed(message, 'its contents are malformed') unless data.is_a?(Hash) && clean?(data) && data.values_at('subject', 'body').all?(String)
 
       tagged = data['tagged'].is_a?(Array) ? data['tagged'].first(50).grep(String) : []
-      Opened.new(subject: data['subject'], body: data['body'], sealed: true, file: file_of(data['file']), tagged: tagged.select { |tag| Tags.valid?(tag) })
+      Opened.new(subject: data['subject'], body: data['body'], sealed: true, file: file_of(data['file']),
+                 project: (data['project'] if Label.valid?(data['project'])), tagged: tagged.select { |tag| Tags.valid?(tag) })
     rescue StandardError
       failed(message, 'it does not decrypt: changed on the way, or not from where it says')
     end

@@ -121,6 +121,17 @@ module InboxRoster
     value.empty? ? nil : value
   end
 
+  # roster.json `remote_label`: this folder's project label on a team inbox,
+  # when it is not the repo's name; nil lets the caller derive it.
+  def self.remote_label(root)
+    value = load(root)['remote_label'].to_s.strip
+    value.empty? ? nil : value
+  end
+
+  def self.set_remote_label(root, label)
+    InboxPaths.write_atomically(path(root), JSON.pretty_generate(load(root).merge('remote_label' => label)))
+  end
+
   # Case-insensitive lookup of an actor input against the actual roster.
   # Roles and "all" are conventionally upper/lowercase already; humans are
   # retained exactly as roster.json spells them (e.g. "operator"), so a
