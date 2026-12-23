@@ -124,14 +124,17 @@ module QueueGoal
     argv = [ 'git', '-C', root.to_s, 'rev-parse', '--path-format=absolute', '--git-common-dir' ]
     if timeout
       result = Triage::Command.run(argv, timeout)
-      return (File.realpath(result.out.strip) if result.ok)
+      return (real(result.out) if result.ok)
     end
 
     out, status = Open3.capture2(*argv, err: File::NULL)
-    File.realpath(out.strip) if status.success?
+    real(out) if status.success?
   rescue SystemCallError
     nil
   end
+
+  # In UTF-8 like the goal file, or without a locale the two would never match.
+  def real(path) = File.realpath(path.dup.force_encoding('UTF-8').strip).dup.force_encoding('UTF-8')
 
   def save(goals)
     data = { 'version' => VERSION, 'goals' => goals.map { |goal| goal.to_h.transform_keys(&:to_s) } }

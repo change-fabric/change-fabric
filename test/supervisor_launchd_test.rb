@@ -155,6 +155,28 @@ class SupervisorLaunchdTest < Minitest::Test
     assert_includes text, "last successful scan: #{t(1).iso8601} (59 minutes ago)"
   end
 
+  def test_status_shows_the_goals_and_stays_healthy
+    healthy
+    on = [ { session: "ab12cd34", project: "app", why: "same repo as the goal" } ]
+    shown = lambda do |goals|
+      scan_log({ at: t(57).iso8601, ok: true, sessions: 8, goals: goals }.compact, { at: t(58).iso8601, ok: false, error: "timeout" })
+      code, text = run_job("status")
+      assert_equal 0, code, text
+      text[/^goals.*?(?=^last failed)/m]
+    end
+    assert_equal <<~TEXT, shown.call({ ranked: [ { name: "caf\u00E9", on: on }, { name: "later", on: [] } ], unread: [ "some goals", "the corrections" ], no_repo: 2 })
+      goals, 3 minutes ago, with 8 sessions live:
+        1. caf\u00E9: 1 on it
+             app ab12cd34: same repo as the goal
+        2. later: nobody works on it
+        in no git repo, or git did not answer: 2
+        not readable: some goals and the corrections
+    TEXT
+    assert_equal "goals: none pinned\n", shown.call(nil), "as in a row of an older toolkit"
+    assert_equal "goals: not known (took too long)\n", shown.call({ error: "took too long" })
+    [ 7, "text", [], {}, { ranked: 7 } ].each { |odd| assert_match(/goals: not known \(the log row/, shown.call(odd), odd.inspect) }
+  end
+
   def test_status_needs_a_success_in_the_last_15_minutes
     healthy
     { 45 => 0, 44 => 1, 76 => 1 }.each do |minute, want|

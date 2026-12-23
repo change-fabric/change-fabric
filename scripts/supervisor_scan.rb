@@ -41,6 +41,12 @@ class SupervisorScan
   # after a gap this long their quiet time counts from the scan that ends it.
   SLEPT_S = 600
 
+  # Naming the goals is worth a few seconds, and none of the scan's last ones.
+  GOALS_MAX_S = 5
+  GOALS_LATEST_S = RUN_LIMIT_S - 30
+  # Parsing JSON stops every thread, the watchdog's too, so a huge file is not read.
+  GOALS_MAX_BYTES = 1024 * 1024
+
   Session = Data.define(:id, :pid, :project, :cwd)
 
   # What the judge is given. `transcript.excerpt` is the only source of text.
@@ -63,7 +69,7 @@ class SupervisorScan
 
   def initialize(now: Time.now, notify: nil, judge: NO_JUDGE, alive: self.class.method(:alive?),
                  started_at: self.class.method(:started_at), timer: -> { Process.clock_gettime(Process::CLOCK_MONOTONIC) },
-                 judge_total: JUDGE_TOTAL_S)
+                 judge_total: JUDGE_TOTAL_S, goals_max: GOALS_MAX_S, goals_latest: GOALS_LATEST_S)
     @now = now
     @notify = notify || SupervisorNotify.new(now: now)
     @judge = judge
@@ -71,6 +77,8 @@ class SupervisorScan
     @started_at = started_at
     @timer = timer
     @judge_left = judge_total
+    @goals_max = goals_max
+    @goals_latest = goals_latest
     @alerts = SupervisorAlerts.new(now: now)
     @unknown_sessions = []
     @unknown_pids = []
@@ -80,6 +88,7 @@ class SupervisorScan
 
   # Returns the log row, or nil when another scan is running.
   def run
+    @begun = Process.clock_gettime(Process::CLOCK_MONOTONIC)
     FileUtils.mkdir_p(SupervisorAlerts.root, mode: 0o700)
     path = File.join(SupervisorAlerts.root, 'scan.lock')
     first = !File.exist?(path)
@@ -161,8 +170,50 @@ class SupervisorScan
     problems, holds = judged(problems)
     result = @alerts.apply(problems, keep: method(:undecided?))
     save_holds(holds)
-    { 'ok' => !@blind, 'slept' => (true if @slept), 'sessions' => sessions.size, 'problems' => problems.size, 'sent' => result[:sent], 'resolved' => result[:resolved],
-      'decisions' => @decisions, 'notify' => notify }.compact
+    row = { 'ok' => !@blind, 'slept' => (true if @slept), 'sessions' => sessions.size, 'problems' => problems.size, 'sent' => result[:sent], 'resolved' => result[:resolved],
+      'decisions' => @decisions, 'notify' => notify }
+    row.merge('goals' => goals_row(sessions)).compact
+  end
+
+  # Which sessions work on the pinned goals, for `supervisor_launchd.rb status`;
+  # nil without a goal. It comes after the mails, and whatever goes wrong here
+  # changes nothing else in the row.
+  def goals_row(sessions)
+    return { 'error' => 'no time left' } if Process.clock_gettime(Process::CLOCK_MONOTONIC) - @begun > @goals_latest
+
+    read = Thread.new { goals_of(sessions) }
+    read.report_on_exception = false # value raises it here
+    return read.value if read.join(@goals_max)
+
+    read.kill
+    { 'error' => 'took too long' }
+  rescue StandardError, ScriptError, NoMemoryError, SystemStackError => e
+    { 'error' => e.class.name }
+  end
+
+  # Loaded here, so that a fault in this code cannot stop a scan from starting.
+  def goals_of(sessions)
+    require_relative 'live_sessions'
+    return { 'error' => 'a file is too large' } if [ QueueGoal.path, GoalLinks.path ].any? { |file| File.size?(file).to_i > GOALS_MAX_BYTES }
+
+    entries = QueueGoal.entries
+    return if entries.empty?
+
+    links = GoalLinks.load
+    repos = sessions.map(&:cwd).uniq.to_h { |cwd| [ cwd, QueueGoal.repo_id(cwd, timeout: @goals_max * 0.4) ] }
+    # By id: the folder lists its files in any order.
+    on = sessions.sort_by(&:id).map { |session| [ GoalLinks.of(entries.compact, session: session.id, repo: repos[session.cwd], links: links), session ] }
+    ranked = entries.compact.map do |goal|
+      mine = on.select { |link, _| link.goal == goal }
+      { 'name' => LiveSessions.clean(goal.name), 'on' => mine.map { |link, session| goal_session(link, session) } }
+    end
+    unread = [ ('some goals' if entries.include?(nil)), ('the corrections' if links.nil?) ].compact
+    homeless = sessions.count { |session| repos[session.cwd].nil? }
+    { 'ranked' => ranked, 'unread' => (unread if unread.any?), 'no_repo' => (homeless if homeless.positive?) }.compact
+  end
+
+  def goal_session(link, session)
+    { 'session' => LiveSessions.clean(session.id)[0, LiveSessions::MIN_ID], 'project' => LiveSessions.clean(session.project), 'why' => link.why }
   end
 
   # A problem not seen this time has cleared, unless its source was unreadable
