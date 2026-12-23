@@ -144,12 +144,9 @@ verb, a missing `acceptance`, a quarantine missing its reason or its date, and a
 
 A real credential never goes in a suite file. A `fill` reads its value from the
 env var `env:` names, or polls a `code_source` endpoint from inside the
-container for an out-of-band code. That fetch runs in the browser page, so
-Chromium's Local Network Access check can block it from reaching a private
-address such as `http://host.docker.internal:3925/otp` (`TypeError: Failed to
-fetch`). Set `lanes.testcases.launch_args:
-["--disable-features=LocalNetworkAccessChecks"]` in CHANGE.md (spec 0.16.0) to
-launch the lane's browser with that flag.
+container for an out-of-band code. The endpoint is opened in its own browser
+tab, so it needs no CORS headers and no `launch_args` flag to reach a private
+address such as `http://host.docker.internal:3925/otp`.
 
 ### Measure it, do not just see it
 

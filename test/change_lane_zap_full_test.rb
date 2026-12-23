@@ -18,6 +18,47 @@ class ChangeLaneZapFullTest < Minitest::Test
     ChangeLaneZap.new(config, Ctx.new("cf-change-net", "http://app:3000", nil, allowed))
   end
 
+  # The findings of a run whose container exited `code` and left `report`.
+  def findings_for(code, report = nil, out = "boom")
+    original = ChangeDocker.method(:run)
+    ChangeDocker.define_singleton_method(:run) do |mounts:, **|
+      File.write(File.join(mounts.keys.first, "report.json"), report) if report
+      [ out, Status.new(code) ]
+    end
+    lane(mode: "baseline", allowed: false).run
+  ensure
+    ChangeDocker.define_singleton_method(:run, original)
+  end
+
+  CLEAN = '{"site":[{"alerts":[]}]}'
+  LOW = '{"site":[{"alerts":[{"alert":"Header","riskcode":"1"}]}]}'
+
+  def test_a_finished_scan_with_no_alerts_passes
+    [ 0, 1, 2 ].each { |code| assert_equal %w[pass], findings_for(code, CLEAN).map(&:status), "exit #{code}" }
+  end
+
+  def test_any_other_exit_fails_with_the_output_tail
+    [ 3, 125, 127, 137, nil ].each do |code|
+      [ nil, CLEAN ].each do |report|
+        finding = findings_for(code, report, "zap-baseline.py: not found").first
+        assert_equal "fail", finding.status, "exit #{code.inspect}"
+        assert_includes finding.detail, "zap-baseline.py: not found"
+      end
+    end
+  end
+
+  def test_a_missing_or_unreadable_report_fails
+    [ nil, "", "{", "[]", "{}" ].each do |report|
+      finding = findings_for(0, report).first
+      assert_equal "fail", finding.status, report.inspect
+      assert_includes finding.detail, "no readable report"
+    end
+  end
+
+  def test_an_unfinished_scan_keeps_the_alerts_it_found
+    assert_equal %w[fail warn], findings_for(127, LOW).map(&:status)
+  end
+
   def capture_runs
     calls = []
     original = ChangeDocker.method(:run)

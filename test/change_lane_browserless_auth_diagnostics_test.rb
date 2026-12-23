@@ -83,18 +83,49 @@ class ChangeLaneBrowserlessAuthDiagnosticsTest < Minitest::Test
     assert_includes finding.detail, "boom"
   end
 
-  # The route was actually reached (unauthenticated) and served 200 - this
-  # is real, useful information, but it is a warn (not a silent pass) with
-  # the login failure still named, since the page served is not the
-  # requested gated route.
-  def test_auth_blocked_route_with_an_ok_status_is_a_warn_not_a_pass
+  # A 200 here is the login page answering normally. A warn let the whole run
+  # pass without ever seeing the gated route, so it fails.
+  def test_auth_blocked_route_with_an_ok_status_fails
     finding = lane.send(:check_finding,
                         { "viewport" => "desktop", "width" => 1440, "height" => 900, "route" => "/dashboard",
                           "authBlocked" => true, "authError" => "boom", "httpStatus" => 200 })
-    assert_equal "warn", finding.status
+    assert_equal "fail", finding.status
+    assert_equal "high", finding.severity
     assert_includes finding.detail, "http 200"
     assert_includes finding.detail, "not the requested gated route"
     assert_includes finding.detail, "boom"
+  end
+
+  # --- a login that ran without error but did not take effect ---------------------
+
+  LOGIN = { "auth" => { "login_url" => "/login" }, "routes" => [ { "path" => "/dashboard", "auth" => true }, "/old" ] }.freeze
+
+  def landed(route, final_url, raw = LOGIN)
+    lane(raw).send(:check_finding, { "viewport" => "desktop", "width" => 1440, "height" => 900, "route" => route,
+                                     "httpStatus" => 200, "finalUrl" => final_url })
+  end
+
+  def test_an_auth_route_sent_back_to_the_login_page_fails
+    finding = landed("/dashboard", "https://app.example.org/login?next=/dashboard")
+    assert_equal "fail", finding.status
+    assert_includes finding.detail, "the login did not take effect"
+  end
+
+  def test_the_login_page_is_found_under_a_base_url_with_a_path
+    finding = landed("/dashboard", "https://app.example.org/app/login", LOGIN.merge("base_url" => "https://app.example.org/app"))
+    assert_equal "fail", finding.status
+  end
+
+  def test_other_redirects_stay_a_warn
+    assert_equal "warn", landed("/dashboard", "https://app.example.org/dashboard/overview").status
+    assert_equal "warn", landed("/old", "https://app.example.org/login").status
+    steps = LOGIN.merge("auth" => { "steps" => [ { "url" => "/login" }, { "url" => "/home" } ] })
+    assert_equal "warn", landed("/dashboard", "https://app.example.org/home", steps).status, "where the login ends is not the login page"
+    hash = LOGIN.merge("auth" => { "login_url" => "/#/login" })
+    assert_equal "warn", landed("/dashboard", "https://app.example.org/#/home", hash).status
+    assert_equal "fail", landed("/dashboard", "https://app.example.org/#/login?next=x", hash).status
+    elsewhere = LOGIN.merge("auth" => { "login_url" => "https://sso.example.org/" })
+    assert_equal "warn", landed("/dashboard", "https://app.example.org/", elsewhere).status
   end
 
   # --- figma diff suppression: purely a JS-module concern, asserted on the

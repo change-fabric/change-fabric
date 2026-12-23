@@ -272,7 +272,7 @@ class ChangeLaneTestcases < ChangeLane
 
   # Extra Chromium flags (lanes.testcases.launch_args) for the browser the
   # cases run in, e.g. --disable-features=LocalNetworkAccessChecks so a
-  # code_source fetch from the page can reach a private address.
+  # fetch from the page can reach a private address.
   def launch_args = list('launch_args')
 
   def list(key) = Array(@config[key]).map(&:to_s).reject(&:empty?)

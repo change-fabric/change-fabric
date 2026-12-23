@@ -498,6 +498,8 @@ class ChangeLaneBrowserless < ChangeLane
     return [ 'fail', 'high', "http #{check['httpStatus']}" ] if bad_status?(check['httpStatus'])
 
     served = redirected_path(check['route'], check['finalUrl'])
+    return [ 'fail', 'high', signed_out_detail(check, served) ] if served && signed_out?(check)
+
     if served
       return [ 'warn', 'low',
                "requested #{check['route']}, redirected to #{served}; the viewport checks reflect that page, not the requested route" ]
@@ -509,11 +511,29 @@ class ChangeLaneBrowserless < ChangeLane
     [ 'pass', 'info', 'no responsive break' ]
   end
 
+  # A login with no `wait_for_selector` cannot tell a refused password from an
+  # accepted one. An auth route sent back to a login page settles it.
+  def signed_out?(check)
+    return false unless route_entries.any? { |entry| entry[:auth] && entry[:path] == check['route'] }
+
+    # Only the first step's page: a later one may be where a login ends up.
+    login = auth_config&.steps&.first&.dig(:url).to_s
+    return false if login.empty?
+
+    page = ->(url) { URI.parse(url).then { |uri| [ uri.host, normalize_path(uri.path), uri.fragment.to_s[%r{\A!?/[^?]*}] ] } }
+    page.call(ChangeFlowCompiler.absolute_url(login, base_url)) == page.call(check['finalUrl'])
+  rescue URI::InvalidURIError
+    false
+  end
+
+  def signed_out_detail(check, served)
+    "requested #{check['route']} signed in, but was sent back to the login page #{served}: the login did not take effect"
+  end
+
   # When the login flow failed, the route is still navigated (see #run) and
-  # its real response is what gets graded here - a bad status is still a
-  # fail, reusing the same bad_status? threshold as an ungated route - rather
-  # than every auth-required route collapsing into one generic "auth failed"
-  # finding without ever being visited. Every branch still names the login
+  # its real response is named here, rather than every auth-required route
+  # collapsing into one generic "auth failed" finding without ever being
+  # visited. Every branch still names the login
   # failure in its detail so the reader never mistakes an unauthenticated
   # page for the real gated content, mirroring the redirect idiom's "reflects
   # that page, not the requested route" wording.
@@ -522,7 +542,8 @@ class ChangeLaneBrowserless < ChangeLane
     return [ 'fail', 'high', note ] if check['httpStatus'].nil?
     return [ 'fail', 'high', "http #{check['httpStatus']}; #{note}" ] if bad_status?(check['httpStatus'])
 
-    [ 'warn', 'moderate',
+    # A fail, as in the a11y lane: a warn let a run pass on the login page.
+    [ 'fail', 'high',
       "the viewport checks reflect the page served without a successful login (http #{check['httpStatus']}), " \
       "not the requested gated route; #{note}" ]
   end

@@ -28,6 +28,10 @@ class ChangeLaneZap < ChangeLane
   # The script each mode runs inside the pinned image.
   SCRIPTS = { 'baseline' => 'zap-baseline.py', 'full' => 'zap-full-scan.py' }.freeze
 
+  # The packaged scans exit 0 (clean), 1 (a FAIL rule) or 2 (a WARN rule) once
+  # they finish. Any other exit means the scan did not complete.
+  FINISHED_EXITS = [ 0, 1, 2 ].freeze
+
   # The passive baseline always runs. An active `full` scan runs only when the
   # run context says the caller re-checked the profile's allow_active_scan
   # opt-in (the schedule runner, or a standalone `zap --mode full`); anything
@@ -85,27 +89,36 @@ class ChangeLaneZap < ChangeLane
 
   def alerts_findings(target, report, status, out)
     alerts = parse_alerts(report)
+    findings = Array(alerts).map { |alert| alert_finding(target, alert) }
     # A scan killed at its deadline never finished: whatever report exists is
     # partial, so the lane fails, keeping any alerts it did record.
-    return [ killed_finding(target, out) ] + alerts.map { |a| alert_finding(target, a) } if ChangeDocker.killed?(status)
-    return [ no_alert_finding(target, status, out) ] if alerts.empty?
+    return [ killed_finding(target, out) ] + findings if ChangeDocker.killed?(status)
 
-    alerts.map { |alert| alert_finding(target, alert) }
+    problem = scan_problem(status, alerts)
+    return [ unfinished_finding(target, problem, out) ] + findings if problem
+    return findings unless findings.empty?
+
+    [ Finding.new(lane: 'zap', check: "#{mode} scan", target: target, status: 'pass', severity: 'info', detail: 'no alerts') ]
   end
 
-  # An alert-free scan still reports pass, unless ZAP itself errored (exit 3),
-  # so a broken run never silently reads as clean. On an error, surface the tail
-  # of ZAP's own output rather than a generic string, since the cause is usually
-  # actionable (the target is unreachable from inside the runner: a hostname the
+  # Why this run cannot count as a finished scan, or nil when it can. "No
+  # alerts" means something only when ZAP finished and left a report to read.
+  def scan_problem(status, alerts)
+    code = exit_code(status)
+    return "ZAP did not finish (exit #{code || 'unknown'})" unless FINISHED_EXITS.include?(code)
+
+    'ZAP left no readable report' if alerts.nil?
+  end
+
+  # Surfaces the tail of ZAP's own output rather than a generic string, since
+  # the cause is usually actionable (the target is unreachable from inside the runner: a hostname the
   # ZAP container cannot resolve, or a TLS endpoint served by a proxy that is not
   # on this run's docker network). Configure boot.network so the runner shares
   # the network that can reach the target, or point the target at a
   # network-internal service url.
-  def no_alert_finding(target, status, out)
-    errored = exit_code(status) == 3
-    Finding.new(lane: 'zap', check: "#{mode} scan", target: target,
-                status: errored ? 'fail' : 'pass', severity: errored ? 'high' : 'info',
-                detail: errored ? "ZAP could not scan the target: #{output_tail(out)}" : 'no alerts')
+  def unfinished_finding(target, problem, out)
+    Finding.new(lane: 'zap', check: "#{mode} scan", target: target, status: 'fail', severity: 'high',
+                detail: "#{problem}, so the target was not scanned: #{output_tail(out)}")
   end
 
   def killed_finding(target, out)
@@ -142,14 +155,15 @@ class ChangeLaneZap < ChangeLane
     alert['instances']&.first&.fetch('uri', '').to_s
   end
 
-  # ZAP writes site[].alerts[] in the JSON report.
+  # ZAP writes site[].alerts[] in the JSON report. Nil when there is no report
+  # or it is not one, which is not the same as a report with no alerts.
   def parse_alerts(report)
-    return [] unless File.exist?(report)
-
     data = JSON.parse(File.read(report))
-    Array(data['site']).flat_map { |site| Array(site['alerts']) }
-  rescue JSON::ParserError
-    []
+    return unless data.is_a?(Hash) && data['site'].is_a?(Array)
+
+    data['site'].flat_map { |site| Array(site['alerts']) }
+  rescue JSON::ParserError, SystemCallError
+    nil
   end
 
   def exit_code(status) = status.respond_to?(:exitstatus) ? status.exitstatus : nil
