@@ -41,6 +41,11 @@ class ChangeLane
   # loop never re-runs it as a whole.
   def self_retrying? = false
 
+  # Whether a run may be stopped during or after this lane and started over
+  # (SuiteLock.restartable). False for a lane that can change data on the
+  # server: booting again does not promise a clean database.
+  def repeatable? = true
+
   # The JS every browser lane's module uses to honor one normalized contract.
   # Emitted once per module and called per navigation, so the two lanes cannot
   # drift on what "ready" means.

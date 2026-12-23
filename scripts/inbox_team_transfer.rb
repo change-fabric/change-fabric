@@ -101,7 +101,8 @@ module InboxTeam
     end
 
     # Runs the block for each number on a few threads. The first error stops
-    # new work, the parts under way finish, and then it is raised.
+    # new work, the parts under way finish, and then it is raised. No worker
+    # outlives this call: one that did would go on after the lock is released.
     def each_part(numbers, layout)
       queue = Queue.new
       numbers.each { |number| queue << number }
@@ -118,7 +119,7 @@ module InboxTeam
             end
             begin
               yield number
-            rescue StandardError => e
+            rescue Exception => e # rubocop:disable Lint/RescueException -- an interrupt stops the other workers too
               error ||= e
             end
           end
@@ -126,6 +127,8 @@ module InboxTeam
       end
       threads.each(&:join)
       raise error if error
+    ensure
+      threads&.each(&:kill)&.each(&:join)
     end
 
     # The digest in the manifest: SHA-256 over the plaintext SHA-256 of each

@@ -53,6 +53,98 @@ class ChangeRunTest < Minitest::Test
     end
   end
 
+  Ctx = Struct.new(:trust, :suite_select, :case_select)
+
+  # The lanes that may be stopped, of `lanes`, given their configs.
+  def stoppable(lanes, configs = {}, ctx: Ctx.new, dir: Dir.pwd, restartable: true)
+    run = runner
+    run.define_singleton_method(:scheduled_lane) { |_config, name| ChangeConfig::LaneConfig.new(name, configs[name] || {}, dir) }
+    allowed = false
+    seen = []
+    run.define_singleton_method(:run_lane) { |name, *| (seen << name if allowed) && nil || [ [], nil ] }
+    original = SuiteLock.method(:restartable)
+    SuiteLock.define_singleton_method(:restartable) { |&block| (allowed = true) && block.call.tap { allowed = false } }
+    run.send(:execute, nil, lanes, ctx, restartable: restartable)
+    seen
+  ensure
+    SuiteLock.define_singleton_method(:restartable, original) if original
+  end
+
+  # Starting over repeats every lane that already ran, so one that may have
+  # changed the server's data ends the stopping for itself and all after it.
+  def test_no_lane_is_stopped_once_one_ran_that_must_not_run_twice
+    reading = %w[k6 a11y zap browserless]
+    assert_equal reading, stoppable(reading)
+    assert_empty stoppable(reading, restartable: false)
+    assert_equal reading, stoppable(reading + %w[command])
+    assert_equal %w[zap], stoppable(%w[zap command a11y])
+    assert_empty stoppable(reading, { "k6" => { "script" => "load.js" } })
+    assert_equal %w[k6 a11y], stoppable(reading, { "zap" => { "mode" => "full" } })
+    clicks = { "routes" => [ "/", { "path" => "/menu", "states" => [ { "name" => "open" } ] } ] }
+    assert_equal %w[a11y], stoppable(%w[a11y browserless zap], { "browserless" => clicks })
+  end
+
+  def test_test_cases_are_stopped_only_when_each_selected_one_may_run_again
+    Dir.mktmpdir do |dir|
+      steps = "    acceptance: It works.\n    steps:\n      - goto: /\n"
+      File.write(File.join(dir, "a.yml"), "suite: a\nsuite_version: 2\ncases:\n  - id: reads\n    safe_rerun: true\n#{steps}  - id: writes\n#{steps}")
+      lanes = %w[k6 testcases zap]
+      config = { "suites" => [ "a.yml" ] }
+      check = ->(extra = {}, ctx = Ctx.new) { stoppable(lanes, { "testcases" => config.merge(extra) }, ctx: ctx, dir: dir) }
+      assert_equal %w[k6], check.call
+      assert_equal lanes, check.call({}, Ctx.new(nil, nil, [ "a/reads" ]))
+      assert_equal %w[k6], check.call({ "mode" => "playwright" }, Ctx.new(nil, nil, [ "a/reads" ]))
+      File.write(File.join(dir, "b.yml"), "suite: [")
+      assert_equal %w[k6], check.call({ "suites" => [ "*.yml" ] }, Ctx.new(nil, nil, [ "a/reads" ])), "a suite that does not load"
+    end
+  end
+
+  def test_only_a_run_with_its_own_boot_outside_a_release_may_start_over
+    config = ->(up) { Struct.new(:boot).new(Boot.new(up)) }
+    assert runner.send(:may_start_over?, config.call("make up"))
+    refute runner.send(:may_start_over?, config.call("")), "the server is not reset between attempts"
+    refute ChangeRun.new(%w[all --target-url https://staging.example]).send(:may_start_over?, config.call("make up"))
+    refute ChangeRun.new(%w[all --for-tag v1]).send(:may_start_over?, config.call("make up"))
+  end
+
+  # Containers go before the network they are on; the next attempt boots anew.
+  def test_a_stopped_attempt_keeps_nothing
+    Dir.mktmpdir do |dir|
+      saved = ENV.to_h.slice("CF_SUITE_LOCK_DIR", "CI", SuiteLock::SLOT_ENV, SuiteLock::HELD_ENV)
+      saved.each_key { |key| ENV.delete(key) }
+      ENV["CF_SUITE_LOCK_DIR"] = File.join(dir, "queue")
+      evidence = File.join(dir, "evidence").tap { |path| Dir.mkdir(path) }
+      run = runner
+      events = []
+      ids = []
+      sweep = ChangeDocker.method(:sweep_dead_owners)
+      remove = SuiteLock.method(:remove_containers)
+      ChangeDocker.define_singleton_method(:sweep_dead_owners) { [] }
+      SuiteLock.define_singleton_method(:remove_containers) { |pids| events << [ :containers, pids ] }
+      finished = File.join(dir, "finished").tap { |path| Dir.mkdir(path) }
+      config = Struct.new(:boot).new(Boot.new(""))
+      run.instance_variable_set(:@evidence_dirs, { 1 => finished, config.object_id => evidence })
+      run.define_singleton_method(:scheduled_lane) { |*| {} }
+      run.define_singleton_method(:run_lane) { |*| ids.size < 2 ? raise(SuiteLock::Preempted, "ship it") : [ [], nil ] }
+      run.define_singleton_method(:run_app) do |*, **, &block|
+        ids << boot_run_id
+        block.call(nil)
+      ensure
+        events << [ :teardown ]
+      end
+      capture_stderr { run.send(:with_app, config, trust: TRUSTED) { run.send(:execute, nil, %w[zap], nil) } }
+      assert_equal [ [ :containers, [ Process.pid ] ], [ :teardown ], [ :teardown ] ], events
+      assert_equal 2, ids.uniq.size
+      refute Dir.exist?(evidence)
+      assert Dir.exist?(finished), "an app that finished keeps its evidence"
+    ensure
+      ChangeDocker.define_singleton_method(:sweep_dead_owners, sweep) if sweep
+      SuiteLock.define_singleton_method(:remove_containers, remove) if remove
+      ENV.delete("CF_SUITE_LOCK_DIR")
+      saved.each { |key, value| ENV[key] = value }
+    end
+  end
+
   def test_boot_up_surfaces_captured_output_on_failure
     boot = Boot.new("sh -c 'echo BOOM 1>&2; exit 1'")
     output = capture_stderr { assert_raises(SystemExit) { runner.send(:boot_up, boot, trust: TRUSTED) } }

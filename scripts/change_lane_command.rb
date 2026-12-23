@@ -49,6 +49,8 @@ class ChangeLaneCommand < ChangeLane
 
   def self_retrying? = true
 
+  def repeatable? = false
+
   def run = entries.map { |entry| run_entry(entry) }
 
   def report_section

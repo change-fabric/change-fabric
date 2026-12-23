@@ -257,6 +257,11 @@ class ChangeLaneBrowserless < ChangeLane
     JS
   end
 
+  # A route's states click on the page.
+  def repeatable?
+    Array(@config['routes']).none? { |route| route.is_a?(Hash) && !Array(route['states']).empty? }
+  end
+
   def run
     session = @context.browserless
     return [ unavailable ] unless session

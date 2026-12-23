@@ -48,6 +48,9 @@ class ChangeLaneK6 < ChangeLane
     }
   JS
 
+  # The built-in script only reads; a project's own may write.
+  def repeatable? = @config['script'].to_s.empty?
+
   def run
     return [ script_escape_finding ] if script_escapes_repo?
 
