@@ -834,6 +834,29 @@ class GoalSyncAcceptanceTest < Minitest::Test
     assert_equal [ nil, [] ], [ on("alice.desk") { GoalSync.state }, names("alice.desk") ]
   end
 
+  # Turned off during the first request, then during the last one before the write.
+  def test_a_check_that_still_runs_after_sync_was_turned_off_sends_nothing
+    [ "team", "alice_desk" ].each do |request|
+      @link = nil
+      turn_on(*ALICE)
+      goal("alice.desk", "set", "shared", repo("alice.desk"))
+      check("alice.mbp")
+      on("alice.desk") { QueueGoal.set("not sent", [ repo("alice.desk") ]) } if request == "alice_desk"
+      @link = lambda do |method, uri, *rest|
+        @server.call(method, uri, *rest).tap do
+          next unless uri.path.end_with?(request) && GoalSync.state
+
+          GoalSync.turn_off
+          QueueGoal.set("not sent", [ repo("alice.desk") ])
+        end
+      end
+      on("alice.desk") { GoalSync.check }
+      @link = nil
+      check("alice.mbp")
+      assert_equal %w[shared], names("alice.mbp"), request
+    end
+  end
+
   # Between the read of the other docs and the write here, the user pins.
   def test_a_check_does_not_overwrite_a_goal_set_meanwhile
     turn_on(*ALICE)

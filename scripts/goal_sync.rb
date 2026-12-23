@@ -156,7 +156,7 @@ class GoalSync
     false
   end
 
-  # Only while sync is on: a check that ends late must not turn it on again.
+  # Asked again wherever a check that ends late could act: sync may be off by now.
   def note(changes)
     QueueGoal.edit { on? && store(GoalSync.state.merge(changes)) }
   end
@@ -258,15 +258,15 @@ class GoalSync
   # Writes this agent's doc unless it already says this to every own agent. A
   # list from another Mac is never passed on, so nothing can echo.
   def write_own
-    mine = QueueGoal.edit { local }
-    return if mine.party != @party || mine.stamp.zero?
+    mine = QueueGoal.edit { local if on? }
+    return if mine.nil? || mine.party != @party || mine.stamp.zero?
 
     goals = shared(mine.goals).zip(mine.goals).map { |row, goal| row.merge('set_at' => goal.set_at.to_i) }
     readers, skipped, fresh = @messages.own_readers(@directory)
     skipped.each { |row| ignore("#{row['party']} gets no goals (#{row['reason']})#{"; #{row['accept']}" if row['accept']}") }
     fresh.each { |row| ignore("now shared with #{row['party']}, key #{row['fingerprint']}") }
     Timeout.timeout(NET_S) do
-      next if current?(mine.stamp, readers)
+      next if current?(mine.stamp, readers) || !on?
 
       name = doc_name(@party)
       @client.put_doc(name, @messages.seal_doc(name, { 'v' => FORMAT, 'stamp' => mine.stamp, 'goals' => goals }, @directory))
