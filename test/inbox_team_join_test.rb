@@ -238,4 +238,76 @@ class InboxTeamJoinTest < Minitest::Test
     assert_equal 0, run_join("alice.mbp", @server.secrets["alice.mbp"]), said
     assert_includes InboxRoster.roles(root("alice.mbp")), "QA"
   end
+
+  # Another repo of the same Mac.
+
+  def add(name, *argv, profile: "demo", agent: "alice.mbp")
+    cwd = File.join(home(agent), "code", name)
+    FileUtils.mkdir_p(cwd)
+    before = Dir.pwd
+    as(agent) do
+      ENV["INBOX_ROOT"] = nil
+      Dir.chdir(cwd)
+      RemoteInbox::CLI.client_factory = ->(_name) { flunk("project add uses no connection") }
+      out = StringIO.new
+      InboxStore::CLI.run([ "remote", "project", "add", *argv, *([ "--profile", profile ] if profile) ], out: out)
+      JSON.parse(out.string)
+    ensure
+      Dir.chdir(before)
+    end
+  end
+
+  def roster_of(result) = JSON.parse(File.read(File.join(result["root"], "roster.json")))
+
+  def test_project_add_needs_no_terminal_secret_or_network
+    run_join("alice.mbp", @server.secrets["alice.mbp"])
+    FileUtils.rm(stored("alice.mbp").find { |path| path.end_with?(".inbox-secret-alice.mbp") })
+    count = @server.requests.size
+    result = add("app", "--label", "app", "--trusted", "bob")
+    assert_equal [ true, "app", %w[bob alice], "--trusted" ], result.values_at("added", "label", "trusted_parties", "trusted_from"), result.inspect
+    assert_equal count, @server.requests.size
+    joined = JSON.parse(File.read(File.join(root("alice.mbp"), "roster.json")))
+    assert_equal joined.except("trusted_parties"), roster_of(result).except("trusted_parties", "remote_label")
+    assert(%w[inbox/PERSON inbox/AGENT inbox/EVERYONE done LEDGER.md].all? { |path| File.exist?(File.join(result["root"], path)) })
+  end
+
+  def test_project_add_copies_trust_from_the_folder_that_synced_last
+    run_join("alice.mbp", @server.secrets["alice.mbp"], trusted: "carol")
+    none = add("early")
+    assert_equal %w[alice], none["trusted_parties"]
+    assert_includes none["trusted_from"], "--trusted"
+    cli("alice.mbp", "sync")
+    result = add("app")
+    assert_equal [ %w[carol alice], root("alice.mbp") ], result.values_at("trusted_parties", "trusted_from")
+  end
+
+  def test_a_second_project_add_changes_nothing
+    run_join("alice.mbp", @server.secrets["alice.mbp"])
+    first = add("app", "--label", "app", "--trusted", "bob")
+    cli("alice.mbp", "sync")
+    before = roster_of(first)
+    again = add("app")
+    assert_equal [ true, "app" ], again.values_at("added", "label")
+    assert_equal before, roster_of(again)
+  end
+
+  def test_project_add_refuses_what_it_must_and_writes_nothing
+    assert_equal "not_a_team_profile", add("app").then { |row| assert_includes row["message"], "inbox_team_join.rb"; row["error"] }
+    run_join("alice.mbp", @server.secrets["alice.mbp"])
+    assert_equal "not_a_team_profile", add("app", profile: nil)["error"]
+    %w[all ../x a/b].each { |label| assert_equal "bad_project", add("app", "--label", label)["error"], label }
+    assert_equal "bad_party", add("app", "--trusted", "bob;rm")["error"]
+    root = as("alice.mbp") { InboxPaths.default_root(File.join(home("alice.mbp"), "code", "app"), home: home("alice.mbp")) }
+    refute File.exist?(root)
+    FileUtils.mkdir_p(root)
+    { "elsewhere" => { "roles" => %w[QA], "remote_project" => "elsewhere" }, "for something else" => { "roles" => %w[PERSON] },
+      "belongs to bob.desk" => { "roles" => %w[AGENT], "wire_roles" => { "AGENT" => "bob.desk" } },
+      "by default" => { "roles" => [], "remote_profile" => "other" } }.each do |why, roster|
+      File.write(File.join(root, "roster.json"), JSON.generate(roster))
+      result = add("app")
+      assert_equal "folder_refused", result["error"], why
+      assert_includes result["message"], why
+      assert_equal roster, JSON.parse(File.read(File.join(root, "roster.json")))
+    end
+  end
 end

@@ -267,13 +267,43 @@ nothing. If one mailbox fails, the result names it and `retry` holds the command
 that sends only the rest. `maybe_sent` names one whose answer was lost: ask
 before sending it again.
 
+**Projects.** One team inbox can serve several repos. Every message names its
+project inside the encryption, so the server never sees it. A folder's project is
+its repo's name in lower case, or roster.json `remote_label`. A folder shows its
+own messages, plus those with no project: older clients, `--project all`, and the
+server's notices. A message for another project is kept on this Mac, still
+encrypted, until a folder of that project syncs. This is for tidiness, not
+security: anyone in the inbox can read what they were sent, whatever its project.
+
+To use the inbox in another repo of the same Mac, run this there. It needs no
+secret and no terminal:
+
+```
+inbox_store.rb remote project add --profile demo
+```
+
+It copies who is trusted from the folder that synced last, and prints the list;
+sync the first folder once before, or name them with `--trusted bob,carol`. An
+agent passes `--trusted` only with names the user gave. `--label app` sets the
+project when people's repos have different names. A send carries this folder's
+project; `--project api` names another, and a `note` says so when no folder here
+has it. `not_here` in a sync result counts messages for projects no folder on this
+Mac has: tell the user, who can add that repo and then gets all of them.
+
+Two limits. A message sent from one folder to another folder of the same Mac is
+not kept, since the sender skips its own posts: the other folder must sync within
+7 days. When two folders have the same project, such as two worktrees, a kept
+message goes to the one that syncs first.
+
 | Verb | Purpose |
 |---|---|
+| `remote project add [--trusted A,B\|none] [--label NAME]` | Set up this repo's folder for a team inbox this Mac has joined. Safe to run again. |
+| `remote project list` | Each folder, its project and how many messages wait for it. |
 | `remote team` | Who is in the inbox, and who owns it. |
 | `remote keys show [--team]` | This agent's fingerprint; with `--team`, lines to paste for a joiner: this agent's key and the ones a person compared. `compare` lists the rest. |
 | `remote keys rotate` | A new key pair. Everyone must accept the new fingerprint. |
 | `remote keys accept <party> <fingerprint>` | Trust a key after a person compared it by text or call. |
-| `remote file send <path> --to <names> [--subject S] [--body-file F] [--no-wait]` | Encrypt and upload one file of up to 1 TB, then tell the recipients. Run it in the background. |
+| `remote file send <path> --to <names> [--project P] [--subject S] [--body-file F] [--no-wait]` | Encrypt and upload one file of up to 1 TB, then tell the recipients. Run it in the background. |
 | `remote file resume <id>` | Go on with a stopped upload. A source file that changed is refused. `maybe_told` names people whose message may have arrived; it is not sent again. |
 | `remote file get <id>` | Download, check and store a file under `~/.claude/cf/inbox-files/` as `file` plus a short extension; `sender_name` is the sender's own name for it. Run it again to go on. |
 | `remote file list`, `cancel <id>`, `share <id> --to <names>` | What this machine sent and was sent; stop one; add readers. |

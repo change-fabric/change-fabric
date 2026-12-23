@@ -448,4 +448,33 @@ class InboxTeamTransferTest < Minitest::Test
     assert_equal [ "alice" ], file("resume", id)["maybe_told"]
     assert_equal 1, @server.messages["demo.alice"].size
   end
+
+  def labels_sent(mailbox)
+    as("alice.mbp") do
+      reader = box("alice.mbp").sealer
+      @server.messages[mailbox].map { |row| reader.open(row, mailbox).project }
+    end
+  end
+
+  def test_the_message_about_a_file_names_its_project_on_send_resume_and_share
+    @server.fault("POST", %r{/messages/demo\.alice\z}, [ 500, { error: "internal" } ])
+    sent = file("send", source(bytes(10)), "--to", "alice", "--project", "api")
+    assert_equal "not_all_told", sent["error"]
+    assert_includes sent["note"], "api"
+    file("resume", sent["id"])
+    file("share", sent["id"], "--to", "alice", "--project", "web")
+    file("share", sent["id"], "--to", "alice", "--project", "all")
+    assert_equal [ "api", "web", nil ], labels_sent("demo.alice")
+    assert_equal "bad_project", file("send", source(bytes(10)), "--to", "alice", "--project", "../x")["error"]
+    assert_equal 1, @server.files.size
+  end
+
+  def test_a_resumed_upload_of_an_older_toolkit_is_for_every_folder
+    @server.fault("POST", %r{/messages/demo\.alice\z}, [ 500, { error: "internal" } ])
+    id = send_file["id"]
+    path = File.join(as("bob.desk") { box("bob.desk").state_dir }, "uploads", "#{id}.json")
+    File.write(path, JSON.generate(journal(id).except("project")))
+    file("resume", id)
+    assert_equal [ nil ], labels_sent("demo.alice")
+  end
 end
