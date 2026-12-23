@@ -7,7 +7,7 @@ require 'open3'
 require 'optparse'
 require 'etc'
 require_relative 'resource_gate'
-require_relative 'queue_goal'
+require_relative 'goal_links'
 
 # One queue per machine for heavy work: cf:change runs, full test suites and
 # container runs, from every project and worktree. How many run at once follows
@@ -213,14 +213,17 @@ module SuiteLock
     def self.read(capacity, now: Time.now.to_f)
       running, waiting = Store.jobs(now: now).partition(&:running?)
       running += [ SuiteLock.outside_suite ].compact if running.none? { |job| job.kind == 'suite' }
-      new(running, waiting, last: Store.turns['last'] || {}, goals: QueueGoal.all, capacity: capacity, now: now)
+      new(running, waiting, last: Store.turns['last'] || {}, goals: QueueGoal.all, links: GoalLinks.load, capacity: capacity, now: now)
     end
 
-    def initialize(running, waiting, last:, goals:, capacity:, now:)
-      @running, @waiting, @last, @goals, @capacity, @now = running, waiting, last, goals, capacity, now
+    def initialize(running, waiting, last:, goals:, capacity:, now:, links: {})
+      @running, @waiting, @last, @goals, @links, @capacity, @now = running, waiting, last, goals, links, capacity, now
     end
 
-    def goal_of(job) = @goals.find { |goal| goal.covers?(job.project) }
+    # The user's correction for the job's session counts here as it does in the
+    # list of sessions. Without one a job goes by the repo it runs in, which can
+    # be another than its session's.
+    def goal_of(job) = GoalLinks.of(@goals, session: job.data['session'], repo: job.project, links: @links).goal
 
     # 0 for the highest goal; a job of no goal comes after all of them.
     def rank(job) = @goals.index(goal_of(job)) || @goals.size
@@ -254,8 +257,8 @@ module SuiteLock
     # one would not be enough.
     def victims(mine)
       return [] unless goal_of(mine) && ahead(mine).nil?
-      # A toolkit from before ranked goals would take the room for its own job.
-      return [] if @waiting.any? { |job| !job.data.key?('ranked') && !job.stale?(@now) }
+      # A toolkit that ranks jobs by other rules would take the room for its own.
+      return [] if @waiting.any? { |job| !job.data.key?('session') && !job.stale?(@now) }
 
       staying = @running.reject(&:stopping?)
       return [] if fits?(mine, staying)
@@ -632,7 +635,8 @@ module SuiteLock
     def join
       @project = project
       data = { 'state' => 'waiting', 'kind' => @kind, 'pid' => Process.pid, 'root' => @root, 'project' => @project,
-               'mem_mb' => @weight[:mem_mb], 'cpus' => @weight[:cpus], 'cancels' => @cancels, 'ranked' => true, 'queued_at' => Time.now.to_f }
+               'mem_mb' => @weight[:mem_mb], 'cpus' => @weight[:cpus], 'cancels' => @cancels, 'ranked' => true,
+               'session' => ENV.fetch('CLAUDE_CODE_SESSION_ID', nil), 'queued_at' => Time.now.to_f }
       Store.locked { @path, @file = Store.add(data) }
     end
 

@@ -40,13 +40,14 @@ module QueueGoal
 
   # One goal per entry, nil for one that cannot be read.
   def entries
-    data = JSON.parse(File.read(path))
+    # UTF-8 whatever the locale says: a job can start without one.
+    data = JSON.parse(File.read(path, encoding: 'UTF-8'))
     return [ nil ] unless data['version'] == VERSION
 
     data['goals'].map { |entry| read(entry) }
   rescue Errno::ENOENT
     []
-  rescue SystemCallError, JSON::ParserError, NoMethodError, TypeError
+  rescue SystemCallError, JSON::ParserError, EncodingError, NoMethodError, TypeError
     [ nil ]
   end
 
@@ -103,7 +104,7 @@ module QueueGoal
 
   def find(goals, name) = goals.find { |goal| goal.name == clean(name) } || raise(Invalid, "no pinned goal is named #{clean(name)}")
 
-  def clean(name) = name.to_s.scrub('?').strip
+  def clean(name) = name.to_s.dup.force_encoding('UTF-8').scrub('?').strip
 
   # Every path must be in a git repo, so that a typo cannot pin nothing.
   def build(name, paths)
