@@ -18,7 +18,9 @@
 # is an ancestor of origin/main, the tree is clean, and the AWS account is
 # CF_EXPECTED_ACCOUNT. A plan that would destroy the function URL (a new
 # endpoint every party must re-init), the table, a party secret, the file bucket
-# or the owner's topic is refused.
+# or the owner's topic is refused. So is one that turns scoped reads off, which
+# opens every mailbox to every party; to do that on purpose, set
+# CF_INBOX_ALLOW_OPEN_READS=1.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -87,6 +89,14 @@ bad=$(terraform show -json tfplan | jq -r "$guarded")
 if [ -n "$bad" ]; then
   rm -f tfplan
   refuse "the plan would replace or destroy: $bad"
+fi
+
+# A run without the stack's var file plans scoped_reads back to its default.
+opened=$(terraform show -json tfplan | jq -r '.resource_changes[] | select(.type=="aws_lambda_function")
+  | select(.change.before.environment[0].variables.INBOX_SCOPED_READS == "true" and .change.after.environment[0].variables.INBOX_SCOPED_READS != "true") | .address')
+if [ -n "$opened" ] && [ "${CF_INBOX_ALLOW_OPEN_READS:-}" != 1 ]; then
+  rm -f tfplan
+  refuse "the plan turns scoped reads off, so any party could poll any mailbox. Pass the stack's CF_INBOX_VAR_FILE, or set CF_INBOX_ALLOW_OPEN_READS=1 if you mean it"
 fi
 
 terraform apply -input=false tfplan
