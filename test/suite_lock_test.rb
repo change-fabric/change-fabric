@@ -1069,6 +1069,77 @@ class SuiteLockTest < Minitest::Test
     assert_equal %w[only], names.call
   end
 
+  def test_a_remote_id_is_the_host_and_path_of_any_url_form_and_never_a_secret
+    [ "https://github.com/Acme/App.git", "https://github.com/acme/app/", "https://alice:s3cret@github.com/acme/app.git", "https://s3cret@github.com:8443/acme/app?token=s3cret#x",
+      "https://alice:s3@cret@github.com/acme/app", "git@github.com:acme/app.git", "github.com:/acme/app.git/", "ssh://git@github.com:22/acme/app.git", "git+ssh://git@github.com/acme/app" ].each do |url|
+      assert_equal "github.com/acme/app", QueueGoal.remote_id(url), url
+    end
+    [ "", "/srv/git/app.git", "../app", "file:///srv/app", "https://alice:s3/cret@github.com/acme/app", "https://alice:1/s3cret@github.com/acme/app", "alice:s3@cret@github.com:acme/app",
+      "ext::sh -c s3cret", "https://github.com/" ].each { |url| assert_nil QueueGoal.remote_id(url), url }
+  end
+
+  def test_an_ssh_alias_is_resolved_and_a_real_host_is_not
+    bin = File.join(@dir, "bin")
+    FileUtils.mkdir_p(bin)
+    File.write(File.join(bin, "ssh"), <<~'SH')
+      #!/bin/sh
+      for host; do :; done
+      case $host in (Work|github.com-work) echo "hostname GitHub.com" ;; (*) echo "hostname other.test" ;; esac
+    SH
+    File.chmod(0o755, File.join(bin, "ssh"))
+    before = ENV.fetch("PATH")
+    ENV["PATH"] = "#{bin}:#{before}"
+    [ "Work:acme/app", "git@github.com-work:acme/app.git", "ssh://github.com/acme/app" ].each { |url| assert_equal "github.com/acme/app", QueueGoal.remote_id(url), url }
+    assert_equal "gitbox/acme/app", QueueGoal.remote_id("https://gitbox/acme/app"), "an alias is for ssh only"
+  ensure
+    ENV["PATH"] = before
+  end
+
+  def clone(name, url)
+    repo(name).tap { |path| assert system("git", "-C", path, "remote", "add", "origin", url) }
+  end
+
+  def test_a_clone_at_another_path_is_covered_and_a_repo_without_a_remote_is_not
+    pin(clone("one", "https://github.com/acme/app"), repo("bare"))
+    goal = QueueGoal.all.first
+    two = clone("two", "git@github.com:acme/app.git")
+    assert goal.covers?(QueueGoal.repo_id(two))
+    assert_equal "same remote as the goal", linked("s", two).last
+    [ clone("three", "git@github.com:acme/api.git"), repo("four"), "" ].each { |path| refute goal.covers?(path.empty? ? "" : QueueGoal.repo_id(path)), path }
+  end
+
+  # An older toolkit needs an `id` in every repo and reads none as no goal.
+  def test_a_received_list_has_no_id_for_an_older_reader
+    QueueGoal.edit { QueueGoal.save([ QueueGoal::Goal.new(name: "far", repos: [ { "remote" => "github.com/acme/app" } ], set_at: 1) ], stamp: 5, origin: "alice.desk", received_at: 1) }
+    data = JSON.parse(File.read(QueueGoal.path))
+    assert_equal [ 1, [ { "remote" => "github.com/acme/app" } ] ], [ data["version"], data["goals"][0]["repos"] ]
+    assert_equal %w[github.com/acme/app], QueueGoal.all.first.paths
+    queue_cli("goal", "clear")
+    assert_equal [ [], nil ], JSON.parse(File.read(QueueGoal.path)).values_at("goals", "origin"), "an empty list, not no file"
+  end
+
+  def test_every_edit_gets_a_later_stamp_than_the_list_it_replaces
+    a = repo("a")
+    ahead = QueueGoal.now_ms + 300_000
+    QueueGoal.edit { QueueGoal.save([], stamp: ahead) }
+    [ %W[set one #{a}], %W[add two #{a}], %w[order two], %w[clear one], %w[clear] ].each.with_index(1) do |args, i|
+      assert_equal 0, queue_cli("goal", *args).first
+      assert_equal ahead + i, QueueGoal.standing["stamp"], args.first
+    end
+  end
+
+  def test_a_name_with_other_letters_works_without_a_locale
+    queue = File.expand_path("../scripts/machine_queue.rb", __dir__)
+    env = { "LC_ALL" => "C", "LANG" => nil, "RUBYOPT" => nil }
+    a = repo("a")
+    [ [ "set", "Größe", a ], [ "add", "two", a ], %w[order Größe], [] ].each do |args|
+      out, err, status = Open3.capture3(env, RbConfig.ruby, queue, "goal", *args)
+      assert status.success?, err
+      assert_includes out.dup.force_encoding("UTF-8"), "Größe"
+    end
+    assert_equal %w[Größe two], QueueGoal.all.map(&:name)
+  end
+
   def test_goals_added_at_the_same_moment_are_all_kept
     paths = Array.new(8) { |i| repo("r#{i}") }
     queue = File.join(File.dirname(SCRIPT), "machine_queue.rb")
