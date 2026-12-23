@@ -793,6 +793,8 @@ class ApprovalConsoleRemoteTest < Minitest::Test
     def encrypt_seed(_key, _seed, _mid, dir:) = "cipher"
     def receipt_public_pem(_key) = @receipt_pem
 
+    def item(_table, pk, sk) = @puts_made.find { |row| row.values_at("pk", "sk") == [ pk, sk ] }
+
     def put_new(_table, item)
       @puts_made << item
       :created

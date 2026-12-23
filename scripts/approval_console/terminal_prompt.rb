@@ -33,6 +33,8 @@ module ApprovalConsole
       invalid: 'that code is not valid',
       replay: 'that code was already used; wait for the next one (one approval per 30 seconds)',
       offline_limit: 'too many unsynced approvals or too long since a sync; sync with the console first',
+      rotation_unfinished: "this console's code change is unfinished; run totp-rotate for it again",
+      code_unreadable: "this console's code file is missing or damaged; run totp-rotate for it",
       error: 'the approval state could not be updated safely'
     }.freeze
 
@@ -64,7 +66,7 @@ module ApprovalConsole
       body = Canonical.build(attrs.merge('machine_id' => store.machine_id, 'request_id' => SecureRandom.uuid,
                                          'created_at' => started.utc.iso8601,
                                          'expires_at' => (started.utc + LIFETIME).iso8601))
-      code = read_code(stdin, stdout)
+      code = read_code(stdin, stdout, store)
       online = client && online(store, client, body, code, stdout)
       return online if online
 
@@ -106,11 +108,25 @@ module ApprovalConsole
       Result.new(proof: { 'kind' => KIND, 'body' => body, 'totp_step' => outcome.step, 'receipt' => nil })
     end
 
-    def read_code(stdin, stdout)
-      stdout.print 'TOTP code from your authenticator app (input hidden): '
+    def read_code(stdin, stdout, store)
+      stdout.print "TOTP code from your authenticator app#{code_name(store)} (input hidden): "
       code = stdin.respond_to?(:noecho) ? stdin.noecho(&:gets) : stdin.gets
       stdout.puts
       code.to_s.strip
+    end
+
+    # Which app entry the console being asked wants, now that each may have its own.
+    def code_name(store)
+      return '' unless store.console_configured?
+
+      ", #{entry_name(store.own_code)}, for console #{store.console_id}"
+    end
+
+    def entry_name(own)
+      return 'the old or the new entry (a code change is unfinished, so either may be live)' if own.unfinished?
+      return "this machine's shared entry" unless own.exist?
+
+      own.usable? ? "the #{own.label} entry" : 'its own entry'
     end
 
     def message(outcome)

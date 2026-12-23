@@ -96,7 +96,7 @@ session-global tenets as a Ruby constant, kept in sync with `PRINCIPLES.md` by
 `test/docs_check_test.rb`). PreToolUse guards deny after the fact. The two
 change guards share their gate question through `scripts/change_gate_check.rb`.
 Terminal approvals add a TOTP second factor: `scripts/approval_console.rb`
-(`totp-enroll`, `status`, `unlock`) and `scripts/approval_console/` keep the seed
+(`totp-enroll`, `totp-rotate`, `status`) and `scripts/approval_console/` keep each console's seed
 and replay fence under the cf secret store; `change_approve.rb` and
 `change_override.rb` store a `totp-terminal` proof beside the record.
 Phone approvals: `scripts/approval_console/route.rb` sends a request to one console in `change_policy.approvers` enrolled on this machine, and `ProofCheck` verifies the receipt against that same console's approver, deriving the approver id on every read.

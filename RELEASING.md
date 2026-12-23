@@ -267,6 +267,10 @@ spec 0.41.0; an older one refuses every approval once `approvers` is set.
 
 1. The new approver enrolls their own console and machine from a real terminal:
    `approval_console.rb totp-enroll`, then `enroll --url <console-url> --profile <aws-profile>`.
+   A machine's later consoles each get their own code at `enroll`; `totp-rotate`
+   gives an enrolled one a new code, or finishes an interrupted change. Update
+   every install on that machine first: older code would go on accepting the
+   shared code offline.
 2. `approval_console.rb status` prints each console's rpId and receipt key
    fingerprint.
 3. Open one PR that edits `change_policy` in `CHANGE.md`. To move from
