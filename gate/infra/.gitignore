@@ -1,0 +1,9 @@
+# Provider cache, local state and the zipped sweeper are not committed; the
+# lock file is. State lives in the S3 backend. Saved plans live outside the
+# repo, under ~/.claude/cf/remote/plans.
+.terraform/
+.build/
+*.tfstate
+*.tfstate.*
+*.tfplan
+crash.log
