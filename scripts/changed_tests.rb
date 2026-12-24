@@ -26,6 +26,12 @@ module ChangedTests
     'scripts/cf_cli.rb' => %w[test/cf_doctor_test.rb test/cf_doctor_hooks_path_test.rb],
     'scripts/cf_doctor.rb' => %w[test/cf_doctor_hooks_path_test.rb],
     'scripts/changed_tests.rb' => %w[test/changed_tests_empty_selection_test.rb],
+    'scripts/goal_links.rb' => %w[test/live_sessions_test.rb test/queue_goal_test.rb],
+    'scripts/inbox_team_projects.rb' => %w[test/inbox_team_client_test.rb],
+    'scripts/machine_queue.rb' => %w[test/live_sessions_test.rb test/queue_goal_test.rb test/suite_lock_test.rb],
+    'scripts/queue_goal.rb' => %w[test/suite_lock_test.rb],
+    'scripts/skill_detect.rb' => %w[test/live_sessions_test.rb],
+    **%w[line machine stopping store waiter].to_h { |part| [ "scripts/suite_lock/#{part}.rb", %w[test/queue_goal_test.rb test/suite_lock_test.rb] ] },
     # The inventory gate, the lane plan and the shard weights read the manifest.
     'test/manifest.yml' => %w[test/test_manifest_test.rb test/test_run_test.rb test/test_shards_test.rb]
   }.freeze

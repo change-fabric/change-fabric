@@ -2,6 +2,7 @@
 
 require "minitest/autorun"
 require "json"
+require "timeout"
 require "tmpdir"
 require_relative "support/triage_fakes"
 require_relative "../scripts/triage/snapshot"
@@ -90,5 +91,25 @@ class TriageSnapshotTest < Minitest::Test
     result = Triage::Command.run([ "sleep", "30" ], 0.3)
     assert result.timed_out
     assert_operator Time.now - started, :<, 5
+  end
+
+  def test_an_interrupted_command_is_killed
+    path = File.join(Dir.mktmpdir, "pid")
+    assert_raises(Timeout::Error) { Timeout.timeout(1) { Triage::Command.run([ "sh", "-c", "echo $$ > \"$0\"; exec sleep 30", path ], 20) } }
+    assert gone?(File.read(path)), "it still runs"
+  end
+
+  # The command has ended, but what it started still holds the output open.
+  def test_command_waits_for_no_leftover_and_leaves_none
+    started = Time.now
+    result = Triage::Command.run([ "sh", "-c", "sleep 30 & echo $! >&2; echo $! > \"$0\"", path = File.join(Dir.mktmpdir, "pid") ], 1)
+    assert result.timed_out
+    assert_operator Time.now - started, :<, 10
+    assert gone?(File.read(path)), "the leftover still runs"
+  end
+
+  def gone?(pid)
+    100.times { system("ps", "-p", pid.strip, out: File::NULL) ? sleep(0.05) : (return true) }
+    false
   end
 end

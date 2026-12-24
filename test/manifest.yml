@@ -2632,7 +2632,7 @@ suite_lock_test.rb:
   resources: [subprocess]
   lane: serial
   weight_s: 11.8
-  covers: [scripts/review_stage1.rb, scripts/suite_lock.rb]
+  covers: [scripts/review_stage1.rb, scripts/suite_lock.rb, 'scripts/suite_lock/*.rb']
   note: 'serial by default: signals, fork or threads'
 suite_pass_cache_test.rb:
   system: shared
@@ -2860,7 +2860,7 @@ triage_snapshot_test.rb:
   resources: [machine_global]
   lane: serial
   weight_s: 0.3
-  covers: [scripts/triage/snapshot.rb]
+  covers: [scripts/triage/snapshot.rb, scripts/triage/command.rb]
   note: 'machine_global: home'
 triage_unit_cap_test.rb:
   system: shared
@@ -3351,7 +3351,7 @@ inbox_team_client_test.rb:
   resources: [machine_global]
   lane: serial
   weight_s: 1
-  covers: [scripts/inbox_team_keys.rb, scripts/inbox_team_messages.rb, scripts/inbox_remote.rb, scripts/inbox_remote_sync.rb, scripts/inbox_roster.rb, scripts/inbox_store.rb, scripts/inbox_remote/team.rb]
+  covers: [scripts/inbox_team_keys.rb, scripts/inbox_team_messages.rb, scripts/inbox_remote.rb, scripts/inbox_remote_sync.rb, scripts/inbox_roster.rb, scripts/inbox_store.rb, scripts/inbox_team_projects.rb, scripts/inbox_remote/team.rb]
   note: 'machine_global: home'
 inbox_team_join_test.rb:
   system: compute
@@ -3388,3 +3388,17 @@ inbox_team_acceptance_test.rb:
   weight_s: 3
   covers: [scripts/inbox_team_hold.rb, scripts/inbox_team_join.rb, scripts/inbox_team_keys.rb, scripts/inbox_team_messages.rb, scripts/inbox_team_transfer.rb, scripts/inbox_remote/files.rb, scripts/inbox_remote/server.rb, scripts/inbox_remote/owner_notice.rb]
   note: 'machine_global: home'
+queue_goal_test.rb:
+  system: shared
+  resources: [subprocess]
+  lane: serial
+  weight_s: 6
+  covers: [scripts/queue_goal.rb, scripts/goal_links.rb, scripts/machine_queue.rb]
+  note: 'serial like suite_lock_test: it queues real jobs'
+live_sessions_test.rb:
+  system: installer
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 22
+  covers: [scripts/live_sessions.rb, scripts/goal_links.rb, scripts/machine_queue.rb, scripts/skill_detect.rb]
+  note: 'machine_global: home, hooks'

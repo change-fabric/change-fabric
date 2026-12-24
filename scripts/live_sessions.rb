@@ -54,8 +54,8 @@ module LiveSessions
   # `within` is the budget in seconds for claude and git together.
   def read(within: 5, runner: Triage::Command.method(:run))
     deadline = clock + within
-    result = bounded(deadline) { runner.call(%w[claude agents --json], within) }
-    return unless result&.ok
+    result = runner.call(%w[claude agents --json], within)
+    return unless result.ok
 
     # The bytes are UTF-8 whatever the locale of the hook says.
     data = JSON.parse(result.out.dup.force_encoding('UTF-8'))
@@ -202,18 +202,8 @@ module LiveSessions
   # Folder => repo, asked side by side so one slow folder costs no other its turn.
   def repos_of(folders, deadline)
     folders.map do |folder|
-      Thread.new { [ folder, bounded(deadline) { QueueGoal.repo_id(folder, timeout: [ deadline - clock, 0 ].max) } ] }
+      Thread.new { [ folder, QueueGoal.repo_id(folder, timeout: [ deadline - clock, 0 ].max) ] }
     end.to_h(&:value)
-  end
-
-  # The block's value, or nil soon after the deadline. The command itself is
-  # killed in time, but a child of it that keeps the output open is waited for.
-  def bounded(deadline)
-    thread = Thread.new do
-      Thread.current.report_on_exception = false
-      yield
-    end
-    thread.value if thread.join([ deadline - clock, 0 ].max + 0.5)
   end
 
   def newest_first(sessions) = sessions.sort_by { |session| -session.started_at.to_i }
