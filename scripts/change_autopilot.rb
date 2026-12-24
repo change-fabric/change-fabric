@@ -83,6 +83,7 @@ class ChangeAutopilot
                     .github/cf-prod-approval-credentials.json .github/cf-prod/scripts/**
                     scripts/suite_pass_cache.rb scripts/test_manifest.rb scripts/test_run.rb
                     test/run_report.rb test/test_caps.rb test/git_fixture.rb test/hang_watchdog.rb
+                    test/home_fixture.rb test/isolation_check.rb
                     scripts/change_autopilot*.rb scripts/change_merge_guard.rb scripts/change_pr_facts.rb
                     CHANGE.md scripts/change_policy.rb Gemfile Gemfile.lock test/manifest.yml
                     scripts/triage/command.rb scripts/triage/gh_live.rb scripts/change_gate_check.rb

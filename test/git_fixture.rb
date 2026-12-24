@@ -93,10 +93,20 @@ module GitFixture
   end
 end
 
-GitFixture.scrub_env!
-GitFixture.quiet_maintenance!
+# A child Ruby process of an isolated test (RUBYOPT=-rgit_fixture from
+# scripts/test_run.rb) keeps the environment its test built: a test that hands
+# a hook GIT_DIR on purpose must not have it scrubbed, and the parent already
+# set the rest.
+unless HomeFixture::CHILD
+  GitFixture.scrub_env!
+  GitFixture.quiet_maintenance!
 
-# Hooks run by tests inherit the real HOME; point the guard event log at a
-# throwaway file so a test run never appends to ~/.claude/cf/state.
-require "tmpdir"
-ENV["CF_GUARD_EVENTS_PATH"] ||= File.join(Dir.mktmpdir("cf-guard-events"), "guard_events.jsonl")
+  # Hooks run by tests inherit the real HOME; point the guard event log at a
+  # throwaway file so a test run never appends to ~/.claude/cf/state.
+  require "tmpdir"
+  ENV["CF_GUARD_EVENTS_PATH"] ||= File.join(Dir.mktmpdir("cf-guard-events"), "guard_events.jsonl")
+
+  # After each test class, fails the run if the class left ENV, cwd,
+  # $LOAD_PATH, the temp roots or its run's containers changed.
+  require_relative "isolation_check"
+end
