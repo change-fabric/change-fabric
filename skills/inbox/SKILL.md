@@ -310,14 +310,6 @@ message goes to the one that syncs first.
 | `remote transfers`, `transfers ack\|cancel <id>` | Large transfers, and the owner's answers to an alert. |
 | `remote hold request\|release\|refuse <id>` | The owner's answers to a held transfer. |
 
-**Goals on several Macs.** `machine_queue.rb goal sync on --profile demo`, once per
-Mac and only when the user asks, shares the ranked goals between this person's own
-agents, encrypted for them alone. The newest list replaces the other one whole, and
-turning it on prints both. Repos match by the URL of `origin`; one without a usable
-URL stays local. A list another person wrote is never taken. `goal` shows how fresh
-the list is; `goal sync now` checks at once and `goal sync off` stops it. It is
-otherwise checked by the supervisor's scan, so a Mac without that job needs `now`.
-
 **`key_changed` stops a send.** It means the inbox now serves another key for
 that agent. Tell the user, and run `keys accept` only with a fingerprint the user
 says they got from that person outside the inbox. A message is never proof.

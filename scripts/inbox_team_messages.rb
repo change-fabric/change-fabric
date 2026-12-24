@@ -84,43 +84,19 @@ module InboxTeam
       open_box(message, box, role)
     end
 
-    # This person's own agents, as Keys#usable gives them.
-    def own_readers(directory) = @keys.usable(directory.agents_of(Names.person(@keys.party)), directory)
-
-    # A doc's text that only this person's agents can read. The box is bound to
-    # this agent and the doc's name, so a copy under another name does not open.
-    def seal_doc(name, payload, directory) = envelop(payload, own_readers(directory).first, name)
-
-    # [payload, wraps], or nil when it is not this agent's to read or not from
-    # the agent the server says wrote it.
-    def open_doc(doc)
-      box = JSON.parse(doc.text)
-      return unless box['cf_sealed'] == FORMAT && box['id'].to_s.match?(MESSAGE_ID)
-
-      data = Crypto.open_message(@keys.unwrap(box['wraps'], "msg:#{box['id']}"), box['box'], id: box['id'], from: doc.updated_by.to_s, mailbox: doc.name)
-      [ data, box['wraps'] ] if data.is_a?(Hash) && clean?(data)
-    rescue Refused => e
-      raise unless %w[no_wrap bad_wrap].include?(e.code)
-    rescue StandardError
-      nil
-    end
-
     private
-
-    def envelop(payload, readers, mailbox)
-      id = SecureRandom.hex(16)
-      key = Crypto.new_file_key
-      wraps = readers.map { |party, raw| Crypto.wrap(key, raw, file_id: "msg:#{id}", party: party) }
-      box = Crypto.seal_message(key, payload, id: id, from: @keys.party, mailbox: mailbox)
-      JSON.generate('cf_sealed' => FORMAT, 'id' => id, 'wraps' => wraps, 'box' => box)
-    end
 
     def seal_one(tag, readers, skipped, payload)
       mailbox = Names.mailboxes(@project, tag).first
       problem = unreadable(tag, readers, skipped)
       return Sealed.new(tag: tag, mailbox: mailbox, skipped: skipped, error: problem[0], message: problem[1]) if problem
 
-      Sealed.new(tag: tag, mailbox: mailbox, skipped: skipped, body: envelop(payload, readers, mailbox))
+      id = SecureRandom.hex(16)
+      key = Crypto.new_file_key
+      wraps = readers.map { |party, raw| Crypto.wrap(key, raw, file_id: "msg:#{id}", party: party) }
+      box = Crypto.seal_message(key, payload, id: id, from: @keys.party, mailbox: mailbox)
+      Sealed.new(tag: tag, mailbox: mailbox, skipped: skipped,
+                 body: JSON.generate('cf_sealed' => FORMAT, 'id' => id, 'wraps' => wraps, 'box' => box))
     end
 
     # [code, message] when nobody but the sender could read this mailbox.

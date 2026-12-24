@@ -52,7 +52,7 @@ module GoalLinks
 
     mine = goals.select { |goal| goal.covers?(repo) }
     kept = mine.reject { |goal| said && said['off'].include?(goal.name) }
-    return Link.new(goal: kept.first, why: "same #{kept.first.ids.include?(repo) ? 'repo' : 'remote'} as the goal") if kept.any?
+    return Link.new(goal: kept.first, why: 'same repo as the goal') if kept.any?
     return Link.new(why: "taken off by hand at #{at}") if mine.any?
 
     Link.new(why: repo ? 'its repo is in no goal' : 'not in a git repo')
