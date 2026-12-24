@@ -47,6 +47,8 @@ module TestRun
   LOADER = 'files = ARGV.shift(ARGV.index("--")); ARGV.shift; files.each { |f| require File.expand_path(f) }'
   SUMMARY = /\A(\d+) runs, (\d+) assertions, (\d+) failures, (\d+) errors, (\d+) skips/
   BASE = 'origin/main'
+  # Long enough to pull the small image once, far below the 200 s seen when stuck.
+  DOCKER_WAIT = 60
 
   def parse(argv)
     opts = { mode: :full, dry_run: false, test_opts: [] }
@@ -130,7 +132,7 @@ module TestRun
     [ status.success?, summary ]
   end
 
-  def run(argv, root: Dir.pwd, out: $stdout, err: $stderr, runner: method(:run_lane))
+  def run(argv, root: Dir.pwd, out: $stdout, err: $stderr, runner: method(:run_lane), docker: method(:docker_stuck?))
     opts = parse(argv)
     manifest = TestManifest.load(root)
     if opts[:mode] == :full
@@ -143,10 +145,27 @@ module TestRun
     else
       lanes = plan(select(opts, root), manifest)
     end
+    if !opts[:dry_run] && lanes.to_h['container']&.any? && docker.call
+      err.puts "test run: Docker started no container in #{DOCKER_WAIT}s, so nothing ran. This is not a test failure: restart Docker and try again"
+      return 1
+    end
     execute(lanes, opts, root, out, err, runner)
   rescue OptionParser::ParseError, TestManifest::Invalid => e
     err.puts "test run: #{e.message}"
     2
+  end
+
+  # Docker can answer every question and still start no container, and the
+  # container lane comes last: half an hour in, its tests would hang one by one.
+  # A machine without Docker is left to the tests, which say what they need.
+  def docker_stuck?(runner: nil)
+    require_relative 'resource_gate'
+    require_relative 'triage/command'
+    runner ||= Triage::Command.method(:run)
+    name = "cf-test-run-#{Process.pid}"
+    probe = runner.call([ 'docker', 'run', '--rm', '--name', name, ResourceGate::DOCKER_DF_IMAGE, 'true' ], DOCKER_WAIT)
+    runner.call([ 'docker', 'rm', '-f', name ], 10) if probe.timed_out
+    probe.timed_out
   end
 
   def execute(lanes, opts, root, out, err, runner)

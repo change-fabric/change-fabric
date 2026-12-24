@@ -7,6 +7,7 @@ require "stringio"
 require "yaml"
 require "json"
 require_relative "../scripts/test_run"
+require_relative "../scripts/triage/command"
 require_relative "../scripts/test_shards"
 
 class TestRunTest < Minitest::Test
@@ -33,7 +34,7 @@ class TestRunTest < Minitest::Test
   def run_cli(argv, root, runner)
     out = StringIO.new
     err = StringIO.new
-    code = TestRun.run(argv, root: root, out: out, err: err, runner: runner)
+    code = TestRun.run(argv, root: root, out: out, err: err, runner: runner, docker: -> { false })
     [ code, out.string, err.string ]
   end
 
@@ -230,6 +231,27 @@ class TestRunTest < Minitest::Test
     err = StringIO.new
     rows = [ { "file" => "test/a_test.rb", "skips" => [ skip_row("test_x", "soak") ] } ]
     assert_empty TestRun.skip_problems(rows, {}, out, err, allowed: [ [ "test/a_test.rb", "test_x" ] ])
+  end
+
+  def test_a_stuck_docker_stops_a_run_with_containers_before_anything_runs
+    { "container" => 1, "parallel" => 0 }.each do |lane, expected|
+      with_repo("a_test.rb" => entry(lane)) do |root|
+        calls = []
+        err = StringIO.new
+        code = TestRun.run([ "--full" ], root: root, out: StringIO.new, err: err, runner: fake_runner(calls), docker: -> { true })
+        assert_equal [ expected, 1 - expected ], [ code, calls.size ], lane
+        assert_equal expected == 1, err.string.include?("not a test failure")
+      end
+    end
+  end
+
+  def test_docker_is_stuck_only_when_a_container_does_not_start_in_time
+    seen = []
+    { false => { ok: true, timed_out: false }, true => { ok: false, timed_out: true } }.each do |stuck, result|
+      answer = Triage::Command::Result.new(out: "", err: "", **result)
+      assert_equal stuck, TestRun.docker_stuck?(runner: ->(argv, _limit) { seen << argv[1] && answer })
+    end
+    assert_equal %w[run run rm], seen, "a stuck container is removed"
   end
 
   def test_a_lane_selection_does_not_judge_skips

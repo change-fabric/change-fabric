@@ -21,14 +21,14 @@ class SkillDetect
   OTHERS_TIMEOUT = 0.9
 
   # The other live sessions in the event's repo, as text, or nil. The thread is
-  # the outer limit: a child of claude or git that keeps its output open would
-  # otherwise be waited for after the command itself has ended.
+  # the outer limit, over loading the code as well; the list gets a little less,
+  # so that one slow folder does not cost it all.
   def self.others(event, timeout: OTHERS_TIMEOUT)
     started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
     thread = Thread.new do
       Thread.current.report_on_exception = false
       require_relative 'live_sessions'
-      left = timeout - (Process.clock_gettime(Process::CLOCK_MONOTONIC) - started)
+      left = timeout - 0.1 - (Process.clock_gettime(Process::CLOCK_MONOTONIC) - started)
       LiveSessions.notice(cwd: (event['cwd'] || Dir.pwd).to_s, own: event['session_id'], within: left) if left.positive?
     end
     thread.value if thread.join(timeout)
