@@ -44,4 +44,16 @@ class TapDriftTest < Minitest::Test
     assert_includes text, "brew test"
     assert_includes text, "git push origin HEAD:main"
   end
+
+  def test_bump_runs_on_linux_with_homebrew_on_path
+    job = YAML.safe_load_file(BUMP).dig("jobs", "bump")
+    assert_equal "ubuntu-24.04", job["runs-on"]
+    script = job["steps"].last["run"]
+    path = script.index("/home/linuxbrew/.linuxbrew/bin/brew shellenv")
+    refute_nil path, "Ubuntu runners leave brew off PATH"
+    assert_operator path, :<, script.index("brew tap ")
+    # Without the API, Homebrew clones homebrew/core mid-install and then
+    # cannot find the formula's ruby dependency.
+    refute_includes File.read(BUMP), "HOMEBREW_NO_INSTALL_FROM_API"
+  end
 end
