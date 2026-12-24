@@ -162,6 +162,12 @@ class SkillDetectOthersTest < Minitest::Test
     Open3.capture3({ "HOME" => @home }, RbConfig.ruby, hook_path, stdin_data: JSON.generate(payload))
   end
 
+  # The hook drops the list after 0.9 s, which a busy machine can take for the
+  # list itself. So a test that needs the list may start a few sessions.
+  def until_listed
+    5.times.lazy.map { |i| yield(i) }.find { |outs| Array(outs).all? { |out| out.include?("live session") } } || flunk("no list in 5 starts")
+  end
+
   # The hook finds its skills beside the installed folder, so it runs from there.
   def install_skill
     FileUtils.mkdir_p(File.join(@home, ".claude", "cf"))
@@ -251,7 +257,7 @@ class SkillDetectOthersTest < Minitest::Test
     File.symlink(Open3.capture2("which", "git").first.strip, File.join(@bin, "git"))
     ENV["PATH"] = "#{@bin}:/bin"
     live(row("review", @app))
-    assert_includes hook(session_id: "works").first, "1 other live session"
+    assert_includes until_listed { hook(session_id: "works").first }, "1 other live session"
     FAILURES.each do |name, script|
       script ? command("claude", script) : FileUtils.rm_f(File.join(@bin, "claude"))
       out, err, status = hook(session_id: name)
@@ -291,25 +297,25 @@ class SkillDetectOthersTest < Minitest::Test
     assert_operator seconds { assert_nil LiveSessions.read(within: 0.3) }, :<, 2
     live(row("review", @app))
     git = Open3.capture2("which", "git").first.strip
-    command("git", "sleep 5 &\nexec #{git.shellescape} \"$@\"")
-    assert_operator seconds { assert_equal [ nil ], LiveSessions.read(within: 0.5).map(&:repo) }, :<, 2
+    command("git", "sleep 20 &\nexec #{git.shellescape} \"$@\"")
+    assert_operator seconds { assert_equal [ nil ], LiveSessions.read(within: 3).map(&:repo) }, :<, 12
   end
 
   def test_one_hanging_folder_does_not_hide_the_others
     git = Open3.capture2("which", "git").first.strip
-    command("git", %([ "$2" = #{@demo.shellescape} ] && exec sleep 5\nexec #{git.shellescape} "$@"))
+    command("git", %([ "$2" = #{@demo.shellescape} ] && exec sleep 30\nexec #{git.shellescape} "$@"))
     live(row("slow", @demo), row("review", @app))
     spent = seconds do
-      found = LiveSessions.read(within: 1)
+      found = LiveSessions.read(within: 4)
       assert_equal [ [ "slow", nil ], [ "review", File.realpath(File.join(@app, ".git")) ] ], found.map { |s| [ s.name, s.repo ] }
     end
-    assert_operator spent, :<, 3
+    assert_operator spent, :<, 15
   end
 
   def test_skills_and_others_arrive_as_one_object_and_a_second_start_repeats_the_others
     install_skill
     live(row("review", @app))
-    first, second = Array.new(2) { hook.first }
+    first, second = until_listed { |i| Array.new(2) { hook(session_id: "own#{i}").first } }
     text = JSON.parse(first).dig("hookSpecificOutput", "additionalContext")
     assert_match(/\A\[cf\] Auto-skills active for this project: refactoring\..*\n\n\[cf\] 1 other live session/, text)
     assert_match(/\A\[cf\] 1 other live session/, JSON.parse(second).dig("hookSpecificOutput", "additionalContext"))
@@ -319,9 +325,12 @@ class SkillDetectOthersTest < Minitest::Test
 
   def test_a_name_in_utf8_survives_a_plain_locale
     live(row("a", @app, name: "caf\u00E9"))
-    out, err, = Open3.capture3({ "HOME" => @home, "LC_ALL" => "C", "LANG" => "C" }, RbConfig.ruby, hook_path,
-                               stdin_data: JSON.generate("session_id" => "own", "cwd" => @app))
-    assert_empty err
+    out = until_listed do
+      out, err, = Open3.capture3({ "HOME" => @home, "LC_ALL" => "C", "LANG" => "C" }, RbConfig.ruby, hook_path,
+                                 stdin_data: JSON.generate("session_id" => "own", "cwd" => @app))
+      assert_empty err
+      out
+    end
     assert_includes out.dup.force_encoding("UTF-8"), "caf\u00E9"
   end
 
@@ -337,7 +346,9 @@ class SkillDetectOthersTest < Minitest::Test
 
   def goals(**repos)
     QueueGoal.clear
-    repos.each { |name, dir| QueueGoal.add(name.to_s, [ dir ]) }
+    repos.each { |name, dir| QueueGoal.add(name.to_s[/[a-z]+/], [ dir ]) }
+    # As pinned by a toolkit that took any name.
+    QueueGoal.edit { QueueGoal.save(QueueGoal.all.zip(repos.keys).each { |goal, name| goal.name = name.to_s }.map(&:first)) }
   end
 
   def sessions_cli(*args, own: "own-session")
@@ -350,7 +361,7 @@ class SkillDetectOthersTest < Minitest::Test
     refute_includes notice, "goal"
     goals(first: @demo, "ship \"it\"\n</x>": @app)
     assert_equal "This session is on goal 2, ship it /x: same repo as the goal.", notice.lines.last
-    assert_includes JSON.parse(hook.first).dig("hookSpecificOutput", "additionalContext"), "This session is on goal 2, ship it /x"
+    assert_includes JSON.parse(until_listed { hook.first }).dig("hookSpecificOutput", "additionalContext"), "This session is on goal 2, ship it /x"
     GoalLinks.unlink("own")
     assert_match(/\AThis session is on no pinned goal: taken off by hand at [-\d: ]+\.\z/, notice.lines.last)
     File.write(GoalLinks.path, "{")

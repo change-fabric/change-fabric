@@ -3,7 +3,6 @@
 
 require 'json'
 require 'open3'
-require 'rbconfig'
 require 'time'
 require 'fileutils'
 require_relative 'pulse_store'
@@ -12,7 +11,6 @@ require_relative 'supervisor_alerts'
 require_relative 'supervisor_notify'
 require_relative 'supervisor_transcript'
 require_relative 'supervisor_wait'
-require_relative 'triage/command'
 
 # One pass over every live Claude session: find stalled agents, confirm each
 # against its transcript, hand alerts to the session's waiter, and email when
@@ -21,7 +19,7 @@ require_relative 'triage/command'
 #
 # The order matters: every session is read, then the judge is asked, then every
 # alert is written, and mail comes last. Judge and mail each have a budget, so
-# neither can keep an alert from its session. The goals are synced last of all.
+# neither can keep an alert from its session.
 #
 # The session files are an internal format. One that cannot be read is a
 # problem of kind `unreadable`, never a healthy session.
@@ -69,14 +67,9 @@ class SupervisorScan
     judge.review(held: held, timeout_s: [ SupervisorJudge::TIMEOUT_S, wait_s ].min) { stall.transcript.excerpt }
   end
 
-  # A late sync could run into RUN_LIMIT_S and make a good scan a failed one.
-  GOAL_SYNC_UNTIL_S = 75
-  # In a child with a limit of its own; it records its own result.
-  GOAL_SYNC = -> { Triage::Command.run([ RbConfig.ruby, File.join(__dir__, 'goal_sync.rb'), 'check' ], 15) }
-
   def initialize(now: Time.now, notify: nil, judge: NO_JUDGE, alive: self.class.method(:alive?),
                  started_at: self.class.method(:started_at), timer: -> { Process.clock_gettime(Process::CLOCK_MONOTONIC) },
-                 judge_total: JUDGE_TOTAL_S, goal_sync: GOAL_SYNC, goals_max: GOALS_MAX_S, goals_latest: GOALS_LATEST_S)
+                 judge_total: JUDGE_TOTAL_S, goals_max: GOALS_MAX_S, goals_latest: GOALS_LATEST_S)
     @now = now
     @notify = notify || SupervisorNotify.new(now: now)
     @judge = judge
@@ -84,7 +77,6 @@ class SupervisorScan
     @started_at = started_at
     @timer = timer
     @judge_left = judge_total
-    @goal_sync = goal_sync
     @goals_max = goals_max
     @goals_latest = goals_latest
     @alerts = SupervisorAlerts.new(now: now)
@@ -171,7 +163,6 @@ class SupervisorScan
   private
 
   def scan
-    began = @timer.call
     @decisions = []
     problems = []
     sessions = live_sessions(problems)
@@ -180,15 +171,8 @@ class SupervisorScan
     result = @alerts.apply(problems, keep: method(:undecided?))
     save_holds(holds)
     row = { 'ok' => !@blind, 'slept' => (true if @slept), 'sessions' => sessions.size, 'problems' => problems.size, 'sent' => result[:sent], 'resolved' => result[:resolved],
-            'decisions' => @decisions, 'notify' => notify }
-    sync_goals if @timer.call - began < GOAL_SYNC_UNTIL_S
+      'decisions' => @decisions, 'notify' => notify }
     row.merge('goals' => goals_row(sessions)).compact
-  end
-
-  def sync_goals
-    @goal_sync.call
-  rescue StandardError
-    nil
   end
 
   # Which sessions work on the pinned goals, for `supervisor_launchd.rb status`;

@@ -9,11 +9,7 @@ require_relative 'triage/command'
 # name and the repos it covers. One file per machine user, outside any Claude account's folder, so
 # two accounts of the same person share it.
 #
-#   { "version": 1, "stamp", "goals": [ { "name", "repos": [ { "path", "id", "remote" } ], "set_at", "set_by" } ] }
-#
-# `stamp` is when the list last changed, in milliseconds. A list from another
-# Mac (GoalSync) also has `origin` and `received_at`, and its repos have only a
-# `remote`: no `id`, so an older toolkit sees no goal rather than a wrong one.
+#   { "version": 1, "goals": [ { "name", "repos": [ { "path", "id" } ], "set_at", "set_by" } ] }
 #
 # The queue ignores a file of another version and an entry it cannot read:
 # without a goal it takes turns. An edit refuses both, so it never drops a goal
@@ -23,20 +19,14 @@ module QueueGoal
   DEFAULT_DIR = File.join(Dir.home, '.local', 'share', 'change-fabric', 'queue')
 
   Goal = Struct.new(:name, :repos, :set_at, :set_by, keyword_init: true) do
-    def ids = repos.filter_map { |repo| repo['id'] }
-    def remotes = repos.filter_map { |repo| repo['remote'] }
-
-    # `project` is a repo's git dir. Any clone of a pinned repo counts.
-    def covers?(project) = ids.include?(project) || (remotes.any? && remotes.include?(QueueGoal.origin_id(project)))
-    def paths = repos.map { |repo| repo['path'] || repo['remote'] }
+    def ids = repos.map { |repo| repo['id'] }
+    def covers?(project) = ids.include?(project)
+    def paths = repos.map { |repo| repo['path'] }
 
     # A pin can stop another project's work, so it always says where it came from.
     def origin
-      at = "pinned #{Time.at(set_at.to_i).strftime('%Y-%m-%d %H:%M')}"
-      return at unless set_by
-
       who = set_by.to_h['session'] ? "agent session #{set_by['session']}" : 'a terminal'
-      "#{at} from #{who} in #{set_by.to_h['folder'] || 'an unknown folder'}"
+      "pinned #{Time.at(set_at.to_i).strftime('%Y-%m-%d %H:%M')} from #{who} in #{set_by.to_h['folder'] || 'an unknown folder'}"
     end
   end
 
@@ -62,27 +52,11 @@ module QueueGoal
   end
 
   def read(entry)
-    Goal.new(name: String(entry.fetch('name')), repos: entry.fetch('repos').map { |repo| read_repo(repo) },
+    Goal.new(name: String(entry.fetch('name')), repos: entry.fetch('repos').map { |repo| { 'path' => String(repo['path']), 'id' => String(repo.fetch('id')) } },
              set_at: entry['set_at'], set_by: entry['set_by'].is_a?(Hash) ? entry['set_by'] : nil)
   rescue KeyError, NoMethodError, TypeError
     nil
   end
-
-  def read_repo(repo)
-    repo = Hash(repo).slice('path', 'id', 'remote').compact.transform_values { |value| String(value) }
-    repo.key?('id') || repo.key?('remote') ? repo : raise(KeyError, 'a repo needs an id or a remote')
-  end
-
-  # The list's `stamp`, `origin` and `received_at`. One pinned by an older
-  # toolkit has no stamp; its newest pin stands in.
-  def standing
-    data = JSON.parse(File.read(path, encoding: 'UTF-8')).slice('stamp', 'origin', 'received_at')
-    data['stamp'].is_a?(Integer) ? data : { 'stamp' => all.map { |goal| goal.set_at.to_i }.max.to_i * 1000 }
-  rescue SystemCallError, JSON::ParserError, EncodingError, NoMethodError, TypeError
-    { 'stamp' => 0 }
-  end
-
-  def now_ms = (Time.now.to_f * 1000).to_i
 
   # One edit at a time, or two at once would lose a goal.
   def edit
@@ -137,17 +111,12 @@ module QueueGoal
     raise Invalid, 'a goal needs a name' if clean(name).empty?
     raise Invalid, 'a goal needs at least one repo path' if paths.empty?
 
-    repos = paths.map do |given|
-      id = repo_id(given) || raise(Invalid, "not in a git repo: #{given}")
-      { 'path' => File.expand_path(given), 'id' => id, 'remote' => origin_id(id) }.compact
-    end
+    repos = paths.map { |given| { 'path' => File.expand_path(given), 'id' => repo_id(given) || raise(Invalid, "not in a git repo: #{given}") } }
     Goal.new(name: clean(name), repos: repos.uniq { |repo| repo['id'] }, set_at: Time.now.to_i,
              set_by: { 'session' => ENV.fetch('CLAUDE_CODE_SESSION_ID', nil), 'folder' => Dir.pwd })
   end
 
-  # An empty list with a stamp, not no file: another Mac's older list would
-  # come back.
-  def clear = edit { save([]) }
+  def clear = edit { FileUtils.rm_f(path) }
 
   # A repo's git dir, which all its worktrees share, or nil outside a repo.
   # With a `timeout` in seconds a git that hangs is killed and counts as nil.
@@ -167,43 +136,8 @@ module QueueGoal
   # In UTF-8 like the goal file, or without a locale the two would never match.
   def real(path) = File.realpath(path.dup.force_encoding('UTF-8').strip).dup.force_encoding('UTF-8')
 
-  # The remote_id of a git dir's origin, or nil. Asked once per process.
-  def origin_id(git_dir)
-    @origins ||= {}
-    @origins.fetch(git_dir) do
-      result = Triage::Command.run([ 'git', "--git-dir=#{git_dir}", 'remote', 'get-url', 'origin' ], 2)
-      @origins[git_dir] = (remote_id(result.out) if result.ok)
-    end
-  end
-
-  # A repo's name on every Mac: `host/path` of its URL, or nil for one that has
-  # no host. It leaves this Mac (GoalSync), so a user, password or token never
-  # gets in, and a URL of any other shape counts as none.
-  def remote_id(url)
-    text = url.to_s.dup.force_encoding('UTF-8').scrub('?').strip
-    scheme, host, path = text.match(%r{\A([a-z+]+)://(?:[^/]*@)?([^/:@]+)(?::\d*)?/(.*)\z}mi)&.captures
-    host, path = text.match(/\A(?:[^@]*@)?([^@:]+):(.*)\z/m)&.captures unless text.include?('://')
-    path = path.to_s.sub(/[?#].*/m, '').sub(%r{\A/+}, '').sub(%r{(?:/|\.git)+\z}i, '')
-    return unless host.to_s.match?(/\A[a-z0-9][a-z0-9._-]*\z/i) && path.match?(/\A[^\s@:\p{C}]+\z/)
-
-    "#{scheme.nil? || scheme.match?(/ssh/i) ? ssh_host(host) : host}/#{path}".downcase
-  end
-
-  # The real host behind an ssh alias, such as `work` or `github.com-work`. A
-  # name that ends like a domain is left alone: a config that only routes it
-  # (ssh.github.com) would give one repo two names. Uses no network.
-  def ssh_host(host)
-    return host if host.match?(/\.(?:[a-z]+|\d+)\z/i)
-
-    @ssh_hosts ||= {}
-    @ssh_hosts[host] ||= Triage::Command.run([ 'ssh', '-G', '-o', 'CanonicalizeHostname=no', '--', host ], 2)
-                                        .out.b[/^hostname ([A-Za-z0-9._-]+)$/, 1]&.encode('UTF-8') || host
-  end
-
-  # Call it inside `edit`. A change made here is newer than the list it
-  # replaces, whatever the clocks say; `received` is what GoalSync adds.
-  def save(goals, stamp: [ now_ms, standing['stamp'] + 1 ].max, **received)
-    data = { 'version' => VERSION, 'stamp' => stamp, **received.transform_keys(&:to_s), 'goals' => goals.map { |goal| goal.to_h.transform_keys(&:to_s) } }
+  def save(goals)
+    data = { 'version' => VERSION, 'goals' => goals.map { |goal| goal.to_h.transform_keys(&:to_s) } }
     FileUtils.mkdir_p(File.dirname(path))
     temp = "#{path}.#{Process.pid}"
     File.write(temp, "#{JSON.pretty_generate(data)}\n")
