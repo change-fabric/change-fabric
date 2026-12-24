@@ -20,14 +20,17 @@ require_relative 'triage/command'
 # unseen; `set` and `clear` replace them.
 module QueueGoal
   VERSION = 1
+  NAME_MAX = 60
   DEFAULT_DIR = File.join(Dir.home, '.local', 'share', 'change-fabric', 'queue')
 
   Goal = Struct.new(:name, :repos, :set_at, :set_by, keyword_init: true) do
     def ids = repos.filter_map { |repo| repo['id'] }
     def remotes = repos.filter_map { |repo| repo['remote'] }
 
-    # `project` is a repo's git dir. Any clone of a pinned repo counts.
-    def covers?(project) = ids.include?(project) || (remotes.any? && remotes.include?(QueueGoal.origin_id(project)))
+    # `project` is a repo's git dir and `remote` its origin_id. Any clone of a
+    # pinned repo counts. It never asks git: the processes in the queue must all
+    # get the same answer, or two of them would wait for each other.
+    def covers?(project, remote = nil) = ids.include?(project) || remotes.include?(remote)
     def paths = repos.map { |repo| repo['path'] || repo['remote'] }
 
     # A pin can stop another project's work, so it always says where it came from.
@@ -41,6 +44,7 @@ module QueueGoal
   end
 
   class Invalid < StandardError; end
+  Unanswered = Class.new(StandardError)
 
   module_function
 
@@ -73,11 +77,11 @@ module QueueGoal
     repo.key?('id') || repo.key?('remote') ? repo : raise(KeyError, 'a repo needs an id or a remote')
   end
 
-  # The list's `stamp`, `origin` and `received_at`. One pinned by an older
-  # toolkit has no stamp; its newest pin stands in.
+  # The list's `stamp`, `origin` and `received_at`. One written by an older
+  # toolkit has no stamp; the time of the file stands in.
   def standing
     data = JSON.parse(File.read(path, encoding: 'UTF-8')).slice('stamp', 'origin', 'received_at')
-    data['stamp'].is_a?(Integer) ? data : { 'stamp' => all.map { |goal| goal.set_at.to_i }.max.to_i * 1000 }
+    data['stamp'].is_a?(Integer) ? data : { 'stamp' => (File.mtime(path).to_f * 1000).to_i }
   rescue SystemCallError, JSON::ParserError, EncodingError, NoMethodError, TypeError
     { 'stamp' => 0 }
   end
@@ -135,6 +139,8 @@ module QueueGoal
   # Every path must be in a git repo, so that a typo cannot pin nothing.
   def build(name, paths)
     raise Invalid, 'a goal needs a name' if clean(name).empty?
+    # Another Mac cleans and cuts what it receives, and a name must stay the same.
+    raise Invalid, "a goal's name has at most #{NAME_MAX} characters, all of them visible" if clean(name).length > NAME_MAX || clean(name).match?(/[\p{C}\p{Zl}\p{Zp}]/)
     raise Invalid, 'a goal needs at least one repo path' if paths.empty?
 
     repos = paths.map do |given|
@@ -167,12 +173,22 @@ module QueueGoal
   # In UTF-8 like the goal file, or without a locale the two would never match.
   def real(path) = File.realpath(path.dup.force_encoding('UTF-8').strip).dup.force_encoding('UTF-8')
 
-  # The remote_id of a git dir's origin, or nil. Asked once per process.
+  # The remote_id of a git dir's origin, or nil. An answer is kept, a failure is
+  # not: git can be slow once.
   def origin_id(git_dir)
+    origin_id!(git_dir)
+  rescue Unanswered
+    nil
+  end
+
+  # Raises when git gave no answer in time, which is not the same as no remote.
+  def origin_id!(git_dir)
     @origins ||= {}
-    @origins.fetch(git_dir) do
+    @origins[git_dir] ||= begin
       result = Triage::Command.run([ 'git', "--git-dir=#{git_dir}", 'remote', 'get-url', 'origin' ], 2)
-      @origins[git_dir] = (remote_id(result.out) if result.ok)
+      raise Unanswered, "git did not answer for #{git_dir}" if result.timed_out
+
+      remote_id(result.out) if result.ok
     end
   end
 
@@ -197,7 +213,8 @@ module QueueGoal
 
     @ssh_hosts ||= {}
     @ssh_hosts[host] ||= Triage::Command.run([ 'ssh', '-G', '-o', 'CanonicalizeHostname=no', '--', host ], 2)
-                                        .out.b[/^hostname ([A-Za-z0-9._-]+)$/, 1]&.encode('UTF-8') || host
+                                        .out.b[/^hostname ([A-Za-z0-9._-]+)$/, 1]&.encode('UTF-8')
+    @ssh_hosts[host] || host
   end
 
   # Call it inside `edit`. A change made here is newer than the list it

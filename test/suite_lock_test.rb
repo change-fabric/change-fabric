@@ -645,7 +645,7 @@ class SuiteLockTest < Minitest::Test
 
   def job(project, seq, state: "waiting", kind: "docker", mem: 2000, cpus: 1, **data)
     now = Time.now.to_f
-    SuiteLock::Job.new(path: format("%012d-1", seq), data: { "state" => state, "kind" => kind, "project" => project, "mem_mb" => mem, "cpus" => cpus, "cancels" => 0, "session" => nil,
+    SuiteLock::Job.new(path: format("%012d-1", seq), data: { "state" => state, "kind" => kind, "project" => project, "mem_mb" => mem, "cpus" => cpus, "cancels" => 0, "session" => nil, "remote" => nil,
                                                              "queued_at" => now, "seen_at" => now, "started_at" => now + seq }.merge(data.transform_keys(&:to_s)))
   end
 
@@ -964,7 +964,7 @@ class SuiteLockTest < Minitest::Test
   def test_nothing_is_stopped_while_a_toolkit_without_ranked_goals_waits
     running = [ job("a", 1, state: "running", mem: 7000, restartable: true) ]
     mine, old = job("g", 9), job("b", 8)
-    old.data.delete("session")
+    old.data.delete("remote")
     assert_empty line(running, [ mine, old ]).victims(mine)
     old.data["seen_at"] = Time.now.to_f - 3600
     assert_equal [ 1 ], seqs(line(running, [ mine, old ]).victims(mine)), "one that hangs does not count"
@@ -1095,6 +1095,11 @@ class SuiteLockTest < Minitest::Test
     ENV["PATH"] = before
   end
 
+  def covered?(goal, path)
+    id = path.empty? ? "" : QueueGoal.repo_id(path)
+    goal.covers?(id, QueueGoal.origin_id(id))
+  end
+
   def clone(name, url)
     repo(name).tap { |path| assert system("git", "-C", path, "remote", "add", "origin", url) }
   end
@@ -1103,9 +1108,60 @@ class SuiteLockTest < Minitest::Test
     pin(clone("one", "https://github.com/acme/app"), repo("bare"))
     goal = QueueGoal.all.first
     two = clone("two", "git@github.com:acme/app.git")
-    assert goal.covers?(QueueGoal.repo_id(two))
+    assert covered?(goal, two)
     assert_equal "same remote as the goal", linked("s", two).last
-    [ clone("three", "git@github.com:acme/api.git"), repo("four"), "" ].each { |path| refute goal.covers?(path.empty? ? "" : QueueGoal.repo_id(path)), path }
+    [ clone("three", "git@github.com:acme/api.git"), repo("four"), "" ].each { |path| refute covered?(goal, path), path }
+  end
+
+  # Two jobs that rank each other by different answers would each wait for the
+  # other on an idle machine. Here git fails in the process of one of them.
+  def test_a_git_that_fails_in_one_waiting_process_stops_nobody
+    app, api = clone("app", "https://github.com/acme/app"), clone("api", "https://github.com/acme/api")
+    far = %w[app api].map { |name| QueueGoal::Goal.new(name: name, repos: [ { "remote" => "github.com/acme/#{name}" } ], set_at: 1) }
+    QueueGoal.edit { QueueGoal.save(far) }
+    broken = File.join(@dir, "broken")
+    FileUtils.mkdir_p(broken)
+    git = Open3.capture2("which", "git").first.strip
+    File.write(File.join(broken, "git"), "#!/bin/sh\ncase \"$*\" in *get-url*) exit 1;; esac\nexec #{git} \"$@\"\n", perm: 0o755)
+    outside = { SuiteLock::SLOT_ENV => nil, SuiteLock::HELD_ENV => nil }
+    start = lambda do |root, env|
+      Process.spawn(outside.merge(env), RbConfig.ruby, SCRIPT, "--name", File.basename(root), "--mem-mb", "10", "--cpus", "6", "--max-wait", "15", "--",
+                    "true", chdir: root, err: File.join(@dir, "#{File.basename(root)}.log"))
+    end
+    pids = SuiteLock.with_slot("docker", out: StringIO.new, root: @dir, weight: { mem_mb: 10, cpus: 6 }) do
+      [ start.call(app, { "PATH" => "#{broken}:#{ENV.fetch('PATH')}" }), start.call(api, {}) ].tap do
+        sleep 0.05 until jobs.size == 3
+        sleep 0.5 # each has looked at the line at least once
+      end
+    end
+    ended = pids.map { |pid| Process.wait2(pid).last.exitstatus }
+    assert_equal [ 0, 0 ], ended, %w[app api].map { |name| File.read(File.join(@dir, "#{name}.log")) }.join
+  end
+
+  def test_a_failed_look_at_the_origin_is_not_kept
+    two = QueueGoal.repo_id(clone("late", "https://github.com/acme/late"))
+    config = File.join(two, "config")
+    FileUtils.mv(config, "#{config}.away")
+    assert_nil QueueGoal.origin_id(two)
+    FileUtils.mv("#{config}.away", config)
+    assert_equal "github.com/acme/late", QueueGoal.origin_id(two)
+  end
+
+  def test_a_name_another_mac_would_change_is_refused
+    path = repo("named")
+    [ "x" * 61, "​", "a\nb", "a\e[31mb" ].each { |name| assert_raises(QueueGoal::Invalid, name.inspect) { QueueGoal.set(name, [ path ]) } }
+    [ "x" * 60, "café" ].each { |name| assert_equal [ name ], QueueGoal.set(name, [ path ]).map(&:name) }
+  end
+
+  # 0.83.0 rewrites the file without a stamp, also for an order or a clear of
+  # one goal, which leave every pin's own time as it was.
+  def test_a_list_edited_by_an_older_toolkit_is_as_new_as_its_file
+    path = repo("old")
+    QueueGoal.set("one", [ path ])
+    data = JSON.parse(File.read(QueueGoal.path)).except("stamp")
+    data["goals"].each { |goal| goal["set_at"] = 1 }
+    File.write(QueueGoal.path, JSON.generate(data))
+    assert_in_delta QueueGoal.now_ms, QueueGoal.standing["stamp"], 5000
   end
 
   # An older toolkit needs an `id` in every repo and reads none as no goal.
@@ -1179,7 +1235,7 @@ class SuiteLockTest < Minitest::Test
   # --- which goal a session works on ---
 
   def linked(session, repo)
-    link = GoalLinks.of(QueueGoal.all, session: session, repo: repo && QueueGoal.repo_id(repo), links: GoalLinks.load)
+    link = GoalLinks.of(QueueGoal.all, session: session, repo: (id = repo && QueueGoal.repo_id(repo)), remote: id && QueueGoal.origin_id(id), links: GoalLinks.load)
     [ link.goal&.name, link.why.sub(/ at 20.*/, "") ]
   end
 
@@ -1306,6 +1362,19 @@ class SuiteLockTest < Minitest::Test
     assert_equal [ [ "s", "one" ] ], seen
   ensure
     ENV["CLAUDE_CODE_SESSION_ID"] = saved
+  end
+
+  # A second clone of a goal's repo, and a repo with no remote, whose key must
+  # be there all the same.
+  def test_a_job_carries_its_repos_remote_and_is_ranked_by_it
+    QueueGoal.set("app", [ clone("first", "https://github.com/acme/app") ])
+    seen = [ clone("second", "git@github.com:acme/app.git"), repo("local") ].map do |root|
+      SuiteLock.with_slot("docker", out: StringIO.new, root: root) do
+        now = SuiteLock::Line.read({ mem_mb: 8000, cpus: 6 })
+        [ SuiteLock::Store.parse(own_job).fetch("remote"), now.goal_of(now.running.first)&.name ]
+      end
+    end
+    assert_equal [ [ "github.com/acme/app", "app" ], [ nil, nil ] ], seen
   end
 
   def test_a_job_from_a_plain_terminal_does_not_switch_stopping_off

@@ -614,7 +614,7 @@ class GoalSyncAcceptanceTest < Minitest::Test
     assert_match(%r{Pinned goal 1: second \(github.com/acme/api\), pinned 2026-12-22 }, shown)
     assert_match(/Sync: these goals came from alice.mbp 0 minutes ago; last checked 0 minutes ago/, shown)
     clone = repo("alice.desk", "app", url: "git@github.com:acme/app.git")
-    assert on("alice.desk") { QueueGoal.all.last.covers?(QueueGoal.repo_id(clone)) }
+    assert on("alice.desk") { QueueGoal.all.last.covers?(QueueGoal.repo_id(clone), QueueGoal.origin_id(QueueGoal.repo_id(clone))) }
     assert_nil as("bob.desk") { box("bob.desk").sealer.open_doc(doc("alice.mbp")) }, "bob holds no key to it"
   end
 
@@ -759,9 +759,15 @@ class GoalSyncAcceptanceTest < Minitest::Test
     goal("alice.mbp", "set", "real", repo("alice.mbp"))
     @server.add("alice.pad")
     join("alice.pad")
-    turn_on("alice.pad")
-    assert_empty names("alice.pad")
-    check("alice.mbp", "alice.pad")
+    on("alice.pad") { QueueGoal.set("its own", [ repo("alice.pad") ]) }
+    said = goal("alice.pad", "sync", "on", "--profile", "demo")
+    assert_equal 0, @status
+    assert_match(/the goals of alice.mbp cannot be read here yet/, said)
+    kept = said[/This Mac's goals from before sync are kept in (.+)$/, 1]
+    goal("alice.mbp", "set", "real", repo("alice.mbp"))
+    check("alice.pad")
+    goal("alice.pad", "sync", "on", "--profile", "demo")
+    assert_equal [ "its own" ], JSON.parse(File.read(kept))["goals"].map { |row| row["name"] }, "a second run keeps the first copy"
     assert_equal %w[real], names("alice.pad")
     version = doc("alice.mbp").version
     check("alice.mbp")
@@ -855,6 +861,61 @@ class GoalSyncAcceptanceTest < Minitest::Test
       check("alice.mbp")
       assert_equal %w[shared], names("alice.mbp"), request
     end
+  end
+
+  # The check is about to write its list. Then a second process pins and sends,
+  # and has a second to be done before the first write arrives.
+  def test_a_running_check_does_not_replace_a_newer_list_in_the_inbox
+    turn_on(*ALICE)
+    path = repo("alice.mbp")
+    on("alice.mbp") do
+      QueueGoal.set("older", [ path ])
+      second = nil
+      @link = lambda do |method, uri, *rest|
+        if second.nil? && method.to_s.casecmp?("put")
+          second = Thread.new { QueueGoal.set("newer", [ path ]) && GoalSync.new("demo").tap(&:look).send_own }
+          second.join(1)
+        end
+        @server.call(method, uri, *rest)
+      end
+      GoalSync.check
+      assert second.join(10)
+    end
+    @link = nil
+    check("alice.desk")
+    assert_equal %w[newer], names("alice.desk")
+  end
+
+  # Goals as 0.83.0 wrote them, without a remote. A git that hangs is no proof
+  # that a repo has none, so the list must wait for the next check.
+  def test_a_git_that_hangs_brings_no_repo_back_and_is_not_asked_under_the_lock
+    turn_on(*ALICE)
+    on("alice.desk") do
+      QueueGoal.set("app", [ repo("alice.desk"), repo("alice.desk", "api"), repo("alice.desk", "local", url: nil) ])
+      QueueGoal.edit { QueueGoal.save(QueueGoal.all.each { |goal| goal.repos.each { |row| row.delete("remote") } }) }
+    end
+    @now += 60
+    goal("alice.mbp", "set", "app", repo("alice.mbp"))
+    real, hangs, free = Triage::Command.method(:run), true, []
+    answer = lambda do |argv, limit|
+      next real.call(argv, limit) unless argv.include?("get-url")
+
+      free << File.open("#{QueueGoal.path}.lock", File::RDWR | File::CREAT) { |file| file.flock(File::LOCK_EX | File::LOCK_NB) }
+      hangs ? Triage::Command::Result.new(out: "", err: "", ok: false, timed_out: true) : real.call(argv, limit)
+    end
+    silent { Triage::Command.define_singleton_method(:run) { |argv, limit| answer.call(argv, limit) } }
+    QueueGoal.instance_variable_set(:@origins, nil)
+    assert_equal false, on("alice.desk") { GoalSync.check }
+    goal("alice.desk", "sync", "off")
+    assert_match(/not turned on: git did not answer/, goal("alice.desk", "sync", "on", "--profile", "demo"))
+    assert_equal [ 2, nil ], [ @status, on("alice.desk") { GoalSync.state } ]
+    hangs = false
+    turn_on("alice.desk")
+    check("alice.desk")
+    assert_equal [ 0 ], free.uniq
+    assert_equal [ "github.com/acme/app", "local" ], on("alice.desk") { QueueGoal.all.first.repos.map { |row| row["remote"] || File.basename(row["path"]) } }
+  ensure
+    silent { Triage::Command.define_singleton_method(:run, real) } if real
   end
 
   # Between the read of the other docs and the write here, the user pins.

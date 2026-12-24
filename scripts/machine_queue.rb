@@ -68,6 +68,7 @@ module MachineQueue
       out.puts(won ? "The list from #{theirs.party} is newer, so it replaced this Mac's:" : "This Mac's list is newer, so it replaces the one from #{theirs.party}:")
     end
     out.puts(goal_lines(QueueGoal.all), GoalSync.lines)
+    out.puts("This Mac's goals from before sync are kept in #{GoalSync.before_path}") if File.exist?(GoalSync.before_path)
   end
 
   def sync_now(out)
@@ -81,7 +82,7 @@ module MachineQueue
   # A goal from another Mac can be about repos that have nothing to do here.
   def idle_lines(line)
     jobs = line.running + line.order
-    line.goals.select { |goal| goal.ids.empty? && jobs.none? { |job| goal.covers?(job.project) } }
+    line.goals.select { |goal| goal.ids.empty? && jobs.none? { |job| goal.covers?(job.project, job.remote) } }
         .map { |goal| "Goal #{goal.name}: none of the waiting or running jobs belong to it" }
   end
 

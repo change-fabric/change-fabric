@@ -20,7 +20,8 @@ require_relative 'queue_goal'
 # must open as sealed by it for this doc. Nothing in the text says who sent it.
 #
 # On when goal-sync.json exists: { "profile", "checked_at", "error", "notes",
-# "overwritten" }. No request is made under the lock of QueueGoal.edit.
+# "overwritten" }. No request is made, and git is not asked, under the lock of
+# QueueGoal.edit.
 class GoalSync
   FORMAT = 1
   # The server refuses a clock more than 5 minutes off, so no honest stamp is
@@ -28,7 +29,6 @@ class GoalSync
   AHEAD_MS = 600_000
   # For the reads of one pass together, and for the write.
   NET_S = 5
-  NAME_MAX = 60
   DAY = 86_400
 
   List = Struct.new(:goals, :stamp, :party, keyword_init: true) do
@@ -47,6 +47,9 @@ class GoalSync
     end
 
     def path = File.join(File.dirname(QueueGoal.path), 'goal-sync.json')
+
+    # The goals of this Mac from before sync was turned on.
+    def before_path = File.join(File.dirname(QueueGoal.path), 'goal-before-sync.json')
 
     # nil when sync is off.
     def state
@@ -81,7 +84,7 @@ class GoalSync
       end
 
       new(profile).turn_on
-    rescue InboxRemote::Error, Timeout::Error => e
+    rescue InboxRemote::Error, Timeout::Error, QueueGoal::Unanswered => e
       raise QueueGoal::Invalid, "goal sync was not turned on: #{e.message}"
     end
 
@@ -117,6 +120,7 @@ class GoalSync
 
   # A goal pinned by an older toolkit has no remote in the file.
   def self.remote_of(repo) = repo['remote'] || (QueueGoal.origin_id(repo['id']) if repo['id'])
+  def self.remote_of!(repo) = repo['remote'] || (QueueGoal.origin_id!(repo['id']) if repo['id'])
 
   def initialize(profile)
     @profile = profile
@@ -138,7 +142,13 @@ class GoalSync
 
   def turn_on
     theirs = newest
-    QueueGoal.edit { local && store('profile' => @profile) }
+    shared(QueueGoal.all) # raises here, not halfway, when git does not answer
+    # A list that cannot be read here now, or one written while this Mac could not
+    # send, can replace this one later, when nobody looks.
+    QueueGoal.edit do
+      keep_before if local.goals.any? && !on?
+      store('profile' => @profile)
+    end
     mine, won = take(theirs)
     send_own
     [ mine.goals, theirs, won ] if theirs && mine.stamp.positive? && shared(mine.goals) != shared(theirs.goals)
@@ -160,6 +170,8 @@ class GoalSync
   def note(changes)
     QueueGoal.edit { on? && store(GoalSync.state.merge(changes)) }
   end
+
+  def keep_before = CfSecretStore.atomic_write(GoalSync.before_path, File.read(QueueGoal.path, encoding: 'UTF-8'))
 
   def on? = GoalSync.state&.fetch('profile') == @profile
 
@@ -219,26 +231,27 @@ class GoalSync
 
   def remote?(text) = text.is_a?(String) && QueueGoal.remote_id("https://#{text}") == text
 
-  def tidy(name) = QueueGoal.clean(InboxRemote::Envelope.clean(name).tr("\n\t", ' ')[0, NAME_MAX])
+  def tidy(name) = QueueGoal.clean(InboxRemote::Envelope.clean(name).tr("\n\t", ' ')[0, QueueGoal::NAME_MAX])
 
-  def shared(goals) = goals.map { |goal| { 'name' => goal.name, 'repos' => goal.repos.filter_map { |repo| GoalSync.remote_of(repo) }.uniq } }
+  def shared(goals) = goals.map { |goal| { 'name' => goal.name, 'repos' => goal.repos.filter_map { |repo| GoalSync.remote_of!(repo) }.uniq } }
 
   # Stores `list` when it is newer than what is here at that moment. Returns
   # what was here, and whether it was replaced.
   def take(list)
+    unshared = list ? QueueGoal.all.flat_map(&:repos).select { |repo| GoalSync.remote_of!(repo).nil? } : []
     QueueGoal.edit do
       mine = local
       won = !list.nil? && on? && list.newer?(mine)
-      QueueGoal.save(list.goals.map { |goal| keep_unshared(goal, mine.goals) }, stamp: list.stamp, origin: list.party, received_at: Time.now.to_i) if won
+      QueueGoal.save(list.goals.map { |goal| keep_unshared(goal, mine.goals, unshared) }, stamp: list.stamp, origin: list.party, received_at: Time.now.to_i) if won
       [ mine, won ]
     end
   end
 
   # A repo without a remote was never in the doc, so its absence there does not
   # mean that anyone took it off the goal.
-  def keep_unshared(goal, before)
+  def keep_unshared(goal, before, unshared)
     old = before.find { |other| tidy(other.name) == goal.name }
-    goal.repos += old.repos.select { |repo| GoalSync.remote_of(repo).nil? } if old
+    goal.repos += old.repos & unshared if old
     goal
   end
 
@@ -257,7 +270,17 @@ class GoalSync
 
   # Writes this agent's doc unless it already says this to every own agent. A
   # list from another Mac is never passed on, so nothing can echo.
-  def write_own
+  def write_own = one_writer { write_newest }
+
+  # Two processes of this Mac: the one that read the older list must not write last.
+  def one_writer
+    File.open("#{GoalSync.path}.lock", File::RDWR | File::CREAT, 0o600) do |lock|
+      lock.flock(File::LOCK_EX)
+      yield
+    end
+  end
+
+  def write_newest
     mine = QueueGoal.edit { local if on? }
     return if mine.nil? || mine.party != @party || mine.stamp.zero?
 

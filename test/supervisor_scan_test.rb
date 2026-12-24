@@ -90,7 +90,9 @@ class SupervisorScanTest < Minitest::Test
   # Three sessions: one in each goal's repo, one in none.
   def goals(first: "ship app", folder: "app")
     app, api = repo(folder), repo("api")
-    QueueGoal.set(first, [ app ])
+    QueueGoal.set("ship app", [ app ])
+    # Pinned by a toolkit that took any name.
+    QueueGoal.edit { QueueGoal.save(QueueGoal.all.each { |goal| goal.name = first }) }
     QueueGoal.add("later", [ api ])
     @live = [ PID, 2, 3 ]
     session_file(cwd: app)

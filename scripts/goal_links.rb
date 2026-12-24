@@ -42,15 +42,15 @@ module GoalLinks
 
   def problem = "the corrections in #{path} could not be read, so sessions go by their repo"
 
-  # `goals` in rank order; `repo` is a QueueGoal.repo_id or nil.
-  def of(goals, session:, repo:, links:)
+  # `goals` in rank order; `repo` is a QueueGoal.repo_id or nil, `remote` its origin_id.
+  def of(goals, session:, repo:, links:, remote: nil)
     said = links.to_h[session]
     at = said && Time.at(said['at']).strftime('%Y-%m-%d %H:%M')
     if said && (goal = goals.find { |pinned| pinned.name == said['goal'] })
       return Link.new(goal: goal, why: "linked by hand at #{at}")
     end
 
-    mine = goals.select { |goal| goal.covers?(repo) }
+    mine = goals.select { |goal| goal.covers?(repo, remote) }
     kept = mine.reject { |goal| said && said['off'].include?(goal.name) }
     return Link.new(goal: kept.first, why: "same #{kept.first.ids.include?(repo) ? 'repo' : 'remote'} as the goal") if kept.any?
     return Link.new(why: "taken off by hand at #{at}") if mine.any?

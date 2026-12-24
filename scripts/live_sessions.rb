@@ -104,7 +104,12 @@ module LiveSessions
     end
 
     def problem = (GoalLinks.problem if @links.nil?)
-    def link(id, repo) = GoalLinks.of(@goals, session: id, repo: repo, links: @links)
+    def link(id, repo) = GoalLinks.of(@goals, session: id, repo: repo, remote: remote(repo), links: @links)
+
+    # Only when it can matter: git may hang, and a session start waits for this.
+    def remote(repo)
+      QueueGoal.origin_id(repo) if repo && @goals.any? { |goal| !goal.ids.include?(repo) && goal.remotes.any? }
+    end
 
     def of(id, repo)
       found = link(id, repo)
