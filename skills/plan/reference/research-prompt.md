@@ -187,3 +187,40 @@ marketing language.
 Report back: all three absolute paths, goal.md's character count, the phase
 titles in workflow.js, and a short summary of the plan's shape.
 ```
+
+## Refresh agent (one agent, rewrites workflow.js only)
+
+For `--refresh`. `{{ref}}` is `<area>/<slug>`; `{{problems}}` and
+`{{candidates}}` are the two lists `refresh-begin` printed.
+
+```
+An older plan's workflow.js cannot run from a sealed copy. Rewrite that one
+file. This is not a new plan: no research, no questions, no review round.
+
+Plan: {{ref}}
+Plan directory: {{plan_dir}}
+Template to follow: {{skill_dir}}/reference/workflow-template.js
+What fails today:
+{{problems}}
+Files outside the plan's file list that the old texts name:
+{{candidates}}
+
+Read the template, the old workflow.js and plan.md. Rewrite workflow.js only.
+It is the only file you may write. Do not edit any other file.
+
+- Keep phase titles, order, instructions, verification commands and checkpoint
+  args word for word. Change only how paths are found, plus the resource gate,
+  the PHASES loop and the merge rule the check requires.
+- `PLAN_PATH`, `OUT_DIR`, `LIVE_DIRS`, `MERGE_LINE` and `pathRule()` are
+  exactly as the template has them.
+- Split reads from writes. For a file the run reads that is outside the list,
+  run `cf plan refresh-copy {{ref}} <relative path>` and put the entry it
+  prints in `INPUTS`, as strict JSON. A file the run writes goes under
+  `OUT_DIR`. refresh-copy is the only way a file reaches inputs/.
+- Do not name the plan's own folder or {{ref}}: the folder arrives in `args`.
+- Do not repair, improve or reorder the plan. If something cannot be kept,
+  stop and say what.
+
+Plain ASCII only, and no literal home path (use `~`). Report what you changed,
+the files you copied and anything you could not keep.
+```

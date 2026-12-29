@@ -741,4 +741,256 @@ class PlanRunTest < Minitest::Test
       assert_equal [ [], "no-plan-path" ], [ body["calls"], body.dig("result", "stopped") ]
     end
   end
+  # A saved script from before the contract: it names its own plan file.
+  OLD_WORKFLOW = WORKFLOW.sub('const PLAN_PATH = typeof input.planPath === "string" ? input.planPath : ""',
+                              'const PLAN_PATH = "~/.claude/cf/plans/area/example/plan.md"')
+
+  def old_plan(workflow = OLD_WORKFLOW) = put("workflow.js", workflow)
+
+  def refresh(verb, *paths, env: {})
+    status, out = cli("refresh-#{verb}", REF, *paths, env: env)
+    [ status, verb == "finish" && status.zero? ? out : JSON.parse(out) ]
+  end
+
+  def begun(workflow = OLD_WORKFLOW)
+    old_plan(workflow)
+    status, body = refresh("begin")
+    assert_equal [ 0, true ], [ status, body["needed"] ], body.inspect
+    body
+  end
+
+  def run_folder = File.join(@home, ".claude", "cf", "plan-runs", "area", "example")
+
+  def backups = Dir.glob(File.join(run_folder, "backups", "*")).sort
+
+  def read(rel) = File.read(File.join(@dir, rel))
+
+  def test_begin_backs_up_the_old_script_and_says_what_fails
+    body = begun
+    path = File.join(run_folder, "backups", "workflow-#{Digest::SHA256.hexdigest(OLD_WORKFLOW)[0, 12]}.js")
+    assert_equal [ path ], backups
+    assert_equal OLD_WORKFLOW, File.read(path)
+    assert_equal path, expand(body["backup"])
+    assert_equal [ "Resource floors", "Build", "Ship", "Verify" ], body["titles"]
+    assert(body["problems"].any? { |line| line.include?("const PLAN_PATH") }, body.inspect)
+    refute(body["problems"].any? { |line| line.end_with?("present") })
+  end
+
+  def test_a_backup_is_never_overwritten_and_a_changed_one_stops_the_finish
+    path = File.join(run_folder, "backups", "workflow-#{Digest::SHA256.hexdigest(OLD_WORKFLOW)[0, 12]}.js")
+    FileUtils.mkdir_p(File.dirname(path))
+    File.write(path, "something else")
+    old_plan
+    refused(refresh("begin"), "backup_taken")
+    assert_equal "something else", File.read(path)
+
+    File.delete(path)
+    begun
+    old_plan(WORKFLOW)
+    File.write(path, "something else")
+    refused(refresh("finish"), "backup_changed")
+  end
+
+  def test_a_plan_that_already_runs_needs_no_refresh
+    assert_equal [ 0, { "ok" => true, "needed" => false } ], refresh("begin")
+    assert_empty backups
+  end
+
+  def test_an_unmapped_script_is_offered_and_needs_a_refresh
+    put("tool.sh", "echo tool\n")
+    put("plan.md", "#{FILES['plan.md']}Run tool.sh.\n")
+    status, body = refresh("begin")
+    assert_equal [ 0, true, [ { "path" => "tool.sh", "script" => true } ] ],
+                 [ status, body["needed"], body["candidates"] ]
+  end
+
+  def test_begin_refuses_what_a_refresh_cannot_fix
+    old_plan("// ===== ENGINE (do not edit) =====\n")
+    refused(refresh("begin"), "drive_plan")
+
+    old_plan
+    put("plan.md", "#{FILES['plan.md']}See #{@home}/notes.\n")
+    status, body = refresh("begin")
+    refused([ status, body ], "incomplete")
+    assert(body["lines"].any? { |line| line.start_with?("plan.md: contains a literal absolute home path") })
+    refute(body["lines"].any? { |line| line.start_with?("goal.md") }, body.inspect)
+    put("plan.md", FILES["plan.md"])
+
+    set_away("s1")
+    refused(refresh("begin", env: session("s1")), "away")
+    status, out = cli("refresh-begin", "area/nothing")
+    refused([ status, JSON.parse(out) ], "missing")
+
+    File.delete(File.join(@dir, "inputs/run.sh"))
+    File.symlink("/etc/hosts", File.join(@dir, "inputs/run.sh"))
+    refused(refresh("begin"), "link")
+    assert_empty backups
+  end
+
+  def test_copy_puts_a_read_file_under_inputs_and_leaves_the_original
+    put("data/rows.sql", "select 1;\n")
+    begun
+    status, body = refresh("copy", "data/rows.sql")
+    assert_equal [ 0, { "data/rows.sql" => "inputs/data/rows.sql" } ], [ status, body["inputs"] ], body.inspect
+    assert_equal [ "select 1;\n" ] * 2, [ read("inputs/data/rows.sql"), read("data/rows.sql") ]
+    assert_equal 0, refresh("copy", "data/rows.sql")[0]
+  end
+
+  def test_copy_refuses_links_dot_names_outside_paths_and_taken_names
+    File.write(File.join(@home, "outside"), "x")
+    put("real.sh", "new\n")
+    put(".hidden", "x")
+    put("run.sh", "other bytes\n")
+    begun
+    File.symlink(File.join(@home, "outside"), File.join(@dir, "link.sh"))
+    File.symlink(@home, File.join(@dir, "away"))
+    [ "link.sh", "away/outside", ".hidden", "../example/real.sh", File.join(@home, "outside"), "plan.md",
+      "nothing.sh" ].each do |path|
+      refused(refresh("copy", "real.sh", path), "bad_path")
+    end
+    refused(refresh("copy", "real.sh", "run.sh"), "name_taken")
+    assert_equal "echo run\n", read("inputs/run.sh")
+    refute_path_exists File.join(@dir, "inputs/real.sh")
+
+    FileUtils.rm_r(File.join(@dir, "inputs"))
+    File.symlink(@home, File.join(@dir, "inputs"))
+    refused(refresh("copy", "real.sh"), "name_taken")
+    refute_path_exists File.join(@home, "real.sh")
+  end
+
+  def test_copy_and_finish_need_a_begun_refresh
+    refused(refresh("copy", "run.sh"), "no_refresh")
+    refused(refresh("finish"), "no_refresh")
+    status, out = cli("refresh-copy", REF)
+    assert_equal [ 2, "path_required" ], [ status, JSON.parse(out)["error"] ]
+  end
+
+  def test_finish_shows_the_change_records_no_yes_and_clears_the_marks
+    put("data/rows.sql", "select 1;\n")
+    begun
+    refresh("copy", "data/rows.sql")
+    seed(landing: { digest: sealed_digest, session: "s" }, started: { session: "s", at: "now" })
+    old_plan(WORKFLOW)
+    status, out = refresh("finish")
+    assert_equal 0, status, out.inspect
+    assert_includes out, "-const PLAN_PATH = \"~/.claude/cf/plans/area/example/plan.md\""
+    assert_includes out, "inputs/data/rows.sql  10 bytes, copied from data/rows.sql"
+    assert_includes out, "To undo: cp ~/.claude/cf/plan-runs/area/example/backups/workflow-"
+    assert_match(%r{To approve, in a separate terminal: .*approve area/example\n\z}, out)
+    assert_equal [ nil, nil, nil ], record.values_at("approval", "landing", "started")
+    assert_equal 3, check[0]
+  end
+
+  def test_finish_writes_no_record_where_there_was_none
+    begun
+    old_plan(WORKFLOW)
+    assert_equal 0, refresh("finish")[0]
+    refute_path_exists record_path
+  end
+
+  def test_finish_refuses_one_changed_byte_in_the_plan_or_goal
+    begun
+    old_plan(WORKFLOW)
+    %w[plan.md goal.md].each do |name|
+      put(name, "#{FILES[name]} ")
+      status, body = refresh("finish")
+      refused([ status, body ], "plan_changed")
+      assert_equal [ name ], body["lines"]
+      assert_includes body["fix"], "to undo: cp "
+      put(name, FILES[name])
+    end
+    assert_equal 0, refresh("finish")[0]
+  end
+
+  def test_finish_refuses_other_changes_but_allows_new_inputs
+    begun
+    old_plan(WORKFLOW)
+    put("inputs/run.sh", "changed\n")
+    put("story.json", JSON.generate(STORY.merge("hero" => "another")))
+    put("notes.txt", "new")
+    status, body = refresh("finish")
+    refused([ status, body ], "folder_changed")
+    assert_equal %w[inputs/run.sh notes.txt story.json], body["lines"]
+    put("inputs/run.sh", FILES["inputs/run.sh"])
+    put("story.json", FILES["story.json"])
+    File.delete(File.join(@dir, "notes.txt"))
+    put("inputs/extra", "x")
+    assert_includes refresh("finish")[1], "inputs/extra  1 bytes, not copied by refresh-copy"
+  end
+
+  def test_finish_refuses_a_changed_title_and_allows_the_two_gate_phases
+    bare = OLD_WORKFLOW.sub(/^\s*\{ title: "Resource floors".*\n/, "").sub(/^\s*\{ title: "Verify".*\n/, "")
+    assert_equal %w[Build Ship], PlanLayout.phase_titles(bare)
+    begun(bare)
+    old_plan(WORKFLOW.gsub('"Ship"', '"Shipped"'))
+    refused(refresh("finish"), "titles_changed")
+    old_plan(WORKFLOW)
+    assert_equal 0, refresh("finish")[0]
+  end
+
+  def test_finish_refuses_a_script_that_still_fails_the_check
+    begun
+    old_plan(OLD_WORKFLOW.sub("area/example", "area/other"))
+    status, body = refresh("finish")
+    refused([ status, body ], "needs_refresh")
+    assert_includes body["fix"], "to undo: cp "
+    assert_equal 1, backups.size
+  end
+
+  def test_a_second_begin_keeps_the_starting_point_and_backs_up_the_file_it_finds
+    refute begun.key?("current_backup")
+    first = backups.first
+    edited = OLD_WORKFLOW.gsub('"Ship"', '"Shipped"')
+    old_plan(edited)
+    body = refresh("begin")[1]
+    assert_equal [ "Resource floors", "Build", "Ship", "Verify" ], body["titles"]
+    assert_equal [ first, edited ], [ expand(body["backup"]), File.read(expand(body["current_backup"])) ]
+    old_plan(WORKFLOW)
+    assert_includes refresh("finish")[1], "To undo: cp #{body['backup']} "
+    old_plan("#{OLD_WORKFLOW}// later\n")
+    refute refresh("begin")[1].key?("current_backup")
+    assert_equal 3, backups.size
+    assert_equal OLD_WORKFLOW, File.read(first)
+  end
+
+  def test_a_refresh_left_unfinished_can_be_started_again_after_other_files_change
+    put("data/rows.sql", "select 1;\n")
+    begun
+    refresh("copy", "data/rows.sql")
+    put("run.log", "later\n")
+    put("story.json", JSON.generate(STORY.merge("hero" => "another")))
+    assert_equal %w[run.log story.json], refresh("begin")[1]["changed"]
+    old_plan(WORKFLOW)
+    status, out = refresh("finish")
+    assert_equal 0, status, out.inspect
+    assert_includes out, "inputs/data/rows.sql  10 bytes, copied from data/rows.sql"
+  end
+
+  def test_begin_starts_over_once_the_plan_text_was_edited
+    begun
+    put("plan.md", "#{FILES['plan.md']}More.\n")
+    renamed = OLD_WORKFLOW.gsub('"Ship"', '"Shipped"')
+    old_plan(renamed)
+    body = refresh("begin")[1]
+    assert_equal [ "Resource floors", "Build", "Shipped", "Verify" ], body["titles"]
+    assert_equal renamed, File.read(expand(body["backup"]))
+    old_plan(WORKFLOW.gsub('"Ship"', '"Shipped"'))
+    assert_equal 0, refresh("finish")[0]
+  end
+
+  def test_a_dot_file_that_appears_during_a_refresh_does_not_stop_it
+    begun
+    put(".DS_Store", "x")
+    put("diagrams/.DS_Store", "x")
+    old_plan(WORKFLOW)
+    assert_equal 0, refresh("finish")[0]
+  end
+
+  def test_begin_names_a_deferral_without_a_reason
+    old_plan
+    put("plan.md", "#{FILES['plan.md']}\n## Visuals\n\nvisuals deferred:\n")
+    status, body = refresh("begin")
+    refused([ status, body ], "incomplete")
+    assert_equal [ "visuals: deferred needs a reason (visuals deferred: <reason>)" ], body["lines"]
+  end
 end

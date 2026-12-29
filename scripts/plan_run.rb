@@ -17,9 +17,9 @@ require_relative 'plan_seal'
 require_relative 'skill_compiler'
 
 # The `cf plan` verbs: a read-only check of a saved plan against its record,
-# the yes a person types in their own terminal, and the two marks cf:plan
-# makes (begin and land). Plan files are only ever read as text here; nothing
-# in them is run.
+# the yes a person types in their own terminal, the two marks cf:plan makes
+# (begin and land), and the mechanical half of --refresh. Plan files are only
+# ever read as text here; nothing in them is run.
 class PlanRun
   CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'
   CODE_LENGTH = 6
@@ -29,6 +29,10 @@ class PlanRun
   LAUNCHER_MARKER = '# change-fabric managed launcher'
   SHOWN = 80
   SHOWN_LINE = 200
+  # A file above this is compared by size and time in a refresh, not by bytes.
+  HASHED_BYTES = 10 * 1024 * 1024
+  # The PlanCheck lines that report nothing wrong.
+  PASSING = /: (?:present\z|no |\d+\/\d+ characters OK|story valid|type attribute|tagged |deferred \(|response present|resource gate present)| present\z|pending, not drawn/
   # What cf:brainstorm writes, and so all a folder may hold when a plan begins.
   BRAINSTORM = %r{\A(?:brainstorm(?:-[a-z0-9-]+)?\.md|(?:[a-z0-9-]+-)?roast(?:-[a-z0-9-]+)?/(?:brainstorm/)?[^/]+\.(?:md|json|jsonl))\z}
 
@@ -147,6 +151,81 @@ class PlanRun
     store.discard(plan.snapshot.path) if plan
   end
 
+  # Backs up workflow.js and notes what the rewrite has to leave alone. An
+  # unfinished refresh keeps the script it started from, so a second begin
+  # cannot take a half-rewritten file as the original. That file may also hold
+  # the person's own edits, so it gets a backup of its own (`current_backup`).
+  def refresh_begin(area, slug, host:, session:)
+    present!(session, host)
+    dir, files = refresh_files(area, slug)
+    read_record(area, slug, host:, session:)
+    planning_files!(dir, files)
+    scripts, others = outside(dir, files)
+    problems = refresh_problems(area, slug, dir, files)
+    return [ 0, { ok: true, needed: false } ] if problems.empty? && scripts.empty?
+
+    current = back_up(area, slug, files.fetch('workflow.js'))
+    state, changed = resume_refresh(area, slug, dir, files) || [ new_refresh(area, slug, dir, files), nil ]
+    [ 0, { ok: true, needed: true, problems:,
+           candidates: (scripts + others).map { |file| { path: self.class.clean(file.path), script: file.script } },
+           titles: state['titles'].map { |title| self.class.clean(title, SHOWN_LINE) },
+           workflow: tilde(File.join(dir, 'workflow.js')),
+           backup: tilde(backup_path(area, slug, state['workflow'])),
+           current_backup: (tilde(backup_path(area, slug, current)) unless current == state['workflow']),
+           changed: changed&.map { |rel| self.class.clean(rel) } }.compact ]
+  end
+
+  # Copies files the run reads into inputs/, keeping the relative path. The
+  # originals stay. Every name is tested before anything is written.
+  def refresh_copy(area, slug, paths, host:, session:)
+    present!(session, host)
+    state = refresh_state!(area, slug)
+    dir = PlanPaths.plan_dir(area, slug)
+    found!(dir)
+    copies = paths.uniq.map { |rel| copyable(dir, rel) }
+    copies.each { |rel, to, bytes, mode| put_input(dir, rel, to, bytes, mode) }
+    state['copied'] = state['copied'].merge(copies.to_h { |rel, to, _, _| [ rel, to ] })
+    save_refresh(area, slug, state)
+    [ 0, { ok: true, copied: copies.map { |rel, to, bytes, _| { from: rel, to:, bytes: bytes.bytesize } },
+           inputs: state['copied'] } ]
+  end
+
+  # Holds the rewrite to what a refresh may change, then shows it. It records
+  # no approval; it only takes away the two marks that could start the plan.
+  def refresh_finish(area, slug, host:, session:, out:)
+    state = refresh_state!(area, slug)
+    dir = PlanPaths.plan_dir(area, slug)
+    found!(dir)
+    backup = backup_path(area, slug, state['workflow'])
+    restore = "cp #{shell_path(backup)} #{shell_path(File.join(dir, 'workflow.js'))}"
+    unless File.file?(backup) && Digest::SHA256.file(backup).hexdigest == state['workflow']
+      raise Stop.new('backup_changed', 'the backup is missing or no longer holds the old workflow.js',
+                     fix: "look in #{tilde(File.dirname(backup))}")
+    end
+
+    checked = true
+    added = only_allowed_changes!(state, folder_listing(dir))
+    plan = snapshot_plan(area, slug)
+    same_planning_files!(state, PlanLayout.shas(plan.files))
+    same_titles!(state['titles'], PlanLayout.phase_titles(plan.files.fetch('workflow.js')))
+    store.with_lock do
+      store.write_record(area, slug, landing: nil, started: nil) if read_record(area, slug, host:, session:)
+    end
+    out.puts diff(backup, File.join(plan.snapshot.path, 'workflow.js'), labels: %w[before after])
+    out.puts copied_lines(dir, state['copied'], added)
+    out.puts "\nTo undo: #{restore}"
+    out.puts "To approve, in a separate terminal: #{approve_command(area, slug, host:, session:)}"
+    FileUtils.rm_f(refresh_path(area, slug))
+    0
+  rescue Stop => e
+    # Every refusal past the backup check says how to go back.
+    raise if !checked || e.reason == 'backup_changed'
+
+    raise Stop.new(e.reason, e.message, fix: "#{e.fix}; to undo: #{restore}", lines: e.lines)
+  ensure
+    store.discard(plan.snapshot.path) if plan
+  end
+
   def approve_command(area, slug, host:, session:)
     flags = session ? [ '--host', host, '--session', session ] : []
     words = [ 'approve', "#{area}/#{slug}", *flags ].map { |word| Shellwords.escape(word) }.join(' ')
@@ -156,6 +235,250 @@ class PlanRun
   end
 
   private
+
+  def present!(session, host)
+    return unless session && !active?(host, session)
+
+    raise Stop.new('away', 'that session is away, so no plan is refreshed', fix: 'run /cf:active there first')
+  end
+
+  # The listed files, after the refusals a refresh cannot get past.
+  def refresh_files(area, slug)
+    dir = PlanPaths.plan_dir(area, slug)
+    found!(dir)
+    files = PlanLayout.read(dir)
+    drive!(files)
+    [ dir, files ]
+  rescue PlanLayout::Refused => e
+    raise refusal(e)
+  end
+
+  # plan.md and goal.md stay byte for byte, so what fails in them ends here.
+  def planning_files!(dir, files)
+    snapshot = store.snapshot(files)
+    result = PlanCheck.run(*%w[goal.md plan.md].map { |name| File.join(snapshot.path, name) })
+    lines = shown_lines(result, snapshot, dir)
+    unless result.ok?
+      raise Stop.new('incomplete', 'the plan text does not pass plan_check, and a refresh never edits it',
+                     fix: 'fix what the lines name, then refresh', lines:)
+    end
+    return if files.key?('workflow.js')
+
+    raise Stop.new('incomplete', 'there is no workflow.js to refresh', fix: 'plan it again with /cf:plan')
+  rescue ArgumentError, EncodingError
+    incomplete!([ 'a plan file is not valid UTF-8 text' ])
+  ensure
+    store.discard(snapshot.path) if snapshot
+  end
+
+  def shown_lines(result, snapshot, dir)
+    result.lines.reject { |line| line.match?(PASSING) }
+          .map { |line| self.class.clean(line.gsub(snapshot.path, tilde(dir)), SHOWN_LINE) }
+  end
+
+  def outside(dir, files)
+    workflow = files.fetch('workflow.js')
+    texts = [ workflow, files.fetch('plan.md') ]
+    PlanLayout.outside_files(dir, texts, PlanLayout.inputs_map(workflow) || {}).partition(&:script)
+  end
+
+  # Everything wrong with workflow.js at once, for the agent that rewrites it.
+  def refresh_problems(area, slug, dir, files)
+    snapshot = store.snapshot(files)
+    paths = %w[goal.md plan.md workflow.js].map { |name| File.join(snapshot.path, name) }
+    result = PlanCheck.run(*paths)
+    contract = PlanLayout.workflow_problems(files.fetch('workflow.js'), refs: own_refs(area, slug), files: files.keys)
+    (result.ok? ? [] : shown_lines(result, snapshot, dir)) + contract
+  rescue ArgumentError, EncodingError
+    [ 'workflow.js is not valid UTF-8 text' ]
+  ensure
+    store.discard(snapshot.path) if snapshot
+  end
+
+  def run_folder(area, slug) = File.join(CtxPaths.expected_home, '.claude', 'cf', 'plan-runs', area, slug)
+
+  def refresh_path(area, slug) = File.join(run_folder(area, slug), 'refresh.json')
+
+  def backup_path(area, slug, sha) = File.join(run_folder(area, slug), 'backups', "workflow-#{sha[0, 12]}.js")
+
+  def refresh_state(area, slug)
+    state = JSON.parse(File.read(refresh_path(area, slug), encoding: Encoding::UTF_8))
+    state if state.is_a?(Hash) && state['workflow'].to_s.match?(PlanSeal::HEX) &&
+             state.values_at('files', 'copied').all?(Hash) && state['titles'].is_a?(Array)
+  rescue Errno::ENOENT, JSON::ParserError, EncodingError
+    nil
+  end
+
+  def refresh_state!(area, slug)
+    refresh_state(area, slug) ||
+      raise(Stop.new('no_refresh', 'no refresh of this plan is under way',
+                     fix: "cf plan refresh-begin #{area}/#{slug}"))
+  end
+
+  # The unfinished refresh and what else changed since it began, or nil when
+  # plan.md or goal.md has been edited. The folder is listed again, since days
+  # may have passed; files new under inputs/ stay out, so finish still names them.
+  def resume_refresh(area, slug, dir, files)
+    state = refresh_state(area, slug)
+    return unless state && File.file?(backup_path(area, slug, state['workflow']))
+
+    before = state['files']
+    now = PlanLayout.shas(files)
+    return unless %w[plan.md goal.md].all? { |name| before[name] == now[name] }
+
+    listing = folder_listing(dir).reject { |rel, _| rel.start_with?('inputs/') && !before.key?(rel) }
+    changed = (before.keys | listing.keys).reject { |rel| before[rel] == listing[rel] } - [ 'workflow.js' ]
+    state['files'] = listing
+    save_refresh(area, slug, state)
+    [ state, changed.sort ]
+  end
+
+  def new_refresh(area, slug, dir, files)
+    workflow = files.fetch('workflow.js')
+    state = { 'workflow' => Digest::SHA256.hexdigest(workflow), 'titles' => PlanLayout.phase_titles(workflow),
+              'files' => folder_listing(dir), 'copied' => {} }
+    save_refresh(area, slug, state)
+    state
+  end
+
+  # Returns the digest the backup is named by. It never replaces a file.
+  def back_up(area, slug, bytes)
+    sha = Digest::SHA256.hexdigest(bytes)
+    path = backup_path(area, slug, sha)
+    FileUtils.mkdir_p(File.dirname(path), mode: 0o700)
+    File.open(path, File::WRONLY | File::CREAT | File::EXCL, 0o600) { |file| file.binmode.write(bytes) }
+    sha
+  rescue Errno::EEXIST
+    return sha if File.lstat(path).file? && File.binread(path) == bytes.b
+
+    raise Stop.new('backup_taken', "#{tilde(path)} already holds something else", fix: 'move it aside')
+  end
+
+  def save_refresh(area, slug, state)
+    path = refresh_path(area, slug)
+    FileUtils.mkdir_p(File.dirname(path), mode: 0o700)
+    temp = "#{path}.#{SecureRandom.hex(8)}.tmp"
+    File.open(temp, File::WRONLY | File::CREAT | File::EXCL, 0o600) { |file| file.write(JSON.generate(state)) }
+    File.rename(temp, path)
+  end
+
+  # { relative path => what it holds } for the whole folder. Dot names are
+  # never part of a plan.
+  def folder_listing(dir)
+    listing = {}
+    pending = [ ''.b ]
+    until pending.empty?
+      prefix = pending.pop
+      Dir.children(File.join(dir.b, prefix), encoding: Encoding::BINARY).each do |name|
+        next if name.start_with?('.')
+
+        rel = "#{prefix}#{name}"
+        path = File.join(dir.b, rel)
+        stat = File.lstat(path)
+        next pending << "#{rel}/" if stat.directory?
+
+        listing[PlanLayout.utf8(rel)] = holds(path, stat)
+      end
+    end
+    listing
+  end
+
+  def holds(path, stat)
+    return "link #{PlanLayout.utf8(File.readlink(path))}" if stat.symlink?
+    return 'special' unless stat.file?
+    return "#{stat.size} bytes, #{stat.mtime.to_r}" if stat.size > HASHED_BYTES
+
+    Digest::SHA256.file(path).hexdigest
+  end
+
+  def same_planning_files!(state, now)
+    changed = %w[plan.md goal.md].reject { |name| state['files'][name] == now[name] }
+    return if changed.empty?
+
+    raise Stop.new('plan_changed', "#{changed.join(' and ')} changed, and a refresh never edits it",
+                   fix: "put #{changed.join(' and ')} back", lines: changed)
+  end
+
+  # Returns the files added under inputs/.
+  def only_allowed_changes!(state, now)
+    before = state['files']
+    same_planning_files!(state, now)
+    added = (now.keys - before.keys).select { |rel| rel.start_with?('inputs/') && !now[rel].match?(/\A(?:link |special\z)/) }
+    other = (before.keys | now.keys).reject { |rel| before[rel] == now[rel] } - added - [ 'workflow.js' ]
+    return added.sort if other.empty?
+
+    raise Stop.new('folder_changed', 'something other than workflow.js and new files under inputs/ changed',
+                   fix: 'put these files back', lines: other.sort.map { |rel| self.class.clean(rel) })
+  end
+
+  # A refresh may add the two gate phases around the plan's own, nothing else.
+  def same_titles!(old, new)
+    own = new.dup
+    own.shift if own.first == 'Resource floors' && old.first != 'Resource floors'
+    own.pop if own.last == 'Verify' && old.last != 'Verify'
+    return if own == old
+
+    shown = ->(titles) { titles.map { |title| self.class.clean(title) }.join(' | ') }
+    raise Stop.new('titles_changed', 'the phase titles are not the ones the old workflow.js had',
+                   fix: 'keep every title and its order',
+                   lines: [ "before: #{shown.call(old)}", "after: #{shown.call(new)}" ])
+  end
+
+  def copyable(dir, rel)
+    shown = self.class.clean(rel, SHOWN_LINE)
+    refuse = ->(why) { raise Stop.new('bad_path', "#{shown} #{why}", fix: 'name a regular file inside the plan') }
+    to = "inputs/#{rel}"
+    # Testing the new name covers `..`, dot names, an absolute path and the length.
+    refuse.call('is not a plain relative path inside the plan folder') unless PlanLayout.safe?(to)
+    refuse.call('is already part of the plan') if PlanLayout.listed?(rel)
+
+    path = File.join(dir, rel)
+    refuse.call('is reached through a link or is a link') if linked?(dir, rel)
+    refuse.call('is not a regular file') unless File.file?(path)
+    refuse.call('is too big for a plan') if File.size(path) > PlanLayout::MAX_BYTES
+    bytes = File.open(path, File::RDONLY | File::NOFOLLOW) { |file| file.binmode.read }
+    taken!(dir, to, bytes)
+    [ rel, to, bytes, File.stat(path).mode & 0o777 ]
+  end
+
+  def linked?(dir, rel)
+    parts = rel.split('/')
+    (1..parts.size).any? { |count| File.symlink?(File.join(dir, *parts.first(count))) }
+  end
+
+  # True when `to` already holds these bytes. Anything else there is refused.
+  def taken!(dir, to, bytes)
+    path = File.join(dir, to)
+    return false unless linked?(dir, to) || File.exist?(path)
+    return true if !linked?(dir, to) && File.file?(path) && File.binread(path) == bytes
+
+    raise Stop.new('name_taken', "#{to} already holds something else", fix: 'move it aside; nothing is overwritten')
+  end
+
+  def put_input(dir, rel, to, bytes, mode)
+    return if taken!(dir, to, bytes)
+
+    path = File.join(dir, to)
+    FileUtils.mkdir_p(File.dirname(path))
+    File.open(path, File::WRONLY | File::CREAT | File::EXCL, mode | 0o600) { |file| file.binmode.write(bytes) }
+  rescue Errno::EEXIST, Errno::ENOTDIR
+    raise Stop.new('name_taken', "#{to} cannot be written for #{rel}", fix: 'move it aside; nothing is overwritten')
+  end
+
+  def copied_lines(dir, copied, added)
+    from = copied.invert
+    return [ '', 'No files were copied into inputs/.' ] if added.empty?
+
+    [ '', 'New under inputs/:' ] + added.map do |to|
+      source = from[to] ? "copied from #{from[to]}" : 'not copied by refresh-copy; read it before the yes'
+      "  #{self.class.clean(to, SHOWN_LINE)}  #{File.size(File.join(dir, to))} bytes, #{source}"
+    end
+  end
+
+  def shell_path(path)
+    short = tilde(path)
+    short.start_with?('~/') ? "~/#{Shellwords.escape(short.delete_prefix('~/'))}" : Shellwords.escape(short)
+  end
 
   def managed_launcher?
     path = File.join(CtxPaths.expected_home, '.local', 'bin', 'cf')
@@ -456,11 +779,11 @@ class PlanRun
     []
   end
 
-  def diff(before, after)
+  def diff(before, after, labels: %w[approved now])
     text, = Open3.capture2('git', 'diff', '--no-index', '--no-ext-diff', '--no-textconv', '--no-color',
                            '--', before, after)
     text = text.dup.force_encoding(Encoding::UTF_8).scrub
-    text = text.gsub(before.delete_prefix('/'), 'approved').gsub(after.delete_prefix('/'), 'now')
+    text = text.gsub(before.delete_prefix('/'), labels.first).gsub(after.delete_prefix('/'), labels.last)
     text.lines(chomp: true).map { |line| line.gsub(/[\p{Cf}[\p{Cc}&&[^\t]]]/, '') }
   rescue SystemCallError
     [ '(git is not available, so no diff is shown)' ]
@@ -502,20 +825,21 @@ class PlanRun
   # Arguments, exit codes and printing: 0 done, 1 refused, 2 wrong usage,
   # 3 needs a yes.
   module CLI
-    VERBS = %w[check approve begin land].freeze
+    VERBS = %w[check approve begin land refresh-begin refresh-copy refresh-finish].freeze
     FLAGS = %w[--host --session].freeze
 
     class Usage < StandardError; end
 
     def self.run(argv, out: $stdout, err: $stderr, stdin: $stdin, env: ENV, parents: nil, **deps)
-      verb, area, slug, flags = parse(argv.dup)
+      verb, area, slug, paths, flags = parse(argv.dup)
       runner = PlanRun.new(**deps)
       return approve(runner, area, slug, flags, out:, stdin:, env:, parents:) if verb == 'approve'
 
-      report(runner, verb, area, slug, flags, out:, env:)
+      report(runner, verb, area, slug, paths, flags, out:, env:)
     rescue Usage => e
       out.puts(JSON.generate('error' => e.message))
-      err.puts('usage: cf plan check|approve|begin|land <area>/<slug> [--host HOST --session ID]')
+      err.puts("usage: cf plan #{VERBS.join('|')} <area>/<slug> [--host HOST --session ID]; " \
+               'refresh-copy also takes the paths to copy')
       2
     end
 
@@ -538,7 +862,10 @@ class PlanRun
       end
       raise Usage, 'bad_host' if flags['host'] && !SkillCompiler::HOSTS.include?(flags['host'])
 
-      [ verb, *ref(names), flags ]
+      paths = verb == 'refresh-copy' ? names.drop(1) : []
+      raise Usage, 'path_required' if verb == 'refresh-copy' && !names.empty? && paths.empty?
+
+      [ verb, *ref(verb == 'refresh-copy' ? names.take(1) : names), paths, flags ]
     end
 
     def self.ref(names)
@@ -552,15 +879,18 @@ class PlanRun
     end
 
     # The verbs that answer with one JSON object.
-    def self.report(runner, verb, area, slug, flags, out:, env:)
+    def self.report(runner, verb, area, slug, paths, flags, out:, env:)
       from_env = env['CLAUDE_CODE_SESSION_ID'].to_s
       from_env = nil if from_env.empty?
       session = flags['session'] || from_env
       host = flags['host'] || (from_env && 'claude')
       raise Usage, 'host_required' if session && !host
 
-      method = verb == 'begin' ? :begin_plan : verb.to_sym
-      code, body = runner.public_send(method, area, slug, host:, session:)
+      return runner.refresh_finish(area, slug, host:, session:, out:) if verb == 'refresh-finish'
+
+      method = verb == 'begin' ? :begin_plan : verb.tr('-', '_').to_sym
+      args = verb == 'refresh-copy' ? [ area, slug, paths ] : [ area, slug ]
+      code, body = runner.public_send(method, *args, host:, session:)
       out.puts(JSON.generate(body))
       code
     rescue Stop => e

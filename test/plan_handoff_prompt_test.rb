@@ -91,4 +91,20 @@ class PlanHandoffPromptTest < Minitest::Test
     assert_includes step(11), "cf plan check"
     refute_includes step(11), "Fix a wrong verification command"
   end
+  RESEARCH = File.read(File.join(REFERENCE, "research-prompt.md"))
+
+  def test_the_refresh_prompt_names_the_only_file_it_may_write
+    prompt = RESEARCH[/^## Refresh agent \(one agent, rewrites workflow\.js only\).*?```\n(.*?)```/m, 1]
+    flat = prompt.to_s.gsub(/\s+/, " ")
+    assert_includes flat, "Rewrite workflow.js only. It is the only file you may write. Do not edit any other file."
+    assert_includes flat, "cf plan refresh-copy {{ref}}"
+  end
+
+  def test_the_skill_refresh_section_finishes_and_never_approves
+    section = SKILL[/^## --refresh$.*?(?=^## )/m].to_s.gsub(/\s+/, " ")
+    assert_operator section.index("refresh-begin"), :<, section.index("refresh-finish")
+    assert_includes section, "No research, interview or roast"
+    assert_includes section, "Never approve, land or run the plan here."
+    assert_includes SKILL, "`/cf:plan --refresh <area>/<slug>`."
+  end
 end

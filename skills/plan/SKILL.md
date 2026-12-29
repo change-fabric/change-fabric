@@ -7,7 +7,7 @@ description: "Turns a described goal into a landed planning set: plan.md, a goal
 # CF Plan
 
 Trigger: `/cf:plan <goal description>` (optionally `--area <name>`,
-`--seed <file>`, `--judge`).
+`--seed <file>`, `--judge`), or `/cf:plan --refresh <area>/<slug>`.
 
 `--seed <file>` names a prior brainstorm, typically the `brainstorm.md` that
 cf:brainstorm landed. cf:brainstorm invokes this skill itself with the flag after it lands, and its fallback handoff line carries the same flag. Its
@@ -426,6 +426,22 @@ tier 2 reclaim (worktrees, DB dumps) and resumes with `only`.
     landing are the authorization. On a `resource-floor` stop, ask the user
     about tier 2 reclaim and resume with `only` and the same args, as the
     handoff describes.
+
+## --refresh
+
+Rewrites an older plan's `workflow.js` so it can run from a sealed copy. No
+research, interview or roast, and no other step here.
+
+1. `cf plan refresh-begin <area>/<slug>` (other hosts add `--host <host>
+   --session <id>`). Show a refusal and stop. On `needed: false`, say so, stop.
+   `changed` or `current_backup` means an earlier refresh was left unfinished:
+   show them and say that undo returns to `backup`, the script before it.
+2. Spawn one agent (model {{model:author}}, description starting `[role:author]`)
+   from "Refresh agent" in `reference/research-prompt.md`.
+3. `cf plan refresh-finish <area>/<slug>`. On a refusal, send the agent the
+   exact message back once and finish again; then stop, with its undo command.
+4. Show the diff and every copied file in full, then the undo and approve
+   commands it printed, and stop. Never approve, land or run the plan here.
 
 ## Failure modes
 
