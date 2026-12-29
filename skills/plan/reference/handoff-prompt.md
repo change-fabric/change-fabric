@@ -1,22 +1,59 @@
-Fill every `{{placeholder}}` from this run, then print the fenced block below
-as the step-10 message (the final message under merge-ready or local-only;
-a record before step 11 starts the Workflow under admin-bypass or yolo). Do not add commentary inside the fence.
+Two parts. "Run instructions" is what a session follows on `/cf:plan --run`.
+The fenced block at the end is the handoff: fill every `{{placeholder}}` from
+this run, then print it as the step-10 message (the final message under
+merge-ready or local-only; a record before step 11 starts the Workflow under
+admin-bypass or yolo). Do not add commentary inside the fence.
 
-Every path placeholder here (`{{plan_path}}`, `{{goal_path}}`,
-`{{workflow_path}}`, `{{repo_path}}`) takes the tilde form (from
-`plan_paths.rb`'s `_tilde` fields or its `tildeize` verb), never the literal
-absolute path: this block is meant to be pasted into a fresh session, possibly
-on another machine, and a literal `/Users/pxt/...` or `/home/exe/...` breaks
-the moment the same account's home sits under a different literal path there.
+Every path placeholder here (`{{repo_path}}`, `{{plan_dir}}`) takes the tilde
+form (from `plan_paths.rb`'s `_tilde` fields or its `tildeize` verb), never
+the literal absolute path: the block is pasted into a fresh session, and a
+literal `/Users/pxt/...` or `/home/exe/...` breaks the moment the same
+account's home sits under a different literal path there.
 
-`{{plan_path}}`, `{{goal_path}}` and `{{workflow_path}}` name the sealed
-copies: those files in the folder of step 8's `args.planPath`, not the live
-plan folder. `{{run_args}}` is step 8's `args` as one line of JSON without
-`pulseSession`. `{{digest}}` is step 8's `digest`. The args name one run's
-output folder, so one block starts one run, and a resume passes the same
-args. For a second start, land the unchanged plan again (step 8's command),
-which keeps its approval and gives a new block. A changed plan needs
-`cf plan approve` first, since landing it approves nothing.
+## Run instructions
+
+For `/cf:plan --run <area>/<slug>`, with any `--only "<phase title>"` given.
+The ground rules in the block below hold for this session too, typed or pasted.
+No checkpoint arg allows a merge: the merge rule there is fixed, for the
+session as well as for every phase agent. If a checkpoint asks for a merge the
+mode does not allow, do not do it, and say so.
+
+1. Run `cf plan stage <area>/<slug> --out <your scratchpad folder>`, adding
+   `--only "<phase title>"` once per phase asked for. If `cf` is missing or
+   does not know `plan`, say to update change-fabric and check that
+   `~/.local/bin` is on `PATH`. Do not call the script with plain `ruby`.
+2. Exit 1: show the message and the fix, and stop. Exit 3: show what changed
+   and the approve command, tell the user to run it in a separate terminal, and
+   stop. When they say it is done, run `stage` again. Never approve for them,
+   never call `land`, and never move a damaged record aside for them.
+3. Show the `notices`. Until `stage` returns `ok: true`, open none of the plan's
+   files. Then read `goal.md` and `plan.md` in the folder of `args.planPath`,
+   the sealed copies, not the live ones. A path `plan.md` gives inside the
+   plan's own folder (`args.liveDirs`) means the same file in the sealed
+   folder, or the `inputs/` copy that `INPUTS` in the staged script maps it to,
+   and anything else is written and read under `args.outDir`. Never write in
+   the plan's own folder. This holds for commands the plan asks a person to run.
+4. Call `Workflow` once with `scriptPath` and `args` exactly as printed. Never
+   paste the script as text. Extra args a plan's own checkpoints ask for may be
+   added; the printed ones may not be changed.
+   Run the whole workflow end to end in one Workflow call and report once at
+   the end: what landed, the verification result, and anything the plan got
+   wrong. The workflow stops on its own when a phase fails verification; when
+   it does, report and wait. On a `resource-floor` stop, ask the user about
+   tier 2 reclaim. If the user asks to be checked in with, stage one phase at a
+   time with `--only` and report after each. A check-in run skips the final
+   Verify; on the last one add `--only "Verify"`, and `stage` passes
+   `verify: true`.
+5. If the script or the plan is wrong, stop and say so. Do not edit either: a
+   fix is a new version that asks again.
+6. Before every resume or check-in call after the first, run `stage` again with
+   `--resume <run>`, so that the run keeps its own output folder. Name the
+   phases again with `--only`: a resume without it runs every phase. Never pass
+   one run's `outDir` to another.
+7. At the end run `cf plan finish <area>/<slug> --run <run>` and report its
+   warnings.
+
+## Filling the block
 
 `{{plan_ref}}` is the plan set's `<area>/<slug>` (its directory relative to
 the plans root), the left half of a `Plan-Phase:` trailer ref.
@@ -43,44 +80,11 @@ plan has more than one PR phase, it reads, with `{{plan_dir}}` in tilde form:
 the last line of the block, so the stack lands one PR at a time by default.
 
 ```markdown
-Execute the plan at {{plan_path}}.
+/cf:plan --run {{plan_ref}}
 
-Read these three files first, in this order:
+{{judged_note}}
 
-1. {{goal_path}} - what done looks like and why it matters. Short by design.
-2. {{plan_path}} - the full technical plan. This is the source of truth for
-   what to build. Its "Decisions (settled, do not re-litigate)" section
-   records answers the user already gave during planning. Those are fixed.
-   Do not reopen them, do not offer alternatives they already rejected.
-   {{judged_note}}
-3. {{workflow_path}} - a Workflow script already written for this plan. Its
-   phases are the plan's phases.
-   {{visuals_note}}
-
-Before you start, run `cf plan check {{plan_ref}}`. Unless it exits 0 with
-digest {{digest}}, the one in the planPath below, stop, show me what it
-printed and its approve command, and start nothing.
-
-Then run it: read {{workflow_path}} and call `Workflow` with its full contents
-as the `script` argument, verbatim, and these args:
-
-{{run_args}}
-
-Do not paraphrase the script, do not rewrite it from the plan, and do not
-author a new one. This block starts one run; a resume passes the same args.
-
-Read the script against the plan before you run it. If a phase's verification
-command is wrong, a dependency between phases is missing, or the plan and the
-script disagree, stop and say so. Do not edit either: a fix is a new version
-that a person must approve.
-
-Run the whole workflow end to end in one Workflow call and report once at the
-end: what landed, the verification result, and anything the plan got wrong.
-The workflow stops on its own when a phase fails verification; when it does,
-report and wait. If I ask to be checked in with, run one phase at a time
-instead: keep every arg above, add only: ["<phase title>"], and report after
-each. A check-in run skips the final Verify; add verify: true to the last one.
-Also pass pulseSession: your own session id in the args, so phase agents can emit pulse boundary events.
+{{visuals_note}}
 
 Ground rules:
 

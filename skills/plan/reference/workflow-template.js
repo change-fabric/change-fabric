@@ -188,8 +188,8 @@ function pathRule() {
     "If something you must read is in none of these places, stop, set landed false and name it.\n\n"
 }
 
-// One line per phase boundary for cf:pulse. Needs args.pulseSession (the handoff
-// passes it); without it no line is emitted rather than a placeholder command.
+// One line per phase boundary for cf:pulse. Needs args.pulseSession (cf plan
+// stage passes it); without it no line is emitted rather than a placeholder command.
 function pulseLine(phaseName) {
   if (!input.pulseSession) return ""
   return "At the end of this phase run: ruby ~/.claude/cf/bin/pulse_watch.rb emit --session " +

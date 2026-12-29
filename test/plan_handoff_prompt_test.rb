@@ -57,23 +57,34 @@ class PlanHandoffPromptTest < Minitest::Test
     SKILL[/^#{number}\. \*\*.*?(?=^\d+[ab]?\. \*\*|^## )/m]
   end
 
-  def test_the_block_passes_the_run_args_and_never_fixes_the_script
+  def run_instructions
+    PROMPT[/^## Run instructions$.*?(?=^## )/m].to_s.gsub(/\s+/, " ")
+  end
+
+  def test_the_block_starts_with_the_run_command_and_carries_no_script_or_args
+    assert_equal "/cf:plan --run {{plan_ref}}", fenced_block.lines.first.strip
+    %w[{{run_args}} {{plan_path}} {{workflow_path}} {{digest}}].each { |gone| refute_includes PROMPT, gone }
+    refute_includes fenced_block, "Workflow"
+    assert_equal 1, PROMPT.scan("Ground rules:").size
+    assert_equal 1, PROMPT.scan("never turn on auto-merge").size
+  end
+
+  def test_the_run_instructions_stage_before_the_workflow_and_never_fix_or_approve
+    text = run_instructions
     refute_includes PROMPT, "fix the script first"
-    assert_includes fenced_block, "{{run_args}}"
-    assert_includes fenced_block.gsub(/\s+/, " "), "stop and say so. Do not edit either"
+    assert_operator text.index("cf plan stage"), :<, text.index("Call `Workflow`")
+    assert_includes text, "stop and say so. Do not edit either"
+    assert_includes text, "Never approve for them, never call `land`"
+    assert_includes text, "`--resume <run>`"
+    assert_includes text, "cf plan finish"
   end
 
-  # The template stops without planPath, so a check-in run must keep the args.
-  def test_a_check_in_run_adds_to_the_run_args_instead_of_replacing_them
-    refute_match(/args \{\s*only:/, fenced_block)
-    assert_includes fenced_block.gsub(/\s+/, " "), 'keep every arg above, add only: ["<phase title>"]'
+  def test_no_checkpoint_arg_allows_a_merge
+    assert_includes run_instructions, "No checkpoint arg allows a merge"
   end
 
-  def test_the_block_checks_the_plan_before_it_starts
-    check_at = fenced_block.index("cf plan check {{plan_ref}}")
-    assert check_at, "the block must run cf plan check"
-    assert_operator check_at, :<, fenced_block.index("call `Workflow`")
-    assert_includes fenced_block, "{{digest}}"
+  def test_a_resume_is_told_to_name_its_phases_again
+    assert_includes PROMPT.gsub(/\s+/, " "), "Name the phases again with `--only`: a resume without it runs every phase."
   end
 
   def test_the_block_carries_the_merge_rule_of_the_template
@@ -88,9 +99,17 @@ class PlanHandoffPromptTest < Minitest::Test
     assert_equal 1, SKILL.scan("cf plan begin").size
     assert_includes step(3), "--host <host> --session <id>"
     assert_includes step(8).gsub(/\s+/, " "), "(with the same flags as step 3's `begin`)"
-    assert_includes step(11), "cf plan check"
+    assert_includes step(11).gsub(/\s+/, " "), "cf plan stage <area>/<slug> --landed <digest> --out <scratchpad>"
+    assert_includes step(11), "Step 11 never calls `land`"
     refute_includes step(11), "Fix a wrong verification command"
   end
+  def test_the_skill_run_section_points_to_the_instructions_and_lists_on_a_bare_run
+    section = SKILL[/^## --run$.*?(?=^## )/m].to_s.gsub(/\s+/, " ")
+    assert_includes section, "cf plan list"
+    assert_includes section, "Run instructions"
+    assert_includes SKILL.gsub(/\s+/, " "), "a merge mode never stands in for a yes"
+  end
+
   RESEARCH = File.read(File.join(REFERENCE, "research-prompt.md"))
 
   def test_the_refresh_prompt_names_the_only_file_it_may_write

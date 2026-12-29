@@ -476,17 +476,9 @@ class PlanRunTest < Minitest::Test
     assert_equal Dir.glob("**/*", base: sealed).select { |rel| File.file?(File.join(sealed, rel)) }.sort,
                  body["files"].map { |file| file["path"] }
     assert_equal FILES["goal.md"].bytesize, body["files"].find { |file| file["path"] == "goal.md" }["bytes"]
-    args = body["args"]
-    assert_equal "~/.claude/cf/sealed-plans/#{body['digest']}/plan.md", args["planPath"]
-    assert_equal [ "~/.claude/cf/plans/area/example" ], args["liveDirs"]
-    assert_equal "s1", args["pulseSession"]
-    assert_equal "~/.claude/cf/plan-runs/area/example/runs/#{body['run']}", args["outDir"]
-    assert_empty Dir.children(expand(args["outDir"]))
-    note = JSON.parse(File.read("#{expand(args['outDir'])}.json"))
-    assert_equal [ body["digest"], "s1", "landing" ], note.values_at("digest", "session", "started_by")
-    refute_includes JSON.generate(args), "#{body['run']}.json"
-    assert_equal 0o600, File.stat("#{expand(args['outDir'])}.json").mode & 0o777
-    assert_equal 0o700, File.stat(expand(args["outDir"])).mode & 0o777
+    refute body.key?("args"), "only stage hands out args"
+    refute body.key?("run")
+    assert_empty Dir.glob(File.join(@home, ".claude", "cf", "plan-runs", "**", "*.json"))
     assert_empty leftovers
   end
 
@@ -496,16 +488,6 @@ class PlanRunTest < Minitest::Test
     write_plan
     put("inputs/late.csv", "x\n")
     assert_includes land[1]["files"].map { |file| file["path"] }, "inputs/late.csv"
-  end
-
-  def test_two_launches_in_one_second_get_their_own_folders
-    suffixes = %w[aaaaaaaa aaaaaaaa bbbbbbbb]
-    @deps = { suffix: -> { suffixes.shift } }
-    first = begin_write_land["args"]["outDir"]
-    second = land[1]["args"]["outDir"]
-    assert_match(/-aaaaaaaa\z/, first)
-    assert_match(/-bbbbbbbb\z/, second)
-    assert_empty Dir.children(expand(second))
   end
 
   def test_landing_a_changed_text_keeps_the_old_approval_and_asks
@@ -591,7 +573,6 @@ class PlanRunTest < Minitest::Test
     write_plan
     body = land(nil)[1]
     assert_equal [ false, "no_session" ], body.values_at("approved", "why")
-    refute body["args"].key?("pulseSession")
     assert_nil record["landing"]
     assert_nil approval
   end
@@ -739,6 +720,428 @@ class PlanRunTest < Minitest::Test
     [ args.except("planPath"), args.except("outDir"), args.merge("planPath" => "~/live/goal.md") ].each do |short|
       body = run_template(short)
       assert_equal [ [], "no-plan-path" ], [ body["calls"], body.dig("result", "stopped") ]
+    end
+  end
+  def scratch = File.join(@home, "scratch").tap { |dir| FileUtils.mkdir_p(dir) }
+
+  def stage(*flags, id: "s1", out: scratch)
+    status, text = cli("stage", REF, "--out", out, *flags, env: id ? session(id) : {})
+    [ status, JSON.parse(text) ]
+  end
+
+  def staged(*flags, **options)
+    status, body = stage(*flags, **options)
+    assert_equal 0, status, body.inspect
+    body
+  end
+
+  def finish(run)
+    status, text = cli("finish", REF, "--run", run)
+    [ status, JSON.parse(text) ]
+  end
+
+  def set_mode(id, mode)
+    CfState.new(host: "claude", project: Dir.pwd, session_id: id).update({ "mode" => mode })
+  end
+
+  def runs = Dir.glob(File.join(run_folder, "runs", "*.json")).sort
+
+  def note(run) = JSON.parse(File.read(File.join(run_folder, "runs", "#{run}.json")))
+
+  def staged_files = Dir.glob(File.join(scratch, "**", "workflow.js"))
+
+  def nothing_staged
+    assert_empty runs
+    assert_empty staged_files
+  end
+
+  def approved_plan
+    assert_equal 0, approve[0]
+  end
+
+  # Lands as cf:plan does at step 8, with a judged plan so nothing is approved.
+  def landed_unapproved(id = "s1")
+    empty_folder
+    begin_plan(id)
+    write_plan
+    put("plan.md", "#{FILES['plan.md']}\n### Judged decisions (unreviewed)\n")
+    body = land(id)[1]
+    assert_equal false, body["approved"], body.inspect
+    body["digest"]
+  end
+
+  def unlock(path)
+    Dir.glob([ path, File.join(path, "**", "*") ]).each { |each| File.chmod(0o700, each) if File.directory?(each) }
+  end
+
+  def test_stage_prepares_one_launch_of_the_sealed_copy
+    approved_plan
+    before = File.read(record_path)
+    body = staged
+    digest = body["digest"]
+    assert_equal REF, body["ref"]
+    assert_equal File.join(scratch, "cf-plan-run", digest[0, 12], "workflow.js"), body["scriptPath"]
+    assert_equal FILES["workflow.js"], File.read(body["scriptPath"])
+    assert_equal 0o400, File.stat(body["scriptPath"]).mode & 0o777
+    assert_equal({ "planPath" => "~/.claude/cf/sealed-plans/#{digest}/plan.md",
+                   "outDir" => "~/.claude/cf/plan-runs/area/example/runs/#{body['run']}",
+                   "liveDirs" => [ "~/.claude/cf/plans/area/example" ], "pulseSession" => "s1" }, body["args"])
+    out_dir = expand(body["args"]["outDir"])
+    assert_empty Dir.children(out_dir)
+    assert_equal 0o700, File.stat(out_dir).mode & 0o777
+    assert_equal 0o600, File.stat("#{out_dir}.json").mode & 0o777
+    launched = note(body["run"])
+    assert_equal [ digest, "s1", "run" ], launched.values_at("digest", "session", "started_by")
+    assert_equal FILES.keys.sort, launched["live"].keys.sort
+    assert_equal FILES["goal.md"].bytesize, launched["live"]["goal.md"]["size"]
+    assert_equal Digest::SHA256.hexdigest(FILES["goal.md"]), launched["live"]["goal.md"]["sha256"]
+    assert launched["live"]["goal.md"]["mtime"]
+    refute_includes JSON.generate(body["args"]), "#{body['run']}.json"
+    assert_equal before, File.read(record_path), "stage records nothing"
+    assert_empty leftovers
+  end
+
+  def test_stage_passes_on_what_check_refuses_and_writes_nothing
+    status, body = stage
+    assert_equal [ 3, "asks" ], [ status, body["reason"] ]
+    assert_includes body["approve"], "approve area/example --host claude --session s1"
+    File.delete(File.join(@dir, "goal.md"))
+    refused(stage, "incomplete")
+    FileUtils.rm_rf(@dir)
+    refused(stage, "missing")
+    nothing_staged
+    assert_nil approval
+  end
+
+  def test_stage_needs_claude_code_a_session_and_somebody_there
+    approved_plan
+    refused(stage(id: nil), "host")
+    refused(stage("--host", "codex", "--session", "s1", id: nil), "host")
+    refused(stage("--host", "claude", id: nil), "no_session")
+    set_away("gone")
+    refused(stage(id: "gone"), "away")
+    nothing_staged
+  end
+
+  def test_stage_refuses_a_folder_it_may_not_write_the_script_to
+    approved_plan
+    inside = File.join(@home, ".claude", "scratch")
+    FileUtils.mkdir_p(inside)
+    link = File.join(@home, "into-claude")
+    File.symlink(inside, link)
+    trap_dir = File.join(@home, "trap")
+    FileUtils.mkdir_p(trap_dir)
+    File.symlink(inside, File.join(trap_dir, "cf-plan-run"))
+    [ File.join(@home, "nowhere"), inside, link, trap_dir ].each do |out|
+      refused(stage(out: out), "bad_out")
+    end
+    assert_empty runs
+    assert_empty Dir.glob(File.join(inside, "**", "workflow.js"))
+  end
+
+  def test_only_takes_exact_titles_and_adds_verify_when_verify_is_named
+    approved_plan
+    status, body = stage("--only", "build")
+    refused([ status, body ], "unknown_phase")
+    assert_equal [ "Resource floors", "Build", "Ship", "Verify" ], body["lines"]
+    refused(stage("--only", "Build", "--only", "Shipping"), "unknown_phase")
+    nothing_staged
+
+    args = staged("--only", "Build", "--only", "Ship")["args"]
+    assert_equal [ %w[Build Ship], false ], [ args["only"], args.key?("verify") ]
+    args = staged("--only", "Verify")["args"]
+    assert_equal [ [ "Verify" ], true ], args.values_at("only", "verify")
+  end
+
+  def test_only_is_refused_for_a_shape_it_cannot_read_and_a_full_run_still_works
+    put("workflow.js", "#{WORKFLOW}\nif (false) { phase(\"Extra\") }\n")
+    approved_plan
+    refused(stage("--only", "Build"), "only_unsupported")
+    nothing_staged
+    refute staged["args"].key?("only")
+  end
+
+  def test_every_launch_gets_its_own_folder_and_only_a_resume_reuses_it
+    approved_plan
+    suffixes = %w[aaaaaaaa aaaaaaaa bbbbbbbb]
+    @deps = { suffix: -> { suffixes.shift } }
+    first = staged
+    second = staged
+    assert_match(/-aaaaaaaa\z/, first["run"])
+    assert_match(/-bbbbbbbb\z/, second["run"])
+    assert_empty Dir.children(expand(second["args"]["outDir"]))
+
+    put("inputs/late.csv", "x\n")
+    listing = note(first["run"])["live"]
+    assert_equal 0, approve[0]
+    again = staged("--resume", first["run"])
+    assert_equal first["args"], again["args"]
+    assert_equal first["digest"], again["digest"], "a run continues on the text it started with"
+    assert_includes again["notices"].join, "has changed since this run started"
+    assert_equal FILES["workflow.js"], File.read(again["scriptPath"])
+    assert_equal 2, runs.size
+    assert_equal listing, note(first["run"])["live"]
+
+    Dir.rmdir(expand(first["args"]["outDir"]))
+    refused(stage("--resume", first["run"]), "run_gone")
+    refute File.exist?(expand(first["args"]["outDir"]))
+    refused(stage("--resume", "20260102T030405Z-00000000-00000000"), "no_run")
+    refused(stage("--resume", "../../#{second['run']}"), "no_run")
+    FileUtils.cp(File.join(run_folder, "runs", "#{second['run']}.json"), File.join(run_folder, "runs", "mine.json"))
+    FileUtils.mkdir_p(File.join(run_folder, "runs", "mine"))
+    refused(stage("--resume", "mine"), "no_run")
+  end
+
+  def test_an_edit_nobody_approved_stops_a_new_run_but_not_one_that_started
+    approved_plan
+    run = staged["run"]
+    put("goal.md", "Build something else.\n")
+    [ false, true ].each do |landed_again|
+      assert_equal false, land[1]["approved"] if landed_again
+      status, body = stage
+      assert_equal [ 3, "changed", [ "goal.md" ] ], [ status, *body.values_at("status", "changed") ]
+      assert_equal 1, runs.size
+      again = staged("--resume", run)
+      assert_equal FILES["goal.md"], File.read(File.join(File.dirname(expand(again["args"]["planPath"])), "goal.md"))
+    end
+  end
+
+  def test_a_run_of_another_plan_cannot_be_resumed_here
+    approved_plan
+    run = staged["run"]
+    other = File.join(File.dirname(run_folder), "other", "runs")
+    FileUtils.mkdir_p(other)
+    FileUtils.mv(File.join(run_folder, "runs", "#{run}.json"), other)
+    refused(stage("--resume", run), "no_run")
+  end
+
+  def test_a_resume_needs_the_text_to_be_approved_once_and_its_seal_to_be_there
+    approved_plan
+    body = staged
+    sealed = store.folder(body["digest"])
+    data = record
+    File.write(record_path, JSON.generate(data.merge("approval" => nil)))
+    refused(stage("--resume", body["run"]), "not_approved")
+    File.write(record_path, JSON.generate(data))
+    set_away("gone")
+    refused(stage("--resume", body["run"], id: "gone"), "away")
+
+    unlock(sealed)
+    File.chmod(0o600, File.join(sealed, "goal.md"))
+    File.write(File.join(sealed, "goal.md"), "tampered\n")
+    refused(stage("--resume", body["run"]), "damaged")
+    refused(stage, "damaged")
+    assert_equal "tampered\n", File.read(File.join(sealed, "goal.md")), "nothing is repaired"
+
+    unlock(sealed)
+    FileUtils.rm_rf(sealed)
+    refused(stage("--resume", body["run"]), "damaged")
+    refute File.exist?(sealed)
+    staged
+    assert store.verify(body["digest"]), "a fresh stage seals the approved bytes again"
+  end
+
+  def test_notices_name_an_unfinished_run_and_an_original_that_differs
+    put("tools/seed.sh", "echo\n")
+    put("inputs/tools/seed.sh", "echo\n")
+    put("workflow.js", WORKFLOW.sub("const INPUTS = {}", 'const INPUTS = {"tools/seed.sh": "inputs/tools/seed.sh"}'))
+    put("plan.md", "Run `tools/seed.sh`.\n")
+    approved_plan
+    first = staged
+    assert_empty first["notices"]
+    refute_includes staged["notices"].join, "--resume", "a run that wrote nothing has nothing to continue"
+
+    File.write(File.join(expand(first["args"]["outDir"]), "notes.md"), "x")
+    put("tools/seed.sh", "echo changed\n")
+    @now += 60
+    notices = staged["notices"].join("\n")
+    assert_includes notices, "tools/seed.sh differs from its copy at inputs/tools/seed.sh; the sealed copy is used"
+    assert_includes notices, "--resume #{first['run']}"
+    assert_includes staged["notices"].join, "--resume #{first['run']}", "a later empty run does not hide it"
+
+    assert_equal 0, finish(first["run"])[0]
+    refute_includes staged["notices"].join, "--resume"
+  end
+
+  def test_finish_lists_what_changed_while_the_run_was_going
+    put("inputs/gone", "x\n")
+    approved_plan
+    run = staged["run"]
+    File.utime(@now + 60, @now + 60, File.join(@dir, "goal.md"))
+    status, body = finish(run)
+    assert_equal [ 0, { "added" => [], "changed" => [], "removed" => [] } ], [ status, body["live_changes"] ]
+
+    put("plan.md", "# Edited\n")
+    put("shots/a.png", "png")
+    File.delete(File.join(@dir, "inputs/gone"))
+    status, body = finish(run)
+    assert_equal 0, status
+    assert_equal({ "added" => [ "shots/a.png" ], "changed" => [ "plan.md" ], "removed" => [ "inputs/gone" ] },
+                 body["live_changes"])
+    assert_includes body["warnings"], "plan.md was changed: changed while the run was going"
+    assert note(run)["finished"]
+    refused(finish("20260102T030405Z-00000000-00000000"), "no_run")
+  end
+
+  def test_finish_refuses_only_a_damaged_seal
+    approved_plan
+    body = staged
+    sealed = store.folder(body["digest"])
+    unlock(sealed)
+    File.write(File.join(sealed, "extra"), "x")
+    refused(finish(body["run"]), "damaged")
+    refute note(body["run"])["finished"]
+  end
+
+  def test_the_session_that_landed_starts_it_only_under_admin_bypass_or_yolo
+    digest = landed_unapproved
+    before = File.read(record_path)
+    [ nil, "merge-ready", "local-only" ].each do |mode|
+      set_mode("s1", mode) if mode
+      status, body = stage("--landed", digest)
+      refused([ status, body ], "merge_mode")
+      assert_equal "/cf:plan --run area/example", body["fix"]
+    end
+    nothing_staged
+    assert_equal 3, stage[0], "a plain stage never acts on a landing"
+
+    %w[admin-bypass yolo].each do |mode|
+      set_mode("s1", mode)
+      body = staged("--landed", digest)
+      assert_equal digest, body["digest"]
+      assert_equal "landing", note(body["run"])["started_by"]
+    end
+    assert_equal before, File.read(record_path), "a landed launch records nothing"
+    assert_nil approval
+
+    set_away("s1")
+    staged("--landed", digest)
+  end
+
+  def test_a_landed_launch_needs_this_sessions_landing_of_this_digest
+    digest = landed_unapproved
+    %w[s1 s2].each { |id| set_mode(id, "yolo") }
+    refused(stage("--landed", digest, id: "s2"), "not_landed")
+    refused(stage("--landed", "0" * 64), "not_landed")
+    refused(stage("--landed", digest, id: nil), "host")
+
+    data = record
+    File.write(record_path, JSON.generate(data.merge("origin" => { "kind" => "import" })))
+    refused(stage("--landed", digest), "imported")
+    File.write(record_path, "cut")
+    refused(stage("--landed", digest), "record_damaged")
+    nothing_staged
+  end
+
+  def test_a_landed_launch_stops_when_the_live_folder_moved_and_never_makes_a_seal
+    digest = landed_unapproved
+    set_mode("s1", "yolo")
+    before = File.read(record_path)
+    plan = File.read(File.join(@dir, "plan.md"))
+    File.delete(File.join(@dir, "goal.md"))
+    status, body = stage("--landed", digest)
+    assert_equal [ 3, "changed", [ "goal.md" ] ], [ status, *body.values_at("status", "changed") ],
+                 "a moved folder is reported before what is wrong with it"
+    put("goal.md", FILES["goal.md"])
+    put("plan.md", "#{plan}more\n")
+    status, body = stage("--landed", digest)
+    assert_equal [ 3, "changed", [ "plan.md" ] ], [ status, *body.values_at("status", "changed") ]
+    assert_includes body["approve"], "approve area/example"
+    refute_equal digest, body["digest"]
+    refute File.exist?(store.folder(body["digest"])), "the edited text is not sealed"
+    assert_equal before, File.read(record_path)
+    nothing_staged
+
+    put("plan.md", plan)
+    unlock(store.folder(digest))
+    FileUtils.rm_rf(store.folder(digest))
+    refused(stage("--landed", digest), "damaged")
+    refute File.exist?(store.folder(digest))
+    nothing_staged
+  end
+
+  # A file outside the list leaves the digest alone, so only the checks see it.
+  def test_a_landed_launch_still_refuses_what_check_refuses
+    put("plan.md", "Run `tools/seed.sh`.\n")
+    digest = land("s1")[1]["digest"]
+    set_mode("s1", "yolo")
+    put("tools/seed.sh", "echo\n")
+    refused(stage("--landed", digest), "unsealed_script")
+    nothing_staged
+  end
+
+  def test_resuming_a_landed_run_stays_with_its_session_until_somebody_says_yes
+    digest = landed_unapproved
+    %w[s1 s2].each { |id| set_mode(id, "yolo") }
+    run = staged("--landed", digest)["run"]
+    refused(stage("--resume", run, id: "s2"), "not_landed")
+    set_mode("s1", "merge-ready")
+    refused(stage("--resume", run), "merge_mode")
+    set_mode("s1", "yolo")
+    set_away("s1")
+    assert_equal run, staged("--resume", run)["run"]
+
+    assert_equal 0, approve[0]
+    set_mode("s2", "merge-ready")
+    assert_equal run, staged("--resume", run, id: "s2")["run"]
+    refused(stage("--resume", run), "away")
+  end
+
+  def test_stage_and_finish_usage_exits_two
+    { [ "stage", REF ] => "out_required", [ "finish", REF ] => "run_required",
+      [ "stage", REF, "--out", "o", "--landed", "0" * 64, "--resume", "r" ] => "landed_takes_no_resume_or_only",
+      [ "stage", REF, "--out", "o", "--landed", "0" * 64, "--only", "x" ] => "landed_takes_no_resume_or_only",
+      [ "stage", REF, "--out", "o", "--landed", "abc" ] => "bad_digest",
+      [ "finish", REF, "--only", "x" ] => "unknown_flag", [ "list", REF ] => "unknown_argument",
+      [ "list", "--area", "../x" ] => "bad_area" }.each do |argv, code|
+      status, out = cli(*argv)
+      assert_equal [ 2, code ], [ status, JSON.parse(out)["error"] ], argv.inspect
+    end
+  end
+
+  def another_plan(slug, files, days_ago)
+    dir = File.join(File.dirname(@dir), slug)
+    files.each do |rel, body|
+      FileUtils.mkdir_p(File.dirname(File.join(dir, rel)))
+      File.write(File.join(dir, rel), body)
+    end
+    plan = File.join(dir, "plan.md")
+    File.utime(@now, @now - (days_ago * 86_400), plan) if File.exist?(plan)
+  end
+
+  def test_list_shows_the_areas_plans_newest_first_with_where_each_stands
+    approved_plan
+    File.utime(@now, @now, File.join(@dir, "plan.md"))
+    another_plan("asking", FILES, 1)
+    another_plan("moved", FILES, 2)
+    cli("approve", "area/moved")
+    another_plan("moved", { "goal.md" => "Else.\n" }, 2)
+    another_plan("old", FILES.merge("workflow.js" => OLD_WORKFLOW), 3)
+    another_plan("half", FILES.except("goal.md"), 4)
+    another_plan("broken", FILES, 5)
+    FileUtils.mkdir_p(File.dirname(store.record_path("area", "broken")))
+    File.write(store.record_path("area", "broken"), "cut")
+    another_plan("idea", { "brainstorm.md" => "x\n" }, 0)
+
+    status, out = cli("list", "--area", "area", "--json")
+    assert_equal 0, status
+    plans = JSON.parse(out)["plans"]
+    assert_equal [ [ "area/example", "ready" ], [ "area/asking", "asks" ], [ "area/moved", "changed" ],
+                   [ "area/old", "needs refresh" ], [ "area/half", "incomplete" ], [ "area/broken", "damaged record" ] ],
+                 plans.map { |plan| plan.values_at("ref", "status") }
+    assert_equal @now.strftime("%Y-%m-%d"), plans.first["date"]
+    assert_includes cli("list", "--area", "area")[1], "area/asking  #{(@now - 86_400).strftime('%Y-%m-%d')}  asks\n"
+    assert_equal [ 0, "No saved plans in empty.\n" ], cli("list", "--area", "empty")
+    assert_empty leftovers
+  end
+
+  def test_list_takes_the_area_from_the_folder_and_asks_when_there_is_none
+    project = File.join(@home, "area")
+    FileUtils.mkdir_p(project)
+    Dir.chdir(project) { assert_includes cli("list")[1], "area/example" }
+    Dir.chdir("/") do
+      status, out = cli("list")
+      assert_equal [ 2, "area_required" ], [ status, JSON.parse(out)["error"] ]
     end
   end
   # A saved script from before the contract: it names its own plan file.

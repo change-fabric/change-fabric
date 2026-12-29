@@ -94,6 +94,18 @@ class PlanPathsTest < Minitest::Test
     end
   end
 
+  def test_infer_area_in_a_linked_worktree_names_the_main_checkout
+    Dir.mktmpdir do |parent|
+      repo = File.join(parent, "my-repo")
+      GitFixture.git_init(repo)
+      tree = File.join(parent, "my-repo-fix")
+      git = [ "git", "-C", repo, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false" ]
+      assert system(*git, "commit", "--allow-empty", "-qm", "first", out: File::NULL, err: File::NULL)
+      assert system(*git, "worktree", "add", "-q", tree, "-b", "fix", out: File::NULL, err: File::NULL)
+      assert_equal "my-repo", PlanPaths.infer_area(cwd: tree)
+    end
+  end
+
   def test_infer_area_outside_git_repo_returns_cwd_basename
     Dir.mktmpdir do |dir|
       target = File.join(dir, "plain-project")

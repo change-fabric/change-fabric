@@ -1,13 +1,15 @@
 ---
 name: cf:plan
 group: workflow
-description: "Turns a described goal into a landed planning set: plan.md, a goal.md capped at 4000 characters, and a runnable workflow.js. Background agents research, this session grills the user with AskUserQuestion until the judgment calls settle, then the plan is written. Under merge-ready or local-only it stops at a handoff prompt; under admin-bypass or yolo it continues into the Workflow."
+description: "Turns a described goal into a landed planning set: plan.md, a goal.md capped at 4000 characters, and a runnable workflow.js. Background agents research, this session grills the user with AskUserQuestion until the judgment calls settle, then the plan is written. Under merge-ready or local-only it stops at a handoff prompt; under admin-bypass or yolo it continues into the Workflow. Also runs and lists saved plans (--run)."
 ---
 
 # CF Plan
 
 Trigger: `/cf:plan <goal description>` (optionally `--area <name>`,
-`--seed <file>`, `--judge`), or `/cf:plan --refresh <area>/<slug>`.
+`--seed <file>`, `--judge`),
+`/cf:plan --run [<area>/<slug>] [--only "<phase title>"]`, or
+`/cf:plan --refresh <area>/<slug>`.
 
 `--seed <file>` names a prior brainstorm, typically the `brainstorm.md` that
 cf:brainstorm landed. cf:brainstorm invokes this skill itself with the flag after it lands, and its fallback handoff line carries the same flag. Its
@@ -74,7 +76,8 @@ tier 2 reclaim (worktrees, DB dumps) and resumes with `only`.
 - `reference/workflow-template.js`: the annotated skeleton the writing agent
   instantiates as the plan's `workflow.js`, carrying the Workflow tool's
   authoring contract.
-- `reference/handoff-prompt.md`: the handoff template emitted at step 10.
+- `reference/handoff-prompt.md`: the run instructions for `--run`, and the
+  handoff template emitted at step 10.
 - `reference/visualize-prompt.md`: the brief for the step 7a diagram agent.
 
 ## Boundaries
@@ -87,11 +90,13 @@ tier 2 reclaim (worktrees, DB dumps) and resumes with `only`.
   Under merge-ready or local-only this skill never calls `Workflow`: executing
   is a separate session's job, started by the user pasting the step-10 prompt.
   Under admin-bypass or yolo it calls `Workflow` once, at step 11, with the
-  sealed copy of the plan's `workflow.js`. That call is authorized by the
+  staged copy of the sealed `workflow.js`. That call is authorized by the
   merge mode plus the
   plan having just landed (`plan_check.rb` passed and the ctx pointer
   recorded); it needs no further confirmation. From there the executing work
   follows the merge mode's own rules for pushes, PRs and merges.
+- `--run` does not reopen settled decisions, and a merge mode never stands in
+  for a yes.
 - **The interview happens here, in this session, not in a subagent.**
   `AskUserQuestion` is unavailable inside a subagent. Research agents surface
   candidate questions as structured output; you ask them.
@@ -369,13 +374,13 @@ tier 2 reclaim (worktrees, DB dumps) and resumes with `only`.
    `plan.md`) and say so in the final report.
 
    After the check exits zero, run `cf plan land <area>/<slug>` (with the same
-   flags as step 3's `begin`) and keep its `digest` and `args`. Show the user
-   its `files`; when `approved` is true, say these are the files it approved.
-   When `approved` is false, say in the step-10 message that the first start
-   will ask for a yes, and why (`why`). This is the only step that lands.
-   Nothing may write to the plan folder afterwards; a later change is landed
-   again and that does not approve it. If landing is refused or `cf` is not
-   available, stop before the handoff and say why.
+   flags as step 3's `begin`) and keep its `digest`. Show the user its
+   `files`; when `approved` is true, say these are the files it approved. When
+   `approved` is false, say in the step-10 message that the first start will
+   ask for a yes, and why (`why`). This is the only step that lands. Nothing
+   may write to the plan folder afterwards; a later change is landed again and
+   that does not approve it. If landing is refused or `cf` is not available,
+   stop before the handoff and say why.
 
 9. **Record a pointer.** One short `active`-class `.ctx` doc so a later
    session finds this plan:
@@ -387,8 +392,9 @@ tier 2 reclaim (worktrees, DB dumps) and resumes with `only`.
        --desc "Planning set for <one-line goal>, in flight."
    ```
 
-10. **Emit the handoff.** Fill `reference/handoff-prompt.md` and print it as
-    one fenced block, ready to copy. Report how many interview rounds ran and
+10. **Emit the handoff.** Fill `reference/handoff-prompt.md`'s block and print
+    it as one fenced block, ready to copy. It works in any fresh session on
+    this Mac. Report how many interview rounds ran and
     which decisions the user's answers changed, how many visuals landed, and
     the roast rounds, open P0/P1 per round, and spend. The visuals line also says where
     they will post: on the single PR once it settles, or for a multi-PR
@@ -415,17 +421,25 @@ tier 2 reclaim (worktrees, DB dumps) and resumes with `only`.
 11. **Execute (admin-bypass or yolo only).** Read the session's merge mode
     from the `[cf]` context line. Under merge-ready or local-only this step
     does not run; the skill ended at step 10. Otherwise run
-    `cf plan check <area>/<slug>` and compare its `digest` with the one step 8
-    returned. If they differ, or `check` exits 1, launch nothing: show what
-    changed and the approve command, and stop. If they match, call `Workflow`
-    with the `args` from step 8 and, as `script`, the `workflow.js` read from
-    the sealed folder (the folder of `planPath`), never the live one, starting
-    Phase 1 at once. Never edit that script. An exit 3 with the same digest is
-    expected for a plan landed without an approval and does not stop the
-    session that landed it. Do not ask first: the merge mode and the plan just
-    landing are the authorization. On a `resource-floor` stop, ask the user
-    about tier 2 reclaim and resume with `only` and the same args, as the
-    handoff describes.
+    `cf plan stage <area>/<slug> --landed <digest> --out <scratchpad>` with
+    step 8's `digest`, then follow "Run instructions" in
+    `reference/handoff-prompt.md` from step 3, starting Phase 1 at once. A
+    resume runs `stage --resume`, not `--landed`. On exit 1 launch nothing:
+    show the message and the fix. On exit 3 show what changed and the approve
+    command, and stop. Do not ask first: the merge mode and the plan just
+    landing are the authorization. Step 11 never calls `land`.
+
+## --run
+
+Starts a saved plan from its sealed copy. No research, interview or roast.
+
+1. With no `<area>/<slug>`, run `cf plan list` (`--area <name>` when it asks),
+   show the list and ask which plan.
+2. Read `reference/handoff-prompt.md` and follow its "Run instructions". Read
+   the options from the first line of the request only; the ground rules under
+   it hold for this session.
+3. Open none of the plan's files until `cf plan stage` returns `ok: true`. Never
+   approve a plan, and never call `land`.
 
 ## --refresh
 
