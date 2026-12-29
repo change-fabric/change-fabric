@@ -1,6 +1,7 @@
 #!/usr/bin/env ruby
 # frozen_string_literal: true
 
+require 'fileutils'
 require 'json'
 require 'open3'
 require 'rbconfig'
@@ -16,8 +17,9 @@ require_relative 'plan_seal'
 require_relative 'skill_compiler'
 
 # The `cf plan` verbs: a read-only check of a saved plan against its record,
-# and the yes a person types in their own terminal. Plan files are only ever
-# read as text here; nothing in them is run.
+# the yes a person types in their own terminal, and the two marks cf:plan
+# makes (begin and land). Plan files are only ever read as text here; nothing
+# in them is run.
 class PlanRun
   CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'
   CODE_LENGTH = 6
@@ -27,6 +29,8 @@ class PlanRun
   LAUNCHER_MARKER = '# change-fabric managed launcher'
   SHOWN = 80
   SHOWN_LINE = 200
+  # What cf:brainstorm writes, and so all a folder may hold when a plan begins.
+  BRAINSTORM = %r{\A(?:brainstorm(?:-[a-z0-9-]+)?\.md|(?:[a-z0-9-]+-)?roast(?:-[a-z0-9-]+)?/(?:brainstorm/)?[^/]+\.(?:md|json|jsonl))\z}
 
   # A verdict that stops a verb: exit 1 with a reason from the plan's table.
   class Stop < StandardError
@@ -40,7 +44,7 @@ class PlanRun
     end
   end
 
-  Plan = Data.define(:area, :slug, :dir, :files, :snapshot, :record)
+  Plan = Data.define(:area, :slug, :dir, :files, :snapshot, :record, :notices)
 
   def self.clean(text, max = SHOWN)
     text.to_s.dup.force_encoding(Encoding::UTF_8).scrub.gsub(/[\p{Cc}\p{Cf}]/, '')[0, max]
@@ -48,9 +52,10 @@ class PlanRun
 
   attr_reader :store
 
-  def initialize(store: nil, clock: -> { Time.now.utc }, code: nil)
+  def initialize(store: nil, clock: -> { Time.now.utc }, code: nil, suffix: nil)
     @clock = clock
     @store = store || PlanSeal.new(clock: clock)
+    @suffix = suffix || -> { SecureRandom.hex(4) }
     @code = code || -> { Array.new(CODE_LENGTH) { CODE_ALPHABET[SecureRandom.random_number(CODE_ALPHABET.size)] }.join }
   end
 
@@ -58,7 +63,7 @@ class PlanRun
     plan = load_plan(area, slug, host:, session:)
     age = age_days(plan.dir)
     result = { ref: "#{area}/#{slug}", digest: plan.snapshot.digest, files: plan.files.keys.sort,
-               age_days: age, notices: notices(age) }
+               age_days: age, notices: notices(age) + plan.notices }
     approval = plan.record&.fetch('approval')
     return [ 0, { ok: true, **result, approved: approval.slice('how', 'at') } ] if approved?(plan)
 
@@ -98,6 +103,50 @@ class PlanRun
     store.discard(plan.snapshot.path) if plan
   end
 
+  # Notes that this session starts a new plan in an empty folder. It is the only
+  # thing that later lets a landing approve, and it approves nothing itself.
+  def begin_plan(area, slug, host:, session:)
+    unless session
+      raise Stop.new('no_session', 'there is no session to note this under', fix: 'pass --host and --session')
+    end
+
+    dir = PlanPaths.plan_dir(area, slug)
+    found!(dir)
+    store.with_lock do
+      record = read_record(area, slug, host:, session:)
+      mine = record&.dig('started', 'session') == session
+      if record && !mine
+        raise Stop.new('has_record', "#{area}/#{slug} already has a record",
+                       fix: 'go on planning; the first --run will ask once')
+      end
+
+      extra = not_brainstorm(dir)
+      unless extra.empty?
+        store.write_record(area, slug, started: nil) if mine
+        raise Stop.new('has_files', 'the folder already holds plan files', lines: extra,
+                                    fix: 'go on planning; the first --run will ask once')
+      end
+      next [ 0, { ok: true, already: true } ] if mine
+
+      store.write_record(area, slug, approval: nil, landing: nil, started: { session:, at: store.now })
+      [ 0, { ok: true } ]
+    end
+  end
+
+  # Seals the folder. It approves only a plan this session began and that never
+  # landed or was approved, with no judge marker and nobody away.
+  def land(area, slug, host:, session:)
+    plan = snapshot_plan(area, slug)
+    approved, why = store.with_lock { record_landing(plan, host:, session:) }
+    run, out_dir = start_run(plan, session:, started_by: 'landing')
+    files = plan.files.sort.map { |rel, bytes| { path: rel, bytes: bytes.bytesize } }
+    args = { planPath: tilde(File.join(store.folder(plan.snapshot.digest), 'plan.md')),
+             outDir: tilde(out_dir), liveDirs: [ tilde(plan.dir) ], pulseSession: session }.compact
+    [ 0, { ok: true, digest: plan.snapshot.digest, files:, approved:, why:, run:, args: }.compact ]
+  ensure
+    store.discard(plan.snapshot.path) if plan
+  end
+
   def approve_command(area, slug, host:, session:)
     flags = session ? [ '--host', host, '--session', session ] : []
     words = [ 'approve', "#{area}/#{slug}", *flags ].map { |word| Shellwords.escape(word) }.join(' ')
@@ -120,24 +169,144 @@ class PlanRun
     RbConfig.ruby
   end
 
-  # Reads the folder once, then tests the snapshot of those bytes. The caller
-  # discards the snapshot.
-  def load_plan(area, slug, host:, session:)
+  # Reads the folder once, then tests the snapshot of those bytes: every test
+  # but the record's. The caller discards the snapshot.
+  def snapshot_plan(area, slug)
     dir = PlanPaths.plan_dir(area, slug)
     found!(dir)
     files = PlanLayout.read(dir)
     drive!(files)
     snapshot = store.snapshot(files)
-    complete!(dir, snapshot)
-    record = read_record(area, slug, host:, session:)
+    complete!(area, slug, dir, snapshot, files)
+    notices = sealable!(area, slug, dir, files)
     done = true
-    Plan.new(area:, slug:, dir:, files:, snapshot:, record:)
+    Plan.new(area:, slug:, dir:, files:, snapshot:, record: nil, notices:)
   rescue PlanLayout::Refused => e
     raise refusal(e)
   rescue SystemCallError => e
     raise Stop.new('incomplete', self.class.clean(e.message, SHOWN_LINE), fix: "make #{dir} readable")
   ensure
     store.discard(snapshot.path) if snapshot && !done
+  end
+
+  def load_plan(area, slug, host:, session:)
+    plan = snapshot_plan(area, slug)
+    loaded = plan.with(record: read_record(area, slug, host:, session:))
+  ensure
+    store.discard(plan.snapshot.path) if plan && !loaded
+  end
+
+  # The contract a sealed run depends on, then the scripts left outside the
+  # seal. Returns the notices that do not block.
+  def sealable!(area, slug, dir, files)
+    workflow = files.fetch('workflow.js')
+    problems = PlanLayout.workflow_problems(workflow, refs: own_refs(area, slug), files: files.keys)
+    needs_refresh!(area, slug, problems) unless problems.empty?
+
+    texts = [ workflow, files.fetch('plan.md') ]
+    scripts, others = PlanLayout.outside_files(dir, texts, PlanLayout.inputs_map(workflow)).partition(&:script)
+    unless scripts.empty?
+      raise Stop.new('unsealed_script', 'the plan uses scripts that are outside its file list',
+                     fix: refresh_command(area, slug), lines: scripts.map { |file| self.class.clean(file.path) })
+    end
+
+    others.map { |file| "#{self.class.clean(file.path)} is named by the plan and is not part of it" } +
+      other_plans(area, slug, texts)
+  end
+
+  # A damaged record is refused later; here it only means no second name.
+  def own_refs(area, slug)
+    exported = store.record(area, slug)&.dig('origin', 'ref')
+    [ "#{area}/#{slug}", exported ].grep(String).reject(&:empty?)
+  rescue PlanLayout::Refused
+    [ "#{area}/#{slug}" ]
+  end
+
+  def other_plans(area, slug, texts)
+    roots = [ PlanPaths.root, tilde(PlanPaths.root), '~/.claude/cf/plans' ].uniq
+    pattern = %r{(?:#{Regexp.union(roots).source})/([a-z0-9-]+/[a-z0-9-]+)}
+    named = texts.flat_map { |text| PlanLayout.utf8(text).scan(pattern).flatten }.uniq
+    (named - [ "#{area}/#{slug}" ]).map { |ref| "the plan names another plan's folder (#{ref}), which is not sealed" }
+  end
+
+  def refresh_command(area, slug) = "/cf:plan --refresh #{area}/#{slug}"
+
+  def needs_refresh!(area, slug, lines)
+    raise Stop.new('needs_refresh', 'workflow.js cannot run from a sealed copy',
+                   fix: refresh_command(area, slug), lines:)
+  end
+
+  # Step 2 to 4 of a landing, inside the store lock.
+  def record_landing(plan, host:, session:)
+    record = read_record(plan.area, plan.slug, host:, session:)
+    if record&.dig('origin', 'kind') == 'import'
+      raise Stop.new('imported', 'This plan was imported.',
+                     fix: "approve it with: #{approve_command(plan.area, plan.slug, host:, session:)}")
+    end
+
+    store.seal(plan.snapshot)
+    why = unapproved_reason(plan, record, host:, session:)
+    fields = { started: nil, landing: session && { digest: plan.snapshot.digest, session: } }
+    fields[:approval] = approval_of(plan, how: 'landed', host:, session:) unless why
+    data = store.write_record(plan.area, plan.slug, **fields)
+    approved = approved?(plan.with(record: data))
+    [ approved, (why unless approved) ]
+  rescue PlanLayout::Refused => e
+    raise refusal(e)
+  end
+
+  def unapproved_reason(plan, record, host:, session:)
+    return 'no_session' unless session
+    return 'not_begun' unless record&.dig('started', 'session') == session
+    return 'judged' if PlanLayout.judged?(plan.files.fetch('plan.md'))
+
+    'away' unless active?(host, session)
+  end
+
+  # A state that cannot be read counts as away.
+  def active?(host, session)
+    CfState.new(host:, project: Dir.pwd, session_id: session).read['availability'] != 'away'
+  rescue JSON::ParserError, SystemCallError
+    false
+  end
+
+  # A new output folder for one run, with what was launched beside it.
+  def start_run(plan, session:, started_by:)
+    runs = File.join(CtxPaths.expected_home, '.claude', 'cf', 'plan-runs', plan.area, plan.slug, 'runs')
+    FileUtils.mkdir_p(runs, mode: 0o700)
+    at = @clock.call.utc
+    begin
+      run = "#{at.strftime('%Y%m%dT%H%M%SZ')}-#{plan.snapshot.digest[0, 8]}-#{@suffix.call}"
+      Dir.mkdir(File.join(runs, run), 0o700)
+    rescue Errno::EEXIST
+      retry
+    end
+    body = { digest: plan.snapshot.digest, session:, at: at.iso8601, started_by: }
+    File.open(File.join(runs, "#{run}.json"), File::WRONLY | File::CREAT | File::EXCL, 0o600) do |file|
+      file.write("#{JSON.generate(body)}\n")
+    end
+    [ run, File.join(runs, run) ]
+  end
+
+  # Everything in the folder that cf:brainstorm did not write. Dot names are
+  # skipped; a link or a special file counts.
+  def not_brainstorm(dir)
+    extra = []
+    pending = [ ''.b ]
+    until pending.empty?
+      prefix = pending.pop
+      Dir.children(File.join(dir.b, prefix), encoding: Encoding::BINARY).each do |name|
+        next if name.start_with?('.')
+
+        rel = "#{prefix}#{name}"
+        stat = File.lstat(File.join(dir.b, rel))
+        next pending << "#{rel}/" if stat.directory?
+
+        shown = PlanLayout.utf8(rel)
+        extra << self.class.clean(shown) unless stat.file? && BRAINSTORM.match?(shown)
+      end
+    end
+    extra.sort
   end
 
   def found!(dir)
@@ -159,13 +328,18 @@ class PlanRun
                    fix: 'use the handoff cf:drive thorough printed')
   end
 
-  def complete!(dir, snapshot)
+  # The one place that tells "needs a refresh" from "incomplete": a plan whose
+  # only failure is the resource gate is fixed by a refresh.
+  def complete!(area, slug, dir, snapshot, files)
     paths = %w[goal.md plan.md workflow.js].map { |name| File.join(snapshot.path, name) }
     result = PlanCheck.run(*paths)
     return if result.ok?
 
     lines = result.lines.map { |line| self.class.clean(line.gsub(snapshot.path, tilde(dir)), SHOWN_LINE) }
-    incomplete!(lines)
+    incomplete!(lines) unless PlanCheck.run(*paths, gate: false).ok?
+
+    contract = PlanLayout.workflow_problems(files.fetch('workflow.js'), refs: own_refs(area, slug), files: files.keys)
+    needs_refresh!(area, slug, lines.grep(/resource gate/) + contract)
   rescue ArgumentError, EncodingError
     incomplete!([ 'a plan file is not valid UTF-8 text' ])
   end
@@ -311,13 +485,16 @@ class PlanRun
     store.with_lock do
       read_record(plan.area, plan.slug, host:, session:)
       store.seal(plan.snapshot)
-      store.write_record(plan.area, plan.slug, landing: nil, started: nil, approval: {
-        layout: PlanLayout::LAYOUT, digest: plan.snapshot.digest, files: PlanLayout.shas(plan.files),
-        how: 'terminal', at: store.now, host: host, session: session
-      })
+      store.write_record(plan.area, plan.slug, landing: nil, started: nil,
+                                               approval: approval_of(plan, how: 'terminal', host:, session:))
     end
   rescue PlanLayout::Refused => e
     raise refusal(e)
+  end
+
+  def approval_of(plan, how:, host:, session:)
+    { layout: PlanLayout::LAYOUT, digest: plan.snapshot.digest, files: PlanLayout.shas(plan.files),
+      how:, at: store.now, host:, session: }
   end
 
   def tilde(path) = PlanPaths.tildeize(path)
@@ -325,7 +502,7 @@ class PlanRun
   # Arguments, exit codes and printing: 0 done, 1 refused, 2 wrong usage,
   # 3 needs a yes.
   module CLI
-    VERBS = %w[check approve].freeze
+    VERBS = %w[check approve begin land].freeze
     FLAGS = %w[--host --session].freeze
 
     class Usage < StandardError; end
@@ -335,10 +512,10 @@ class PlanRun
       runner = PlanRun.new(**deps)
       return approve(runner, area, slug, flags, out:, stdin:, env:, parents:) if verb == 'approve'
 
-      check(runner, area, slug, flags, out:, env:)
+      report(runner, verb, area, slug, flags, out:, env:)
     rescue Usage => e
       out.puts(JSON.generate('error' => e.message))
-      err.puts('usage: cf plan check|approve <area>/<slug> [--host HOST --session ID]')
+      err.puts('usage: cf plan check|approve|begin|land <area>/<slug> [--host HOST --session ID]')
       2
     end
 
@@ -374,14 +551,16 @@ class PlanRun
       parts
     end
 
-    def self.check(runner, area, slug, flags, out:, env:)
+    # The verbs that answer with one JSON object.
+    def self.report(runner, verb, area, slug, flags, out:, env:)
       from_env = env['CLAUDE_CODE_SESSION_ID'].to_s
       from_env = nil if from_env.empty?
       session = flags['session'] || from_env
       host = flags['host'] || (from_env && 'claude')
       raise Usage, 'host_required' if session && !host
 
-      code, body = runner.check(area, slug, host:, session:)
+      method = verb == 'begin' ? :begin_plan : verb.to_sym
+      code, body = runner.public_send(method, area, slug, host:, session:)
       out.puts(JSON.generate(body))
       code
     rescue Stop => e

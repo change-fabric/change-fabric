@@ -2,6 +2,7 @@
 
 require_relative "test_helpers"
 require_relative "#{File.expand_path('../scripts', __dir__)}/plan_layout"
+require_relative "support/rendered_workflow"
 
 class PlanLayoutTest < Minitest::Test
   LISTED = %w[plan.md goal.md workflow.js story.json story/a.json diagrams/a.svg diagrams/b/c.svg
@@ -156,5 +157,75 @@ class PlanLayoutTest < Minitest::Test
     text = "const x = { title: \"no\" }\nexport const meta = {\n  phases: [ { title: \"One\" }, { title: \"Two\" } ],\n}\n" \
            "const y = { title: \"no\" }\n"
     assert_equal %w[One Two], PlanLayout.phase_titles(text)
+  end
+  def template
+    File.read(RenderedWorkflow.path(File.expand_path("../skills/plan/reference/workflow-template.js", __dir__)))
+  end
+
+  def problems(text, refs: [ "area/slug" ], files: [ "plan.md" ])
+    PlanLayout.workflow_problems(text, refs: refs, files: files)
+  end
+
+  def without(text, line)
+    assert_includes text, line
+    text.sub(line, "")
+  end
+
+  def test_the_template_follows_the_contract_and_each_part_is_required
+    assert_empty problems(template)
+    PlanLayout::CONTRACT_LINES.each do |line|
+      refute_empty problems(without(template, line)), line
+      refute_empty problems(template.sub(line, "// #{line}")), "commented out: #{line}"
+    end
+    [ "pathRule() +", "MERGE_LINE +", PlanLayout::NO_MERGE, "const INPUTS = {}" ].each do |part|
+      refute_empty problems(without(template, part)), part
+    end
+  end
+
+  def test_a_workflow_may_not_name_its_own_plan
+    [ "area/slug", "sender/old-name" ].each do |ref|
+      text = "#{template}// see ~/plans/#{ref}/notes\n"
+      refute_empty problems(text, refs: [ "area/slug", "sender/old-name" ]), ref
+    end
+    assert_empty problems("#{template}// area/slug-two\n")
+  end
+
+  def test_inputs_must_be_strict_json_naming_sealed_files
+    with = ->(value) { template.sub("const INPUTS = {}", "const INPUTS = #{value}") }
+    files = [ "inputs/a.sh", "plan.md" ]
+    assert_empty problems(with.call(%({\n  "tools/a.sh": "inputs/a.sh"\n})), files: files)
+    [ %({"a.sh": "plan.md"}), %({"a.sh": "inputs/gone.sh"}), %({"../a.sh": "inputs/a.sh"}),
+      %({'a.sh': 'inputs/a.sh'}), %({"a.sh": "inputs/a.sh",}), %({ /* c */ }), %({"a.sh": 1}) ].each do |value|
+      refute_empty problems(with.call(value), files: files), value
+    end
+  end
+
+  def test_only_is_trusted_for_the_template_shape_and_nothing_hand_written
+    assert PlanLayout.only_supported?(template)
+    refute PlanLayout.only_supported?("#{template}phase(\"Extra\")\n")
+    refute PlanLayout.only_supported?(template.sub('{ title: "PHASE TWO TITLE" },', ""))
+    PlanLayout::ONLY_LINES.each { |line| refute PlanLayout.only_supported?(without(template, line)), line }
+    refute PlanLayout.only_supported?(template.sub("for (const spec of PHASES)", "for (const spec of OTHER)"))
+  end
+
+  def test_judged_reads_either_marker_at_the_start_of_a_line
+    heading = "### Judged decisions (unreviewed)"
+    [ "## Judged decisions (unreviewed)", "###### Judged decisions (unreviewed)", "#{heading}\r\n",
+      "Answered by: judge", "  - Answered by: judge (roast)", "- item\n  ```\n  x\n  ```\n#{heading}",
+      "```\nx\n  ```\n#{heading}", "```\n#{heading}", "```\nAnswered by: judge\n```" ].each do |text|
+      assert PlanLayout.judged?("# Plan\n#{text}\n".b), text.inspect
+    end
+    refute PlanLayout.judged?("Use `#{heading}` and `Answered by: judge` for judged entries.\n")
+  end
+
+  def test_outside_files_are_the_named_ones_the_list_leaves_out
+    %w[tools/seed.sh tools/bin notes.md unnamed.sh roast/x.sh .hidden.sh].each { |rel| put(rel, "x\n") }
+    File.chmod(0o755, File.join(@dir, "tools", "bin"))
+    text = "run seed.sh, bin, notes.md, x.sh, .hidden.sh and inputs/run.sh"
+    found = PlanLayout.outside_files(@dir, [ text ], {})
+    assert_equal [ [ "notes.md", false ], [ "tools/bin", true ], [ "tools/seed.sh", true ] ],
+                 found.map { |file| [ file.path, file.script ] }
+    assert_equal [ "notes.md", "tools/bin" ],
+                 PlanLayout.outside_files(@dir, [ text ], { "tools/seed.sh" => "inputs/run.sh" }).map(&:path)
   end
 end
