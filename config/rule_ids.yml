@@ -115,6 +115,10 @@ rules:
     hook: skill_inject
     event: PostToolUse
     kind: inject
+  plan_yes_record/run:
+    hook: plan_yes_record
+    event: PostToolUse
+    kind: service
   secret_ack/run:
     hook: secret_ack
     event: PostToolUse
