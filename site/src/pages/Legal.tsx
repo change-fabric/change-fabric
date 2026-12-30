@@ -57,8 +57,9 @@ export function Privacy() {
         Change Fabric is responsible for this website and for anything sent to a service we run.
         Each copy of moose is run by an operator: the person or organization that installed it. The
         operator, not Change Fabric, controls the data in that copy and answers requests about it.
-        An operator may link to this policy to describe an unmodified copy of moose, and must
-        publish their own terms for anything they change or add.
+        An operator may link to this policy to describe an unmodified copy of moose. The link does not
+        replace their own duties: they must still tell their users who they are, how to reach them,
+        where the copy is hosted, and anything they changed, added or set differently.
       </p>
 
       <h2>This website</h2>
@@ -104,26 +105,31 @@ export function Privacy() {
         </li>
         <li>
           the encrypted content of approval requests, such as an email you were asked to approve,
-          for 90 days, and a record of the decision for one year;
+          for 90 days, and a record of the decision for one year. An operator can raise these to one
+          year and two years;
         </li>
         <li>an activity log without message bodies, which can include recipients, for 90 days;</li>
         <li>attachments you ask it to fetch, for about an hour.</li>
       </ul>
       <p>
-        An operator can change how long approvals are kept. Expired records can take a few days to
-        disappear, and database backups can last up to 35 days.
+        Expired records can take a few days to disappear. Database backups
+        hold account details, contacts and the activity log for up to 35 days. Approval requests and
+        attachments are not in those backups.
       </p>
       <h3>Google user data</h3>
       <p>
-        moose uses data from Google APIs only to provide the features you ask for. Its use and
-        transfer of that data must follow the{" "}
+        moose is built to use data from Google APIs only for the features you ask for. Its use and
+        transfer of information received from Google APIs will adhere to the{" "}
         <a href={GOOGLE_POLICY_URL}>Google API Services User Data Policy</a>, including the Limited
-        Use requirements. It is not sold, used for advertising, or used by Change Fabric or the
-        operator to train general AI models.
+        Use requirements. Those requirements bar selling the data, using it for advertising, and
+        using it to train general AI models. Every operator who connects moose to Google must follow
+        them. Change Fabric cannot see how an independent operator runs their copy, so connect your
+        account only to one you trust.
       </p>
       <h3>Disconnecting and deleting</h3>
       <p>
-        Disconnecting an account in moose deletes its stored credentials. You can also remove access
+        Disconnecting an account in moose deletes its active stored credentials. Encrypted copies can
+        remain in backups for up to 35 days, so also remove access
         at the provider, for example in your{" "}
         <a href="https://myaccount.google.com/connections">Google Account connections</a>. To have
         other stored records deleted, ask the operator of the copy you use.
@@ -169,7 +175,8 @@ export function Terms() {
       <h2>Copies of moose run by others</h2>
       <p>
         Anyone can run moose. The person or organization running a copy is its operator, and is
-        responsible for running it, for who can use it, and for the data in it. Change Fabric does
+        responsible for running it, for who can use it, for the data in it, and for telling its
+        users who they are and how to reach them. Change Fabric does
         not run, monitor or support those copies, and is not a party to an operator's arrangement
         with its users. An operator may link to these terms for an unmodified copy of moose.
       </p>
