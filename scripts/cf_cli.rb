@@ -62,6 +62,11 @@ class CfCli
 
   def self.run(argv, io: $stdout, home: Dir.home)
     command = argv.shift
+    # Before the option parser, which would reject the plan verbs' own flags.
+    if command == 'plan'
+      require_relative 'plan_run'
+      return PlanRun::CLI.run(argv, out: io)
+    end
     options = { host: 'codex', surface: 'cli', project: Dir.pwd }
     parser = OptionParser.new do |flags|
       flags.on('--host HOST', SkillCompiler::HOSTS) { |value| options[:host] = value }
@@ -119,7 +124,7 @@ class CfCli
       io.puts JSON.pretty_generate('applied' => !!options[:apply], 'files' => plan, 'state' => 'preserved',
         'note' => 'Modified and user-owned files are preserved. Use --apply to remove unchanged managed outputs and native hooks.')
     else
-      raise ArgumentError, 'Usage: cf doctor [--host HOST] [--json] | mode --session ID [--mode MODE] | uninstall [--apply]'
+      raise ArgumentError, 'Usage: cf doctor [--host HOST] [--json] | mode --session ID [--mode MODE] | uninstall [--apply] | plan VERB'
     end
     0
   rescue OptionParser::ParseError, ArgumentError, JSON::ParserError => e

@@ -41,8 +41,8 @@ Wired by `install.rb` per lifecycle event (Claude Code names shown):
 | Event | Scripts |
 | --- | --- |
 | SessionStart | `skill_detect.rb`, `ctx_session_start.rb`, `doctrine_digest.rb`, `secret_alert_poll.rb`, `pulse_stamp.rb`, `supervisor_wait.rb` (claude only) |
-| PreToolUse | `secrets_read_guard.rb`, `force_push_guard.rb`, `client_name_guard.rb`, `slop_remind.rb`, `review_gate.rb`, `noreply_guard.rb`, `docker_doctrine_guard.rb`, `change_merge_guard.rb`, `change_tag_guard.rb`, `change_stale_remind.rb`, `approval_watch_remind.rb`, `presence_probe.rb`, `prod_approval_guard.rb`, `model_role_guard.rb`, `resource_floor_guard.rb`, `glyph_guard.rb`, `pulse_stamp.rb` |
-| PostToolUse | `skill_inject.rb`, `secret_ack.rb`, `change_post_merge_check.rb`, `pulse_stamp.rb`, `supervisor_wait.rb` (claude only) |
+| PreToolUse | `secrets_read_guard.rb`, `force_push_guard.rb`, `client_name_guard.rb`, `slop_remind.rb`, `review_gate.rb`, `noreply_guard.rb`, `docker_doctrine_guard.rb`, `change_merge_guard.rb`, `change_tag_guard.rb`, `change_stale_remind.rb`, `approval_watch_remind.rb`, `presence_probe.rb`, `prod_approval_guard.rb`, `model_role_guard.rb`, `resource_floor_guard.rb`, `glyph_guard.rb`, `plan_yes_record.rb`, `pulse_stamp.rb` |
+| PostToolUse | `skill_inject.rb`, `secret_ack.rb`, `change_post_merge_check.rb`, `plan_yes_record.rb`, `pulse_stamp.rb`, `supervisor_wait.rb` (claude only) |
 | UserPromptSubmit | `key_paste_guard.rb`, `prune_remind.rb`, `inbox_prompt_hook.rb`, `pulse_stamp.rb`, `supervisor_wait.rb` (claude only) |
 | SessionEnd | `telemetry_emit.rb`, `inbox_session_end.rb` |
 | Stop | `skill_review.rb`, `doctrine_review_surface.rb`, `pulse_stamp.rb`, `supervisor_wait.rb` (claude only) |

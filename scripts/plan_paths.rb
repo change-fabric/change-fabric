@@ -3,8 +3,8 @@
 
 require 'json'
 require 'fileutils'
-require_relative 'shell_git'
 require_relative 'ctx_paths'
+require_relative 'sensitive_terms'
 
 # Resolves where a cf:plan planning pair belongs on disk: which area, which
 # slug, and the absolute plan.md/goal.md paths under the configured plans
@@ -36,14 +36,15 @@ module PlanPaths
   # leading and trailing hyphens.
   def self.slugify(text) = text.to_s.downcase.gsub(/[^a-z0-9]+/, '-').gsub(/-+/, '-').gsub(/\A-|-\z/, '')
 
-  # The git toplevel basename when cwd is inside a work tree, else the cwd
-  # basename, slugified. Returns nil at the home directory or the filesystem
+  # The main checkout's basename when cwd is inside a work tree (a linked
+  # worktree names its repository, not its own folder), else the cwd basename,
+  # slugified. Returns nil at the home directory or the filesystem
   # root, where inventing an area name would be a guess rather than an
   # inference, so the skill asks instead.
   def self.infer_area(cwd:)
     return nil if bare_root?(cwd)
 
-    toplevel = ShellGit.run(cwd, 'rev-parse', '--show-toplevel')
+    toplevel = SensitiveTerms.git_root(cwd)
     name = File.basename(toplevel || cwd)
     slug = slugify(name)
     slug.empty? ? nil : slug
