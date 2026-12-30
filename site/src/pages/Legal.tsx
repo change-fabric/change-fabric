@@ -83,7 +83,12 @@ export function Privacy() {
         </li>
         <li>read files shared with it in Google Drive.</li>
       </ul>
-      <p>A calendar-only connection does not request access to email.</p>
+      <p>
+        Google's sign-in may ask for email and calendar access together. You can untick either one.
+        If you untick email, or the account has no Gmail, moose connects only the calendar. If you
+        allow email on an account with no Gmail, the saved sign-in includes that permission, but
+        moose does not use it.
+      </p>
       <h3>Who receives it</h3>
       <p>
         moose returns the requested content to the assistant or app that you signed in. That app,
