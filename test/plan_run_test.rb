@@ -6,7 +6,8 @@ require_relative "#{File.expand_path('../scripts', __dir__)}/plan_run"
 require_relative "support/rendered_workflow"
 require "open3"
 
-class PlanRunTest < Minitest::Test
+# A saved plan in a temporary home, and the verbs the tests below run on it.
+module PlanRunFixture
   include SkillTempHome
 
   CODE = "K7QF2M"
@@ -77,6 +78,35 @@ class PlanRunTest < Minitest::Test
   end
 
   def approve(*flags, **options) = cli("approve", REF, *flags, **options)
+
+  PR = "https://github.com/acme/widgets/pull/7"
+
+  def session(id) = { "CLAUDE_CODE_SESSION_ID" => id }
+
+  def scratch = File.join(@home, "scratch").tap { |dir| FileUtils.mkdir_p(dir) }
+
+  def stage(*flags, id: "s1", out: scratch)
+    status, text = cli("stage", REF, "--out", out, *flags, env: id ? session(id) : {})
+    [ status, JSON.parse(text) ]
+  end
+
+  def staged(*flags, **options)
+    status, body = stage(*flags, **options)
+    assert_equal 0, status, body.inspect
+    body
+  end
+
+  def run_folder = File.join(@home, ".claude", "cf", "plan-runs", "area", "example")
+
+  def note(run) = JSON.parse(File.read(File.join(run_folder, "runs", "#{run}.json")))
+
+  def approved_plan
+    assert_equal 0, approve[0]
+  end
+end
+
+class PlanRunTest < Minitest::Test
+  include PlanRunFixture
 
   def store = PlanSeal.new
 
@@ -379,8 +409,6 @@ class PlanRunTest < Minitest::Test
     assert_equal 2, status
     assert_equal "unknown_flag", JSON.parse(io.string.lines.first)["error"]
   end
-  def session(id) = { "CLAUDE_CODE_SESSION_ID" => id }
-
   def plan_verb(verb, id)
     status, out = cli(verb, REF, env: id ? session(id) : {})
     [ status, JSON.parse(out) ]
@@ -680,14 +708,14 @@ class PlanRunTest < Minitest::Test
     refused(begin_plan, "link")
   end
 
-  def run_template(args, template: RenderedWorkflow.path(TEMPLATE))
+  def run_template(args, template: RenderedWorkflow.path(TEMPLATE), answers: {})
     path = File.join(@home, "fixture.json")
     results = { "gate: Phase 0#1" => { "ok" => true }, "gate: start of PHASE ONE TITLE#1" => { "ok" => true },
                 "gate: start of PHASE TWO TITLE#1" => { "ok" => true } }
     [ "PHASE ONE TITLE#1", "PHASE TWO TITLE#1", "Verify#1" ].each do |key|
       results[key] = { "landed" => true, "files" => [], "verification" => "ok" }
     end
-    File.write(path, JSON.generate("args" => args, "results" => results))
+    File.write(path, JSON.generate("args" => args, "results" => results.merge(answers)))
     out, status = Open3.capture2("node", HARNESS, template, "--fixture", path)
     assert status.success?, out
     JSON.parse(out)
@@ -722,18 +750,6 @@ class PlanRunTest < Minitest::Test
       assert_equal [ [], "no-plan-path" ], [ body["calls"], body.dig("result", "stopped") ]
     end
   end
-  def scratch = File.join(@home, "scratch").tap { |dir| FileUtils.mkdir_p(dir) }
-
-  def stage(*flags, id: "s1", out: scratch)
-    status, text = cli("stage", REF, "--out", out, *flags, env: id ? session(id) : {})
-    [ status, JSON.parse(text) ]
-  end
-
-  def staged(*flags, **options)
-    status, body = stage(*flags, **options)
-    assert_equal 0, status, body.inspect
-    body
-  end
 
   def finish(run)
     status, text = cli("finish", REF, "--run", run)
@@ -746,17 +762,11 @@ class PlanRunTest < Minitest::Test
 
   def runs = Dir.glob(File.join(run_folder, "runs", "*.json")).sort
 
-  def note(run) = JSON.parse(File.read(File.join(run_folder, "runs", "#{run}.json")))
-
   def staged_files = Dir.glob(File.join(scratch, "**", "workflow.js"))
 
   def nothing_staged
     assert_empty runs
     assert_empty staged_files
-  end
-
-  def approved_plan
-    assert_equal 0, approve[0]
   end
 
   # Lands as cf:plan does at step 8, with a judged plan so nothing is approved.
@@ -785,7 +795,8 @@ class PlanRunTest < Minitest::Test
     assert_equal 0o400, File.stat(body["scriptPath"]).mode & 0o777
     assert_equal({ "planPath" => "~/.claude/cf/sealed-plans/#{digest}/plan.md",
                    "outDir" => "~/.claude/cf/plan-runs/area/example/runs/#{body['run']}",
-                   "liveDirs" => [ "~/.claude/cf/plans/area/example" ], "pulseSession" => "s1" }, body["args"])
+                   "liveDirs" => [ "~/.claude/cf/plans/area/example" ], "pulseSession" => "s1",
+                   "planRef" => REF }, body["args"])
     out_dir = expand(body["args"]["outDir"])
     assert_empty Dir.children(out_dir)
     assert_equal 0o700, File.stat(out_dir).mode & 0o777
@@ -1148,6 +1159,45 @@ class PlanRunTest < Minitest::Test
   OLD_WORKFLOW = WORKFLOW.sub('const PLAN_PATH = typeof input.planPath === "string" ? input.planPath : ""',
                               'const PLAN_PATH = "~/.claude/cf/plans/area/example/plan.md"')
 
+  def test_each_phase_prompt_carries_its_line_only_with_a_ref_and_a_number
+    skip "node not available" unless system("node", "--version", out: File::NULL, err: File::NULL)
+
+    args = { "planPath" => "~/s/plan.md", "outDir" => "~/out", "planRef" => REF }
+    text = File.read(RenderedWorkflow.path(TEMPLATE))
+    renumbered = File.join(@home, "renumbered.js")
+    File.write(renumbered, text.sub("planPhase: 1,", "planPhase: 4,").sub("planPhase: 2,", "planPhase: 7,"))
+    prompts = run_template(args, template: renumbered)["prompts"]
+    { "PHASE ONE TITLE#1" => 4, "PHASE TWO TITLE#1" => 7 }.each do |key, number|
+      assert_equal "#{REF}#Phase #{number}", PlanPhaseTrailer.parse(prompts[key]), key
+      assert_includes prompts[key], "its description must end with exactly this line, on its own:"
+      assert_includes prompts[key], "Keep the line whenever you edit the description."
+    end
+    assert_nil PlanPhaseTrailer.parse(prompts["Verify#1"])
+
+    unnumbered = File.join(@home, "unnumbered.js")
+    File.write(unnumbered, text.gsub(/^ +planPhase: \d+,\n/, ""))
+    zero = File.join(@home, "zero.js")
+    File.write(zero, text.gsub(/planPhase: \d+,/, "planPhase: 0,"))
+    bodies = [ run_template(args.except("planRef")), run_template(args, template: unnumbered),
+               run_template(args, template: zero) ]
+    bodies.last.dig("result", "phases").each { |row| refute row.key?("planPhase"), "finish takes no phase 0" }
+    bodies.each do |body|
+      assert_equal 3, body["prompts"].count { |key, _| !key.start_with?("gate:") }
+      body["prompts"].each_value { |prompt| refute_includes prompt, "Plan-Phase" }
+    end
+  end
+
+  def test_the_result_pairs_each_phase_number_with_its_pull_request
+    skip "node not available" unless system("node", "--version", out: File::NULL, err: File::NULL)
+
+    own = { "landed" => true, "files" => [], "verification" => "ok", "pr" => PR, "planPhase" => 99 }
+    body = run_template({ "planPath" => "~/s/plan.md", "outDir" => "~/out" },
+                        answers: { "PHASE ONE TITLE#1" => own, "PHASE TWO TITLE#1" => own })
+    assert_equal [ [ 1, PR ], [ 2, PR ] ], body.dig("result", "phases").map { |row| row.values_at("planPhase", "pr") }
+    assert_includes body["prompts"]["PHASE ONE TITLE#1"], "return its URL as pr"
+    assert_match(/^const PHASE_SCHEMA = \{.*?^    pr: \{ type: "string" \}.*?^\}/m, File.read(TEMPLATE))
+  end
+
   def old_plan(workflow = OLD_WORKFLOW) = put("workflow.js", workflow)
 
   def refresh(verb, *paths, env: {})
@@ -1161,8 +1211,6 @@ class PlanRunTest < Minitest::Test
     assert_equal [ 0, true ], [ status, body["needed"] ], body.inspect
     body
   end
-
-  def run_folder = File.join(@home, ".claude", "cf", "plan-runs", "area", "example")
 
   def backups = Dir.glob(File.join(run_folder, "backups", "*")).sort
 
@@ -1395,5 +1443,211 @@ class PlanRunTest < Minitest::Test
     status, body = refresh("begin")
     refused([ status, body ], "incomplete")
     assert_equal [ "visuals: deferred needs a reason (visuals deferred: <reason>)" ], body["lines"]
+  end
+end
+
+# The Plan-Phase lines `finish` checks, with a stubbed `gh`.
+class PlanRunPhaseLinesTest < Minitest::Test
+  include PlanRunFixture
+
+  # A `gh` first on PATH that logs each call and answers from a file: a view by
+  # URL, a list by the folder it runs in. Anything it was not given fails.
+  FAKE_GH = <<~SCRIPT
+    require "json"
+    home = File.dirname(__dir__)
+    File.open(File.join(home, "gh.log"), "a") { |log| log.puts(JSON.generate([ Dir.pwd, *ARGV ])) }
+    answers = JSON.parse(File.read(File.join(home, "gh.json")))
+    answer = answers[ARGV[1] == "view" ? ARGV[2] : File.basename(Dir.pwd)]
+    exit 1 unless answer
+    abort "asked for another repository" if ENV["GH_REPO"]
+    abort "may prompt" unless ENV["GH_PROMPT_DISABLED"] == "1"
+    if answer.is_a?(Hash) && answer["raw"]
+      print answer["raw"]
+      sleep answer.fetch("sleep", 0)
+      exit answer.fetch("exit", 0)
+    end
+    puts JSON.generate(answer)
+  SCRIPT
+
+  def with_gh(answers)
+    bin = File.join(@home, "bin")
+    FileUtils.mkdir_p(bin)
+    File.write(File.join(bin, "gh"), "#!#{RbConfig.ruby}\n#{FAKE_GH}")
+    File.chmod(0o755, File.join(bin, "gh"))
+    File.write(File.join(@home, "gh.json"), JSON.generate(answers))
+    before = ENV.fetch("PATH")
+    ENV["PATH"] = [ bin, before ].join(File::PATH_SEPARATOR)
+    yield
+  ensure
+    ENV["PATH"] = before if before
+  end
+
+  def gh_calls
+    log = File.join(@home, "gh.log")
+    File.exist?(log) ? File.readlines(log).map { |line| JSON.parse(line) } : []
+  end
+
+  def pull(number, body, created: @now + 60)
+    { "number" => number, "url" => PR.sub(/7\z/, number.to_s), "title" => "Change #{number}", "body" => body,
+      "createdAt" => created.utc.iso8601 }
+  end
+
+  def finished(run, *flags)
+    status, text = cli("finish", REF, "--run", run, *flags)
+    [ status, JSON.parse(text) ]
+  end
+
+  def test_finish_reports_a_reported_pull_request_whose_line_is_not_its_phases
+    approved_plan
+    run = staged["run"]
+    bodies = [ "Plan-Phase: #{REF}#Phase 1", "no line here", "Plan-Phase: #{REF}#Phase Two",
+               "Plan-Phase: area/other#Phase 2", "Done.\n\nPlan-Phase: #{REF}#Phase 2" ]
+    pulls = bodies.each_with_index.map { |text, index| pull(index + 1, text) }
+    with_gh(pulls.to_h { |pr| [ pr["url"], pr ] }) do
+      status, body = finished(run, *pulls.flat_map { |pr| [ "--pr", "2=#{pr['url']}" ] })
+      assert_equal 0, status, body.inspect
+      wrong = body.dig("phase_lines", "wrong")
+      assert_equal(pulls.first(4).map { |pr| pr["url"] }, wrong.map { |row| row["pr"] })
+      assert_equal [ "#{REF}#Phase 1", nil, nil, "area/other#Phase 2" ], wrong.map { |row| row["found"] }
+      assert_equal [ "Plan-Phase: #{REF}#Phase 2" ], wrong.map { |row| row["line"] }.uniq
+      assert_equal 4, body["warnings"].grep(/must end with: Plan-Phase: #{REF}#Phase 2/).size
+    end
+    assert_equal [ %w[pr view] ], gh_calls.map { |call| call[1, 2] }.uniq, "nothing is ever edited"
+  end
+
+  def test_finish_refuses_a_malformed_pull_request_before_calling_anything
+    approved_plan
+    run = staged["run"]
+    with_gh({}) do
+      [ PR, "0=#{PR}", "two=#{PR}", "2=http://github.com/a/b/pull/1", "2=#{PR}/files", "2=7" ].each do |pair|
+        status, body = finished(run, "--pr", "1=#{PR}", "--pr", pair)
+        assert_equal [ 2, "bad_pr" ], [ status, body["error"] ], pair
+      end
+    end
+    assert_empty gh_calls
+    refute note(run)["finished"]
+  end
+
+  def test_finish_lists_pull_requests_nobody_reported_without_offering_a_line
+    approved_plan
+    run = staged["run"]
+    named = pull(1, "Plan-Phase: #{REF}#Phase 1")
+    rows = [ named, pull(2, "nothing"), pull(3, "Plan-Phase: area/other#Phase 1"),
+             pull(4, "Plan-Phase: #{REF}#Phase 3"), pull(5, "old", created: @now - 3600) ]
+    repo = File.join(@home, "widgets")
+    FileUtils.mkdir_p(repo)
+    with_gh({ named["url"] => named, "widgets" => rows }) do
+      status, body = finished(run, "--pr", "1=#{named['url']}", "--repo", repo)
+      assert_equal 0, status, body.inspect
+      lines = body["phase_lines"]
+      assert_equal [ [], [] ], lines.values_at("wrong", "unchecked")
+      assert_equal [ [ rows[1]["url"], "unknown", "no valid Plan-Phase line" ],
+                     [ rows[2]["url"], "unknown", "another plan's ref" ],
+                     [ rows[3]["url"], "unknown", "this plan's ref, number not checked" ] ],
+                   lines["unreported"].map { |row| row.values_at("pr", "phase", "mark") }
+      refute_includes JSON.generate(body), "Plan-Phase: #{REF}"
+      assert_equal 3, body["warnings"].grep(/opened while the run was going; may not belong to it/).size
+    end
+    listed = gh_calls.last
+    assert_equal File.realpath(repo), File.realpath(listed.first)
+    assert_equal %w[pr list --author @me --state all --limit 100 --json number,url,title,body,createdAt], listed.drop(1)
+  end
+
+  def test_a_pull_request_that_landed_two_phases_may_name_either
+    approved_plan
+    run = staged["run"]
+    both = pull(1, "Plan-Phase: #{REF}#Phase 3")
+    with_gh({ both["url"] => both }) do
+      flags = %w[2 3].flat_map { |phase| [ "--pr", "#{phase}=#{both['url']}" ] }
+      assert_empty finished(run, *flags)[1].dig("phase_lines", "wrong")
+      assert_equal 1, gh_calls.size
+      wrong = finished(run, "--pr", "1=#{both['url']}", *flags.first(2))[1].dig("phase_lines", "wrong")
+      assert_equal [ "Plan-Phase: #{REF}#Phase 1" ], wrong.map { |row| row["line"] }
+    end
+  end
+
+  def test_a_pull_request_is_listed_once_whatever_its_case_or_folder
+    approved_plan
+    run = staged["run"]
+    named, failed, other = [ 1, 2, 3 ].map { |number| pull(number, "x") }
+    shouted = named["url"].sub("acme/widgets", "Acme/Widgets")
+    moved = named.merge("url" => named["url"].sub("widgets", "renamed"))
+    repo = File.join(@home, "widgets")
+    [ repo, File.join(@home, "worktree") ].each { |dir| FileUtils.mkdir_p(dir) }
+    rows = [ named, failed.merge("url" => failed["url"].sub("acme", "Acme")), other, moved ]
+    with_gh({ shouted => moved, "widgets" => rows, "worktree" => rows }) do
+      body = finished(run, "--pr", "1=#{shouted}", "--pr", "2=#{failed['url']}", "--repo", repo,
+                      "--repo", "~/worktree")[1]
+      assert_equal [ other["url"] ], body.dig("phase_lines", "unreported").map { |row| row["pr"] }
+      assert_equal [ failed["url"] ], body.dig("phase_lines", "unchecked")
+      assert_equal 2, gh_calls.count { |call| call[2] == "list" }
+    end
+  end
+
+  def test_text_from_a_pull_request_is_reported_without_control_characters
+    approved_plan
+    run = staged["run"]
+    rude = "Fix\e[2J \u202Eit"
+    repo = File.join(@home, "widgets")
+    FileUtils.mkdir_p(repo)
+    listed = pull(2, "x")
+    listed.update("title" => rude, "url" => "#{listed['url']}\e[2J")
+    with_gh({ PR => pull(7, "x").update("title" => rude), "widgets" => [ listed ] }) do
+      lines = finished(run, "--pr", "1=#{PR}", "--repo", repo)[1]["phase_lines"]
+      rows = lines["wrong"] + lines["unreported"]
+      assert_equal [ "Fix[2J it" ] * 2, rows.map { |row| row["title"] }
+      refute_match(/[\p{Cc}\p{Cf}]/, rows.flat_map(&:values).compact.join)
+    end
+  end
+
+  def test_an_answer_that_failed_or_cannot_be_read_is_not_used
+    approved_plan
+    run = staged["run"]
+    good = JSON.generate(pull(7, "Plan-Phase: #{REF}#Phase 1"))
+    repo = File.join(@home, "widgets")
+    FileUtils.mkdir_p(repo)
+    rows = [ {}, pull(8, "x").merge("url" => nil), 7 ]
+    [ { "raw" => good, "exit" => 1 }, { "raw" => "not json" } ].product(rows).each do |answer, row|
+      with_gh({ PR => answer, "widgets" => [ row ] }) do
+        lines = finished(run, "--pr", "1=#{PR}", "--repo", repo)[1]["phase_lines"]
+        assert_equal [ [], [], [ PR, repo ] ], lines.values_at("wrong", "unreported", "unchecked")
+      end
+    end
+  end
+
+  def test_the_search_ignores_an_inherited_gh_repo
+    approved_plan
+    before = ENV.fetch("GH_REPO", nil)
+    ENV["GH_REPO"] = "x/y"
+    with_gh({ PR => pull(7, "Plan-Phase: #{REF}#Phase 1") }) do
+      assert_empty finished(staged["run"], "--pr", "1=#{PR}")[1].dig("phase_lines", "unchecked")
+    end
+  ensure
+    ENV["GH_REPO"] = before
+  end
+
+  def test_a_gh_call_that_hangs_is_given_up
+    with_gh({ PR => { "raw" => JSON.generate(pull(7, "x")), "sleep" => 60 } }) do
+      started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      lines = PlanRun::PhaseLines.new(REF, seconds: 1).run([ [ "1", PR ] ], [], since: nil)
+      assert_equal [ PR ], lines[:unchecked]
+      assert_operator Process.clock_gettime(Process::CLOCK_MONOTONIC) - started, :<, 30
+    end
+  end
+
+  def test_finish_says_when_it_could_not_check
+    approved_plan
+    run = staged["run"]
+    full, broken, gone = %w[full broken gone].map { |name| File.join(@home, name) }
+    [ full, broken ].each { |dir| FileUtils.mkdir_p(dir) }
+    page = Array.new(100) { |index| pull(index + 1, "x", created: @now - 3600) }
+    with_gh({ "full" => page }) do
+      status, body = finished(run, "--pr", "2=#{PR}", "--repo", full, "--repo", broken, "--repo", gone)
+      assert_equal 0, status, body.inspect
+      assert_equal [ PR, full, broken, gone ], body.dig("phase_lines", "unchecked")
+      assert_equal 4, body["warnings"].grep(/could not check/).size
+      assert_empty body.dig("phase_lines", "wrong")
+    end
+    refute finished(run)[1].key?("phase_lines"), "nothing asked, nothing claimed"
   end
 end

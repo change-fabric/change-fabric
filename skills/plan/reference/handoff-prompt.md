@@ -55,8 +55,13 @@ mode does not allow, do not do it, and say so.
    `--resume <run>`, so that the run keeps its own output folder. Name the
    phases again with `--only`: a resume without it runs every phase. Never pass
    one run's `outDir` to another.
-7. At the end run `cf plan finish <area>/<slug> --run <run>` and report its
-   warnings.
+7. At the end run `cf plan finish <area>/<slug> --run <run>`, with one
+   `--pr <planPhase>=<pr>` for each result that has both `planPhase` and `pr`,
+   and one `--repo <path>` for each repo the plan touched. Report its warnings,
+   including what it could not check. It never edits a pull request. Correct a
+   `Plan-Phase:` line yourself only on a pull request you passed with `--pr`,
+   and only when the merge mode allows editing it. For any other one it lists,
+   the phase is unknown: report it and leave it.
 
 ## Filling the block
 

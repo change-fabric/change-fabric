@@ -129,6 +129,24 @@ class PlanHandoffPromptTest < Minitest::Test
     assert_includes flat, "cf plan refresh-copy {{ref}}"
   end
 
+  def test_both_workflow_prompts_set_plan_phase_from_the_heading
+    [ "Writing agent", "Refresh agent" ].each do |agent|
+      prompt = RESEARCH[/^## #{agent}.*?```\n(.*?)```/m, 1].to_s.gsub(/\s+/, " ")
+      assert_includes prompt, "`planPhase`", agent
+      assert_includes prompt, "`### Phase N:` heading in plan.md, not its position", agent
+      assert_includes prompt, "Leave it out when plan.md has no such heading for the phase, or its number is 0", agent
+    end
+  end
+
+  def test_the_run_instructions_check_each_reported_pull_request
+    text = run_instructions
+    assert_includes text, "`--pr <planPhase>=<pr>`"
+    assert_includes text, "`--repo <path>`"
+    assert_includes text, "only on a pull request you passed with `--pr`"
+    assert_includes text, "when the merge mode allows editing it"
+    assert_includes text, "For any other one it lists, the phase is unknown: report it and leave it."
+  end
+
   def test_the_skill_refresh_section_finishes_and_never_approves
     section = SKILL[/^## --refresh$.*?(?=^## )/m].to_s.gsub(/\s+/, " ")
     assert_operator section.index("refresh-begin"), :<, section.index("refresh-finish")

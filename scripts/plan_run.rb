@@ -7,6 +7,7 @@ require 'open3'
 require 'rbconfig'
 require 'securerandom'
 require 'shellwords'
+require 'time'
 require_relative 'cf_ruby_path'
 require_relative 'cf_state'
 require_relative 'ctx_paths'
@@ -14,6 +15,7 @@ require_relative 'path_canon'
 require_relative 'plan_check'
 require_relative 'plan_layout'
 require_relative 'plan_paths'
+require_relative 'plan_phase_trailer'
 require_relative 'plan_seal'
 require_relative 'skill_compiler'
 
@@ -325,8 +327,10 @@ class PlanRun
   end
 
   # The after-run check: what differs in the live folder from the listing taken
-  # at the launch.
-  def finish(area, slug, run)
+  # at the launch, and which pull requests lack their Plan-Phase line. `prs` are
+  # [phase number, URL] pairs the phases reported; `repos` are folders to search
+  # for the ones nobody reported. It only reads pull requests.
+  def finish(area, slug, run, prs: [], repos: [])
     note = run_note!(area, slug, run)
     verified!(note['digest'])
     dir = PlanPaths.plan_dir(area, slug)
@@ -336,7 +340,13 @@ class PlanRun
     warnings = changes.flat_map do |how, paths|
       paths.map { |rel| "#{rel} was #{how}: changed while the run was going" }
     end
-    [ 0, { ok: true, ref: "#{area}/#{slug}", run:, digest: note['digest'], live_changes: changes, warnings: } ]
+    body = { ok: true, ref: "#{area}/#{slug}", run:, digest: note['digest'], live_changes: changes, warnings: }
+    unless prs.empty? && repos.empty?
+      check = PhaseLines.new("#{area}/#{slug}")
+      body[:phase_lines] = check.run(prs, repos, since: note['at'])
+      warnings.concat(check.warnings)
+    end
+    [ 0, body ]
   end
 
   # The area's plans, newest plan.md first.
@@ -593,7 +603,7 @@ class PlanRun
     dir = PlanPaths.plan_dir(area, slug)
     run ||= start_run(area, slug, digest, session:, started_by:, live: live_listing(dir))
     args = { planPath: tilde(File.join(sealed, 'plan.md')), outDir: tilde(File.join(runs_folder(area, slug), run)),
-             liveDirs: [ tilde(dir) ], pulseSession: session }
+             liveDirs: [ tilde(dir) ], pulseSession: session, planRef: "#{area}/#{slug}" }
     unless only.empty?
       args[:only] = only
       args[:verify] = true if only.include?('Verify')
@@ -1270,14 +1280,118 @@ class PlanRun
 
   def tilde(path) = PlanPaths.tildeize(path)
 
+  # Which of a run's pull requests carry the right Plan-Phase line. It reads
+  # them with gh and never edits one.
+  class PhaseLines
+    FIELDS = 'number,url,title,body'
+    PAGE = 100
+    # GH_REPO would send a search to another repository than the folder's.
+    ENVIRONMENT = { 'GH_PROMPT_DISABLED' => '1', 'GH_REPO' => nil }.freeze
+
+    attr_reader :warnings
+
+    # `seconds` is the time limit of one gh call.
+    def initialize(ref, seconds: 30)
+      @ref = ref
+      @seconds = seconds
+      @wrong = []
+      @unreported = []
+      @unchecked = []
+      @warnings = []
+    end
+
+    def run(prs, repos, since:)
+      named = prs.group_by { |_, url| url.downcase }.values.flat_map do |pairs|
+        reported(pairs.map(&:first), pairs.first.last)
+      end.map(&:downcase)
+      repos.each { |repo| search(repo, since, named) }
+      { wrong: @wrong, unreported: @unreported, unchecked: @unchecked }
+    end
+
+    private
+
+    # The URLs this pull request goes by, so a search does not repeat it.
+    def reported(phases, url)
+      pr = gh('pr', 'view', url, '--json', FIELDS)
+      unless pr.is_a?(Hash)
+        unchecked(url, "could not check the Plan-Phase line of #{url}")
+        return [ url ]
+      end
+
+      compare(phases, url, PlanPhaseTrailer.parse(pr['body']), pr['title'])
+      [ url, pr['url'].to_s ]
+    end
+
+    # A pull request has one line, so one that landed several phases may name
+    # any of them.
+    def compare(phases, url, found, title)
+      wanted = phases.map { |phase| "#{@ref}#Phase #{phase}" }
+      return if wanted.include?(found)
+
+      found &&= PlanRun.clean(found, SHOWN_LINE)
+      line = PlanPhaseTrailer.line(wanted.first)
+      @wrong << { pr: url, title: PlanRun.clean(title), found:, line: }
+      has = found ? "carries #{found}" : 'has no valid Plan-Phase line'
+      @warnings << "#{url} #{has}; its description must end with: #{line}"
+    end
+
+    def search(repo, since, named)
+      shown = PlanRun.clean(repo, SHOWN_LINE)
+      start = Time.iso8601(since.to_s)
+      rows = gh('pr', 'list', '--author', '@me', '--state', 'all', '--limit', PAGE.to_s,
+                '--json', "#{FIELDS},createdAt", dir: File.expand_path(repo))
+      return unchecked(shown, "could not check all pull requests in #{shown}") unless rows.is_a?(Array)
+
+      rows.each do |pr|
+        next if Time.iso8601(pr['createdAt']) < start || named.include?(pr['url'].downcase)
+
+        named << pr['url'].downcase
+        unreported(pr)
+      end
+      unchecked(shown, "could not check all pull requests in #{shown}: only the newest #{PAGE}") if rows.size >= PAGE
+    rescue ArgumentError, TypeError, NoMethodError
+      unchecked(shown, "could not check all pull requests in #{shown}")
+    end
+
+    # Its phase is not known, so no exact line is offered.
+    def unreported(pr)
+      found = PlanPhaseTrailer.parse(pr['body'])
+      mark =
+        if found.nil? then 'no valid Plan-Phase line'
+        elsif found.split('#').first == @ref then "this plan's ref, number not checked"
+        else "another plan's ref"
+        end
+      url = PlanRun.clean(pr['url'], SHOWN_LINE)
+      @unreported << { pr: url, title: PlanRun.clean(pr['title']), phase: 'unknown', mark: }
+      @warnings << "#{url} (#{mark}, phase unknown) was opened while the run was going; may not belong to it"
+    end
+
+    def unchecked(what, warning)
+      @unchecked << what
+      @warnings << warning
+    end
+
+    # The parsed answer, or nil when gh is missing, fails, takes too long or
+    # prints something else.
+    def gh(*argv, dir: Dir.pwd)
+      require_relative 'change_pr_facts'
+      out, _, ok = ChangePrFacts.capture(ENVIRONMENT, [ 'gh', *argv ], @seconds, clean: false, chdir: dir)
+      JSON.parse(out.force_encoding(Encoding::UTF_8).scrub) if ok
+    rescue SystemCallError, JSON::ParserError, ChangePrFacts::TimedOut
+      nil
+    end
+  end
+
   # Arguments, exit codes and printing: 0 done, 1 refused, 2 wrong usage,
   # 3 needs a yes.
   module CLI
     VERBS = %w[check approve challenge begin land refresh-begin refresh-copy refresh-finish stage finish list].freeze
     FLAGS = %w[--host --session].freeze
-    VERB_FLAGS = { 'stage' => %w[--out --only --resume --landed], 'finish' => %w[--run],
+    VERB_FLAGS = { 'stage' => %w[--out --only --resume --landed], 'finish' => %w[--run --pr --repo],
                    'list' => %w[--area --json] }.freeze
     SWITCHES = %w[--json].freeze
+    REPEATABLE = %w[only pr repo].freeze
+    PR_PAIR = %r{\A([1-9][0-9]*)=(https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/pull/[1-9][0-9]*)\z}
 
     class Usage < StandardError; end
 
@@ -1291,7 +1405,8 @@ class PlanRun
       out.puts(JSON.generate('error' => e.message))
       err.puts("usage: cf plan #{VERBS[0..-2].join('|')} <area>/<slug> [--host HOST --session ID]; " \
                'refresh-copy also takes the paths to copy; stage takes --out DIR with --only TITLE, ' \
-               '--resume RUN or --landed DIGEST; finish takes --run RUN; cf plan list [--area A] [--json]')
+               '--resume RUN or --landed DIGEST; finish takes --run RUN with --pr N=URL and --repo PATH; ' \
+               'cf plan list [--area A] [--json]')
       2
     end
 
@@ -1314,7 +1429,7 @@ class PlanRun
       [ verb, *ref(verb == 'refresh-copy' ? names.take(1) : names), paths, flags ]
     end
 
-    # The plain words and the flags; --only may be given more than once.
+    # The plain words and the flags; a REPEATABLE one may be given more than once.
     def self.words(verb, args)
       allowed = FLAGS + VERB_FLAGS.fetch(verb, [])
       flags = {}
@@ -1331,13 +1446,14 @@ class PlanRun
         value = args.shift
         raise Usage, 'value_required' if value.to_s.empty?
 
-        key == 'only' ? (flags[key] ||= []) << value : flags[key] = value
+        REPEATABLE.include?(key) ? (flags[key] ||= []) << value : flags[key] = value
       end
       [ names, flags ]
     end
 
     def self.verb_usage!(verb, flags)
       raise Usage, 'run_required' if verb == 'finish' && !flags['run']
+      raise Usage, 'bad_pr' unless flags.fetch('pr', []).all? { |pair| PR_PAIR.match?(pair) }
       return unless verb == 'stage'
       raise Usage, 'out_required' unless flags['out']
       return unless flags['landed']
@@ -1378,7 +1494,9 @@ class PlanRun
       case verb
       when 'begin' then runner.begin_plan(area, slug, host:, session:)
       when 'refresh-copy' then runner.refresh_copy(area, slug, paths, host:, session:)
-      when 'finish' then runner.finish(area, slug, flags['run'])
+      when 'finish'
+        prs = flags.fetch('pr', []).map { |pair| PR_PAIR.match(pair).captures }
+        runner.finish(area, slug, flags['run'], prs:, repos: flags.fetch('repo', []))
       when 'stage'
         out, landed = flags.values_at('out', 'landed')
         next_run = { only: flags.fetch('only', []), resume: flags['resume'] }

@@ -159,6 +159,10 @@ Write exactly three files.
    - `meta.phases` are the plan's own phases, with the plan's own titles, in
      the plan's own order. Not "Phase 1, Phase 2".
    - every `phase("X")` call matches a `meta.phases` title exactly;
+   - each `PHASES` entry sets `planPhase` to the number in that phase's
+     `### Phase N:` heading in plan.md, not its position in `meta.phases`.
+     Leave it out when plan.md has no such heading for the phase, or its
+     number is 0;
    - every phase agent gets the plan's real instruction and the plan's real
      verification command, not a paraphrase;
    - `parallel()` only where the plan's units are genuinely independent;
@@ -213,6 +217,11 @@ It is the only file you may write. Do not edit any other file.
   the PHASES loop and the merge rule the check requires.
 - `PLAN_PATH`, `OUT_DIR`, `LIVE_DIRS`, `MERGE_LINE` and `pathRule()` are
   exactly as the template has them.
+- Take `phaseNumber()`, `phaseLine()`, `preamble(spec)`, the `pr` field and the `results` entry
+  from the template. Set each `PHASES` entry's `planPhase` to the number in that
+  phase's `### Phase N:` heading in plan.md, not its position in `meta.phases`.
+  Leave it out when plan.md has no such heading for the phase, or its number
+  is 0.
 - Split reads from writes. For a file the run reads that is outside the list,
   run `cf plan refresh-copy {{ref}} <relative path>` and put the entry it
   prints in `INPUTS`, as strict JSON. A file the run writes goes under

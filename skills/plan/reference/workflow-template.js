@@ -112,7 +112,9 @@ const PHASE_SCHEMA = {
     landed: { type: "boolean" },
     files: { type: "array", items: { type: "string" } },
     verification: { type: "string" },
-    notes: { type: "string" }
+    notes: { type: "string" },
+    // The URL of a pull request the agent opened, when it opened one.
+    pr: { type: "string" }
   },
   required: [ "landed", "files", "verification" ]
 }
@@ -197,9 +199,23 @@ function pulseLine(phaseName) {
     "\". Skip it silently if the script is missing.\n\n"
 }
 
+// A Plan-Phase line can only name a phase numbered 1 or higher.
+function phaseNumber(spec) {
+  return Number.isInteger(spec.planPhase) && spec.planPhase > 0 ? spec.planPhase : undefined
+}
+
+// The line that links a PR to its phase. Without a ref or a number, say
+// nothing: a missing line is better than a wrong one.
+function phaseLine(spec) {
+  if (typeof input.planRef !== "string" || !phaseNumber(spec)) return ""
+  return "If you open a pull request for this phase, its description must end with exactly this line, on its own:\n" +
+    "Plan-Phase: " + input.planRef + "#Phase " + spec.planPhase + "\n" +
+    "Keep the line whenever you edit the description.\n\n"
+}
+
 // Common preamble for every phase agent. The plan is the source of truth, so
 // each agent reads it rather than trusting a paraphrase in this script.
-function preamble(phaseName) {
+function preamble(spec) {
   return "You are executing one phase of a plan that is already settled. " +
     PLAN_PATH + " and " + REPO_PATH + " below use '~' for the home directory; " +
     "expand it against your own home before passing either to a tool that " +
@@ -208,22 +224,27 @@ function preamble(phaseName) {
     "\"Decisions (settled, do not re-litigate)\" section records answers the user " +
     "already gave; treat those as fixed and do not reopen them.\n\n" +
     pathRule() + MERGE_LINE +
-    GATE_LINE + "\n\n" + pulseLine(phaseName) +
+    GATE_LINE + "\n\n" + pulseLine(spec.title) + phaseLine(spec) +
     "Repository: " + REPO_PATH + "\n" +
-    "Phase: " + phaseName + "\n\n"
+    "Phase: " + spec.title + "\n\n"
 }
 
 // One entry per phase in the plan. Keep them in the plan's own order: the
-// plan orders phases so each one leaves the tree working.
+// plan orders phases so each one leaves the tree working. `planPhase` is the
+// number in that phase's "### Phase N:" heading in plan.md, not its position in
+// meta.phases. Leave it out when plan.md has no such heading for the phase, or
+// its number is 0.
 const PHASES = [
   {
     title: "PHASE ONE TITLE",
+    planPhase: 1,
     instruction: "WHAT THIS PHASE BUILDS, IN THE PLAN'S OWN TERMS. Name the files it " +
       "creates or edits. Name the command that proves it landed.",
     verify: "THE ACTUAL TEST, BUILD, OR CHECK COMMAND FROM THE PLAN"
   },
   {
     title: "PHASE TWO TITLE",
+    planPhase: 2,
     instruction: "SECOND PHASE. Depends on the first, so it runs after it.",
     verify: "THE ACTUAL COMMAND"
   }
@@ -258,14 +279,17 @@ for (const spec of PHASES) {
     break
   }
   const result = await agent(ABORT_LINE + 
-    preamble(spec.title) + spec.instruction +
+    preamble(spec) + spec.instruction +
     "\n\nWhen the work is done, run this and report its real output, do not assume it:\n" +
     spec.verify +
     "\n\nSet landed: false if the verification did not pass. Do not report a phase " +
-    "landed on the strength of the code looking right.",
+    "landed on the strength of the code looking right. If you opened a pull request " +
+    "for this phase, return its URL as pr.",
     { model: {{model-js:worker}}, phase: spec.title, schema: PHASE_SCHEMA }
   )
-  results.push({ phase: spec.title, ...(result ?? { landed: false, files: [], verification: "agent returned no result" }) })
+  // planPhase comes after the agent's own fields, so an agent cannot change it.
+  results.push({ phase: spec.title, ...(result ?? { landed: false, files: [], verification: "agent returned no result" }),
+    planPhase: phaseNumber(spec) })
   if (stopOnFailure && !results[results.length - 1].landed) {
     log("Stopping: " + spec.title + " did not land")
     break
@@ -282,7 +306,7 @@ for (const spec of PHASES) {
 // const fan = await gate("before fan-out", "fanout")
 // if (!fan || !fan.ok) return { plan: PLAN_PATH, stopped: "resource-floor", gate: fan, phases: results }
 // const reviews = await parallel(
-//   INDEPENDENT_UNITS.map((unit) => () => agent(preamble(unit.title) + unit.instruction,
+//   INDEPENDENT_UNITS.map((unit) => () => agent(preamble(unit) + unit.instruction,
 //     { model: {{model-js:worker}}, phase: "PHASE ONE TITLE", label: unit.title, schema: PHASE_SCHEMA }))
 // )
 
