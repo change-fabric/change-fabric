@@ -116,6 +116,8 @@ export function Layout({ children }: { children: ReactNode }) {
             <a className="footer-wide" href="/moose">Moose</a>
             <a className="footer-wide" href="/porcupine">Porcupine</a>
             <a className="footer-wide" href="/faux3">Faux3</a>
+            <a href="/privacy">Privacy</a>
+            <a href="/terms">Terms</a>
             <a href={REPO_URL} target="_blank" rel="noopener noreferrer">
               GitHub<span aria-hidden="true"> &#8599;</span>
               <span className="sr-only"> (opens in a new tab)</span>

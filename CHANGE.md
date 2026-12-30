@@ -92,6 +92,9 @@ change_config:
         - "/reference/skills/walkthrough"
         - "/reference/skills/narrate"
         - "/reference/hooks/away_guard.rb"
+        - "/moose"
+        - "/privacy"
+        - "/terms"
       threshold: serious
 
     zap:
@@ -113,6 +116,9 @@ change_config:
         - "/reference/skills/walkthrough"
         - "/reference/skills/narrate"
         - "/reference/hooks/away_guard.rb"
+        - "/moose"
+        - "/privacy"
+        - "/terms"
       viewports:
         - { name: mobile, width: 390, height: 844 }
         - { name: tablet, width: 768, height: 1024 }
