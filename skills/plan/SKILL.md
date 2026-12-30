@@ -7,7 +7,7 @@ description: "Turns a described goal into a landed planning set: plan.md, a goal
 # CF Plan
 
 Trigger: `/cf:plan <goal description>` (optionally `--area <name>`,
-`--seed <file>`, `--judge`).
+`--seed <file>`, `--judge`), or `/cf:plan --refresh <area>/<slug>`.
 
 `--seed <file>` names a prior brainstorm, typically the `brainstorm.md` that
 cf:brainstorm landed. cf:brainstorm invokes this skill itself with the flag after it lands, and its fallback handoff line carries the same flag. Its
@@ -87,7 +87,8 @@ tier 2 reclaim (worktrees, DB dumps) and resumes with `only`.
   Under merge-ready or local-only this skill never calls `Workflow`: executing
   is a separate session's job, started by the user pasting the step-10 prompt.
   Under admin-bypass or yolo it calls `Workflow` once, at step 11, with the
-  plan's own `workflow.js`. That call is authorized by the merge mode plus the
+  sealed copy of the plan's `workflow.js`. That call is authorized by the
+  merge mode plus the
   plan having just landed (`plan_check.rb` passed and the ctx pointer
   recorded); it needs no further confirmation. From there the executing work
   follows the merge mode's own rules for pushes, PRs and merges.
@@ -140,14 +141,16 @@ tier 2 reclaim (worktrees, DB dumps) and resumes with `only`.
    `plan_dir_exists` is true. A new area means creating a new top-level
    directory: offer the inferred name and the nearest existing sibling. An
    existing plan directory: offer "extend the existing plan in place" and "use
-   `<suggested_slug>`". Never overwrite silently, never delete. Fold this into
-   the first interview batch at step 5 when nothing blocks research; ask it up
-   front only when it changes what to research.
+   `<suggested_slug>`". Never overwrite silently, never delete. When the user
+   extends, say that the changed plan will ask for one yes at its next `--run`.
+   A folder holding only brainstorm files is not an existing plan. Fold this
+   into the first interview batch at step 5 when nothing blocks research; ask
+   it up front only when it changes what to research.
 
    Exception: when a seed was given and its expanded path sits inside the
    resolved `plan_dir` (compare expanded absolute paths), skip the collision
-   question and extend the existing plan in place, saying so in one line. The
-   seed landing there is cf:brainstorm's own hand-off, not a collision.
+   question and extend in place, saying so in one line. The seed landing there
+   is cf:brainstorm's own hand-off, not a collision.
 
 3. **Restate and create.** State the goal in two or three sentences, the
    chosen area, slug, and all three absolute paths. Then:
@@ -155,6 +158,12 @@ tier 2 reclaim (worktrees, DB dumps) and resumes with `only`.
    ```bash
    ruby ~/.claude/cf/bin/plan_paths.rb mkdir --area <area> --slug <slug>
    ```
+
+   Right after `mkdir`, and before anything is written, run
+   `cf plan begin <area>/<slug>` once (on a host other than Claude Code, add
+   `--host <host> --session <id>`). Do not call it again later. If it refuses
+   or `cf` is not available, go on planning. When it refuses for a plan the
+   user did not choose to extend, tell them the plan will ask once and why.
 
 4. **Research.** Spawn background research agents with the `Agent` tool,
    `subagent_type: general-purpose`, model {{model:worker}}, `run_in_background: true`, description starting `[role:worker]`,
@@ -331,7 +340,11 @@ tier 2 reclaim (worktrees, DB dumps) and resumes with `only`.
       continues. Without Docker, roast the text only and
       record "visuals not rendered, text-only roast."
 
-8. **Verify what landed.**
+8. **Verify what landed, then seal it.** First read `workflow.js` against the
+   final plan.md: step 7b may have changed the plan after the script was
+   written. Have the writing agent fix a wrong verification command, a missing
+   phase dependency or a phase the roast changed, and say what changed. A fix
+   after sealing would ask again. Then run:
 
    ```bash
    ruby ~/.claude/cf/bin/plan_check.rb <plan_dir>
@@ -354,6 +367,15 @@ tier 2 reclaim (worktrees, DB dumps) and resumes with `only`.
    have it fix and re-run. Up to two rounds. If `goal.md` is still over cap
    after that, trim it yourself (cut implementation detail, which belongs in
    `plan.md`) and say so in the final report.
+
+   After the check exits zero, run `cf plan land <area>/<slug>` (with the same
+   flags as step 3's `begin`) and keep its `digest` and `args`. Show the user
+   its `files`; when `approved` is true, say these are the files it approved.
+   When `approved` is false, say in the step-10 message that the first start
+   will ask for a yes, and why (`why`). This is the only step that lands.
+   Nothing may write to the plan folder afterwards; a later change is landed
+   again and that does not approve it. If landing is refused or `cf` is not
+   available, stop before the handoff and say why.
 
 9. **Record a pointer.** One short `active`-class `.ctx` doc so a later
    session finds this plan:
@@ -392,17 +414,34 @@ tier 2 reclaim (worktrees, DB dumps) and resumes with `only`.
 
 11. **Execute (admin-bypass or yolo only).** Read the session's merge mode
     from the `[cf]` context line. Under merge-ready or local-only this step
-    does not run; the skill ended at step 10. Otherwise read
-    `<plan_dir>/workflow.js` and check it against the final plan.md, as the
-    handoff requires: step 7b may have changed the plan after the script
-    was written. Fix a wrong verification command, a missing phase
-    dependency, or a phase the roast changed, and say what changed; if the
-    script needs replacing wholesale, stop and say so. Then call `Workflow`
-    with `args: {pulseSession: <this session id>}`, starting Phase 1 at
-    once. Do not ask first: the merge mode and the plan just landing are
-    the authorization. On a `resource-floor` stop, ask the
-    user about tier 2 reclaim and resume with `only`, as the handoff
-    describes.
+    does not run; the skill ended at step 10. Otherwise run
+    `cf plan check <area>/<slug>` and compare its `digest` with the one step 8
+    returned. If they differ, or `check` exits 1, launch nothing: show what
+    changed and the approve command, and stop. If they match, call `Workflow`
+    with the `args` from step 8 and, as `script`, the `workflow.js` read from
+    the sealed folder (the folder of `planPath`), never the live one, starting
+    Phase 1 at once. Never edit that script. An exit 3 with the same digest is
+    expected for a plan landed without an approval and does not stop the
+    session that landed it. Do not ask first: the merge mode and the plan just
+    landing are the authorization. On a `resource-floor` stop, ask the user
+    about tier 2 reclaim and resume with `only` and the same args, as the
+    handoff describes.
+
+## --refresh
+
+Rewrites an older plan's `workflow.js` so it can run from a sealed copy. No
+research, interview or roast, and no other step here.
+
+1. `cf plan refresh-begin <area>/<slug>` (other hosts add `--host <host>
+   --session <id>`). Show a refusal and stop. On `needed: false`, say so, stop.
+   `changed` or `current_backup` means an earlier refresh was left unfinished:
+   show them and say that undo returns to `backup`, the script before it.
+2. Spawn one agent (model {{model:author}}, description starting `[role:author]`)
+   from "Refresh agent" in `reference/research-prompt.md`.
+3. `cf plan refresh-finish <area>/<slug>`. On a refusal, send the agent the
+   exact message back once and finish again; then stop, with its undo command.
+4. Show the diff and every copied file in full, then the undo and approve
+   commands it printed, and stop. Never approve, land or run the plan here.
 
 ## Failure modes
 
