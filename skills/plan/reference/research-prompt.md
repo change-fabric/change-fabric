@@ -148,8 +148,14 @@ Write exactly three files.
    plan. Read {{skill_dir}}/reference/workflow-template.js first: it carries
    the Workflow tool's authoring contract and the failure modes that only
    surface at run time. Instantiate it against this plan:
-   - `REPO_PATH` and `PLAN_PATH` use the tilde form ({{repo_path_tilde}},
-     {{plan_dir_tilde}}/plan.md), never the literal absolute path;
+   - `REPO_PATH` uses the tilde form ({{repo_path_tilde}}), never the literal
+     absolute path;
+   - `PLAN_PATH`, `OUT_DIR`, `LIVE_DIRS`, `MERGE_LINE` and `pathRule()` stay
+     exactly as the template has them, and workflow.js never names the plan's
+     own folder or its `<area>/<slug>`: the folder arrives in `args`;
+   - scripts and data the run reads go in `inputs/` under the plan directory.
+     plan.md refers to files beside it by relative name, and its phases are
+     `### Phase N: Title` headings under `## Phases`;
    - `meta.phases` are the plan's own phases, with the plan's own titles, in
      the plan's own order. Not "Phase 1, Phase 2".
    - every `phase("X")` call matches a `meta.phases` title exactly;
