@@ -1931,6 +1931,13 @@ plan_seal_test.rb:
   weight_s: 1.0
   covers: [scripts/plan_seal.rb]
   note: 'machine_global: home'
+plan_yes_record_test.rb:
+  system: critic
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 1.0
+  covers: [scripts/plan_yes_record.rb]
+  note: 'machine_global: home'
 plan_visuals_test.rb:
   system: capture
   resources: [subprocess, docker, machine_global]

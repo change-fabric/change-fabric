@@ -79,6 +79,16 @@ class PlanHandoffPromptTest < Minitest::Test
     assert_includes text, "cf plan finish"
   end
 
+  def test_exit_3_offers_the_question_first_and_then_trusts_only_stage
+    text = run_instructions
+    assert_operator text.index("cf plan challenge"), :<, text.index("show the approve command")
+    assert_includes text, "exactly as printed"
+    assert_includes text, "Show its `summary` in full"
+    assert_includes text, "add no field and recommend neither option"
+    assert_includes text, "run `stage` again and trust only its result, never the answer you saw"
+    assert_includes text, "If `challenge` or the question is refused, or `stage` still exits 3, show the approve command"
+  end
+
   def test_no_checkpoint_arg_allows_a_merge
     assert_includes run_instructions, "No checkpoint arg allows a merge"
   end

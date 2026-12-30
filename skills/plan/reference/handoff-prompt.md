@@ -23,8 +23,13 @@ mode does not allow, do not do it, and say so.
    does not know `plan`, say to update change-fabric and check that
    `~/.local/bin` is on `PATH`. Do not call the script with plain `ruby`.
 2. Exit 1: show the message and the fix, and stop. Exit 3: show what changed
-   and the approve command, tell the user to run it in a separate terminal, and
-   stop. When they say it is done, run `stage` again. Never approve for them,
+   and run `cf plan challenge <area>/<slug>`. Show its `summary` in full, then
+   call `AskUserQuestion` with its `question` exactly as printed: add no field
+   and recommend neither option. Then run `stage` again and trust only its
+   result, never the answer you saw. If `challenge` or the question is
+   refused, or `stage` still exits 3, show the approve command, tell the user
+   they can run it in a separate terminal, and stop; when they say it is done,
+   run `stage` again. Never approve for them,
    never call `land`, and never move a damaged record aside for them.
 3. Show the `notices`. Until `stage` returns `ok: true`, open none of the plan's
    files. Then read `goal.md` and `plan.md` in the folder of `args.planPath`,

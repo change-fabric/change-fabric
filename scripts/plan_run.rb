@@ -19,14 +19,18 @@ require_relative 'skill_compiler'
 
 # The `cf plan` verbs: a read-only check of a saved plan against its record,
 # the yes a person types in their own terminal, the two marks cf:plan makes
-# (begin and land), the mechanical half of --refresh, and the launch of a run
-# from its sealed copy (stage, finish, list). Plan files are only ever read as
-# text here; nothing in them is run.
+# (begin and land), the mechanical half of --refresh, the launch of a run from
+# its sealed copy (stage, finish, list), and the question that asks for a yes
+# in the chat (challenge), whose answer plan_yes_record.rb records. Plan files
+# are only ever read as text here; nothing in them is run.
 class PlanRun
   CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'
   CODE_LENGTH = 6
   CODE_SECONDS = 15 * 60
   OLD_DAYS = 14
+  YES_LABEL = 'Run this exact plan'
+  NO_LABEL = 'Do not run'
+  SESSION_ID = /\A[A-Za-z0-9_-]+\z/
   DRIVE_LINE = /^\/\/ ===== ENGINE/
   LAUNCHER_MARKER = '# change-fabric managed launcher'
   SHOWN = 80
@@ -74,6 +78,28 @@ class PlanRun
     text.to_s.dup.force_encoding(Encoding::UTF_8).scrub.gsub(/[\p{Cc}\p{Cf}]/, '')[0, max]
   end
 
+  # Where this session's unanswered plan question waits, or nil for an id that
+  # is not safe as a folder name.
+  def self.pending_yes_path(session)
+    return unless SESSION_ID.match?(session.to_s)
+
+    File.join(CtxPaths.expected_home, '.claude', 'cf', 'sessions', session.to_s, 'pending-plan-yes.json')
+  end
+
+  # The one question whose answer can record a yes, for this plan and version.
+  def self.yes_question(ref, digest, code)
+    { questions: [ {
+      header: 'Plan run',
+      question: "Run the saved plan #{ref}, version #{digest[0, 12]}, code #{code}? " \
+                'It can read your files, use your credentials and reach the network.',
+      multiSelect: false,
+      options: [
+        { label: NO_LABEL, description: 'Nothing starts and nothing is recorded.' },
+        { label: YES_LABEL, description: 'Trust these exact files. Any later change asks again.' }
+      ]
+    } ] }
+  end
+
   attr_reader :store
 
   def initialize(store: nil, clock: -> { Time.now.utc }, code: nil, suffix: nil)
@@ -116,6 +142,38 @@ class PlanRun
     0
   ensure
     store.discard(plan.snapshot.path) if plan
+  end
+
+  # Prepares the one question whose answer can record a yes from the chat. It
+  # records nothing itself.
+  def challenge(area, slug, host:, session:)
+    askable!(area, slug, host, session)
+    plan = load_plan(area, slug, host:, session:)
+    code, body = verdict(plan, host:, session:)
+    return [ code, body ] if code.zero?
+
+    ask(plan, session)
+  ensure
+    store.discard(plan.snapshot.path) if plan
+  end
+
+  def save_pending_yes(session, pending) = save_json(self.class.pending_yes_path(session), pending)
+
+  # The yes plan_yes_record.rb saw picked. The folder is read once, and the
+  # bytes that match the asked digest are the bytes sealed. `dir` is the folder
+  # the question was about: a hook may not see the shell's CF_PLANS_ROOT.
+  def record_asked(area, slug, digest, dir:, host:, session:, tool_use_id:)
+    return false unless active?(host, session)
+
+    files = PlanLayout.read(dir)
+    return false unless PlanLayout.digest(PlanLayout.shas(files)) == digest
+
+    snapshot = store.snapshot(files)
+    plan = Plan.new(area:, slug:, dir:, files:, snapshot:, record: nil, notices: [])
+    record_yes(plan, how: 'asked', host:, session:, tool_use_id:)
+    true
+  ensure
+    store.discard(snapshot.path) if snapshot
   end
 
   # Notes that this session starts a new plan in an empty folder. It is the only
@@ -303,6 +361,29 @@ class PlanRun
   end
 
   private
+
+  def askable!(area, slug, host, session)
+    unless host == 'claude'
+      raise Stop.new('host', 'the question can only be asked in Claude Code',
+                     fix: "approve it with: #{approve_command(area, slug, host:, session:)}")
+    end
+    unless self.class.pending_yes_path(session)
+      raise Stop.new('no_session', 'there is no session to ask in', fix: 'ask from Claude Code')
+    end
+    return if active?(host, session)
+
+    raise Stop.new('away', 'this session is away, so nothing is asked', fix: 'run /cf:active first')
+  end
+
+  def ask(plan, session)
+    ref = "#{plan.area}/#{plan.slug}"
+    digest = plan.snapshot.digest
+    code = @code.call
+    question = self.class.yes_question(ref, digest, code)
+    save_pending_yes(session, { ref:, digest:, code:, session:, dir: plan.dir,
+                                expires_at: (@clock.call + CODE_SECONDS).utc.iso8601, question: })
+    [ 0, { ok: true, ref:, digest:, question:, summary: screen(plan, with_diff: false) } ]
+  end
 
   # What `check` answers for a loaded plan.
   def verdict(plan, host:, session:)
@@ -1091,7 +1172,7 @@ class PlanRun
     age >= OLD_DAYS ? [ "plan.md last changed #{age} days ago; check that it still fits the code" ] : []
   end
 
-  def screen(plan)
+  def screen(plan, with_diff: true)
     total = plan.files.values.sum(&:bytesize)
     titles = PlanLayout.phase_titles(plan.files.fetch('workflow.js'))
     lines = [ "Plan       #{plan.area}/#{plan.slug}",
@@ -1101,7 +1182,7 @@ class PlanRun
     lines.concat(file_lines(plan.files))
     lines << 'Phases     read as text; nothing has been run'
     lines.concat((titles.empty? ? [ '(none found)' ] : titles).map { |title| "             #{self.class.clean(title)}" })
-    lines.concat(change_lines(plan))
+    lines.concat(change_lines(plan, with_diff:))
     lines.push('', 'To read any file in full, open the folder above.', '',
                'A saved plan is trusted code. It can read your files, use your credentials and',
                'reach the network with your permissions. A yes trusts these exact files. Any',
@@ -1132,7 +1213,7 @@ class PlanRun
   end
 
   # Only when an earlier sealed copy exists and still verifies.
-  def change_lines(plan)
+  def change_lines(plan, with_diff:)
     last = earlier(plan.record)
     return [] unless last
 
@@ -1140,8 +1221,8 @@ class PlanRun
     changed = changed_since(plan)
     return [] if changed.empty?
 
-    [ "Changed    #{changed.map { |rel| self.class.clean(rel) }.join(', ')} (diff below)",
-      *diff(sealed, plan.snapshot.path) ]
+    line = "Changed    #{changed.map { |rel| self.class.clean(rel) }.join(', ')}"
+    with_diff ? [ "#{line} (diff below)", *diff(sealed, plan.snapshot.path) ] : [ line ]
   rescue PlanLayout::Refused
     []
   end
@@ -1171,12 +1252,12 @@ class PlanRun
     nil
   end
 
-  def record_yes(plan, host:, session:)
+  def record_yes(plan, host:, session:, how: 'terminal', **seen)
     store.with_lock do
       read_record(plan.area, plan.slug, host:, session:)
       store.seal(plan.snapshot)
       store.write_record(plan.area, plan.slug, landing: nil, started: nil,
-                                               approval: approval_of(plan, how: 'terminal', host:, session:))
+                                               approval: approval_of(plan, how:, host:, session:).merge(seen))
     end
   rescue PlanLayout::Refused => e
     raise refusal(e)
@@ -1192,7 +1273,7 @@ class PlanRun
   # Arguments, exit codes and printing: 0 done, 1 refused, 2 wrong usage,
   # 3 needs a yes.
   module CLI
-    VERBS = %w[check approve begin land refresh-begin refresh-copy refresh-finish stage finish list].freeze
+    VERBS = %w[check approve challenge begin land refresh-begin refresh-copy refresh-finish stage finish list].freeze
     FLAGS = %w[--host --session].freeze
     VERB_FLAGS = { 'stage' => %w[--out --only --resume --landed], 'finish' => %w[--run],
                    'list' => %w[--area --json] }.freeze
