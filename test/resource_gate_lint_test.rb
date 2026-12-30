@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require_relative "test_helpers"
+require "timeout"
 require_relative "#{File.expand_path('../scripts', __dir__)}/resource_gate_lint"
 
 class ResourceGateLintTest < Minitest::Test
@@ -21,6 +22,14 @@ class ResourceGateLintTest < Minitest::Test
 
   def test_commented_parallel_needs_no_gate
     assert_empty violations("parallel_commented_ok.js")
+  end
+
+  # Ruby counts from the start to find a character in text that is not ASCII,
+  # so one such character used to make the time grow with the square of the size.
+  def test_one_letter_outside_ascii_does_not_make_the_check_slow
+    source = "#{File.read(TEMPLATE)}\n// \u00e9\n#{"await other(1)\n" * 40_000}"
+    Timeout.timeout(5) { assert_empty ResourceGateLint.check(source) }
+    assert_equal [ "parallel" ], ResourceGateLint.check("#{File.read(TEMPLATE)}\nfoo()\n\u00a0parallel([])\n").map { |v| v[/\A\w+/] }
   end
 
   def test_template_is_clean

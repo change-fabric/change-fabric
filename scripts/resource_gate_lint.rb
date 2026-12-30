@@ -106,8 +106,11 @@ module ResourceGateLint
     end
   end
 
-  # Blank comments and string bodies, keeping length and newlines.
+  # Blank comments and string bodies, keeping length and newlines. The rules
+  # need no other character than ASCII, and Ruby finds the nth character of a
+  # longer alphabet only by counting from the start.
   def sanitize(src)
+    src = src.gsub(/[[:space:]&&[^\x00-\x7F]]/, ' ').gsub(/[^\x00-\x7F]/, '_')
     out = +''
     i = 0
     while i < src.length

@@ -30,7 +30,7 @@ module PlanCheck
 
   Result = Data.define(:lines, :warnings, :ok?)
 
-  def self.run(goal_path, plan_path, workflow_path = nil)
+  def self.run(goal_path, plan_path, workflow_path = nil, gate: true)
     lines = []
     ok = true
 
@@ -41,7 +41,7 @@ module PlanCheck
     ok &= check_glyphs(plan_path, 'plan.md', lines)
     ok &= check_absolute_home_paths(goal_path, 'goal.md', lines)
     ok &= check_absolute_home_paths(plan_path, 'plan.md', lines)
-    ok &= check_workflow(workflow_path, lines) if workflow_path
+    ok &= check_workflow(workflow_path, lines, gate:) if workflow_path
     ok &= check_visuals(File.dirname(plan_path), lines)
     ok &= check_stories(File.dirname(plan_path), lines)
 
@@ -168,9 +168,12 @@ module PlanCheck
   # tagged phase exceeds the count `plan_visuals.rb check` itself uses.
   def self.check_manifest(plan_dir, section, lines)
     data = JSON.parse(File.read(File.join(plan_dir, 'diagrams', 'manifest.json')))
+    entries = data.is_a?(Hash) ? data.fetch('visuals', {}) : nil
+    raise TypeError, 'no object of visuals' unless entries.is_a?(Hash)
+
     total = PlanVisuals.workflow_phase_count(plan_dir)
     section.lines.select { |line| line.match?(%r{[\w./-]+\.svg}) && !line.match?(PENDING) }
-           .map { |line| check_tagged_line(line, data.fetch('visuals', {}), total, lines) }.all?
+           .map { |line| check_tagged_line(line, entries, total, lines) }.all?
   rescue JSON::ParserError, TypeError => e
     lines << "visuals: diagrams/manifest.json does NOT parse (#{e.message.lines.first&.strip})"
     false
@@ -244,7 +247,7 @@ module PlanCheck
   # JS engine and the tool itself is the real validator. These are the failures
   # that survive a valid parse and only surface at run time, when the plan is
   # already being executed by someone else.
-  def self.check_workflow(path, lines)
+  def self.check_workflow(path, lines, gate: true)
     ok = check_non_empty(path, 'workflow.js', lines)
     return false unless ok
 
@@ -254,7 +257,7 @@ module PlanCheck
     ok &= require_marker(text, /^export const meta = \{/, 'export const meta = { literal header', lines)
     ok &= require_marker(text, /\bphase\(/, 'at least one phase() call', lines)
     ok &= check_determinism(text, lines)
-    ok &= check_resource_gate(text, lines)
+    ok &= check_resource_gate(text, lines) if gate
     ok
   end
 

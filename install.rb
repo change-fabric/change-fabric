@@ -596,8 +596,8 @@ module Install
   class Installer
     HOOKS = {
       'SessionStart' => %w[skill_detect.rb ctx_session_start.rb doctrine_digest.rb secret_alert_poll.rb],
-      'PreToolUse' => %w[secrets_read_guard.rb force_push_guard.rb client_name_guard.rb slop_remind.rb review_gate.rb noreply_guard.rb docker_doctrine_guard.rb change_merge_guard.rb change_tag_guard.rb change_stale_remind.rb approval_watch_remind.rb presence_probe.rb prod_approval_guard.rb model_role_guard.rb resource_floor_guard.rb glyph_guard.rb],
-      'PostToolUse' => %w[skill_inject.rb secret_ack.rb change_post_merge_check.rb],
+      'PreToolUse' => %w[secrets_read_guard.rb force_push_guard.rb client_name_guard.rb slop_remind.rb review_gate.rb noreply_guard.rb docker_doctrine_guard.rb change_merge_guard.rb change_tag_guard.rb change_stale_remind.rb approval_watch_remind.rb presence_probe.rb prod_approval_guard.rb model_role_guard.rb resource_floor_guard.rb glyph_guard.rb plan_yes_record.rb],
+      'PostToolUse' => %w[skill_inject.rb secret_ack.rb change_post_merge_check.rb plan_yes_record.rb],
       'UserPromptSubmit' => %w[key_paste_guard.rb prune_remind.rb inbox_prompt_hook.rb],
       'SessionEnd' => %w[telemetry_emit.rb inbox_session_end.rb],
       'Stop' => %w[skill_review.rb doctrine_review_surface.rb]
@@ -627,6 +627,7 @@ module Install
       'resource_floor_guard.rb' => 'Agent|Task',
       'skill_inject.rb' => FILE_EDITS,
       'secret_ack.rb' => 'AskUserQuestion',
+      'plan_yes_record.rb' => 'AskUserQuestion',
       'change_post_merge_check.rb' => SHELL
     }.freeze
 

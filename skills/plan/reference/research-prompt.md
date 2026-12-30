@@ -148,11 +148,21 @@ Write exactly three files.
    plan. Read {{skill_dir}}/reference/workflow-template.js first: it carries
    the Workflow tool's authoring contract and the failure modes that only
    surface at run time. Instantiate it against this plan:
-   - `REPO_PATH` and `PLAN_PATH` use the tilde form ({{repo_path_tilde}},
-     {{plan_dir_tilde}}/plan.md), never the literal absolute path;
+   - `REPO_PATH` uses the tilde form ({{repo_path_tilde}}), never the literal
+     absolute path;
+   - `PLAN_PATH`, `OUT_DIR`, `LIVE_DIRS`, `MERGE_LINE` and `pathRule()` stay
+     exactly as the template has them, and workflow.js never names the plan's
+     own folder or its `<area>/<slug>`: the folder arrives in `args`;
+   - scripts and data the run reads go in `inputs/` under the plan directory.
+     plan.md refers to files beside it by relative name, and its phases are
+     `### Phase N: Title` headings under `## Phases`;
    - `meta.phases` are the plan's own phases, with the plan's own titles, in
      the plan's own order. Not "Phase 1, Phase 2".
    - every `phase("X")` call matches a `meta.phases` title exactly;
+   - each `PHASES` entry sets `planPhase` to the number in that phase's
+     `### Phase N:` heading in plan.md, not its position in `meta.phases`.
+     Leave it out when plan.md has no such heading for the phase, or its
+     number is 0;
    - every phase agent gets the plan's real instruction and the plan's real
      verification command, not a paraphrase;
    - `parallel()` only where the plan's units are genuinely independent;
@@ -180,4 +190,46 @@ marketing language.
 
 Report back: all three absolute paths, goal.md's character count, the phase
 titles in workflow.js, and a short summary of the plan's shape.
+```
+
+## Refresh agent (one agent, rewrites workflow.js only)
+
+For `--refresh`. `{{ref}}` is `<area>/<slug>`; `{{problems}}` and
+`{{candidates}}` are the two lists `refresh-begin` printed.
+
+```
+An older plan's workflow.js cannot run from a sealed copy. Rewrite that one
+file. This is not a new plan: no research, no questions, no review round.
+
+Plan: {{ref}}
+Plan directory: {{plan_dir}}
+Template to follow: {{skill_dir}}/reference/workflow-template.js
+What fails today:
+{{problems}}
+Files outside the plan's file list that the old texts name:
+{{candidates}}
+
+Read the template, the old workflow.js and plan.md. Rewrite workflow.js only.
+It is the only file you may write. Do not edit any other file.
+
+- Keep phase titles, order, instructions, verification commands and checkpoint
+  args word for word. Change only how paths are found, plus the resource gate,
+  the PHASES loop and the merge rule the check requires.
+- `PLAN_PATH`, `OUT_DIR`, `LIVE_DIRS`, `MERGE_LINE` and `pathRule()` are
+  exactly as the template has them.
+- Take `phaseNumber()`, `phaseLine()`, `preamble(spec)`, the `pr` field and the `results` entry
+  from the template. Set each `PHASES` entry's `planPhase` to the number in that
+  phase's `### Phase N:` heading in plan.md, not its position in `meta.phases`.
+  Leave it out when plan.md has no such heading for the phase, or its number
+  is 0.
+- Split reads from writes. For a file the run reads that is outside the list,
+  run `cf plan refresh-copy {{ref}} <relative path>` and put the entry it
+  prints in `INPUTS`, as strict JSON. A file the run writes goes under
+  `OUT_DIR`. refresh-copy is the only way a file reaches inputs/.
+- Do not name the plan's own folder or {{ref}}: the folder arrives in `args`.
+- Do not repair, improve or reorder the plan. If something cannot be kept,
+  stop and say what.
+
+Plain ASCII only, and no literal home path (use `~`). Report what you changed,
+the files you copied and anything you could not keep.
 ```
