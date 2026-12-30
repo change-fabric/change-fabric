@@ -8,7 +8,8 @@ description: "Turns a described goal into a landed planning set: plan.md, a goal
 
 Trigger: `/cf:plan <goal description>` (optionally `--area <name>`,
 `--seed <file>`, `--judge`),
-`/cf:plan --run [<area>/<slug>] [--only "<phase title>"]`, or
+`/cf:plan --run [<area>/<slug>] [--only "<phase title>"]`,
+`/cf:plan --export <area>/<slug>`, or
 `/cf:plan --refresh <area>/<slug>`.
 
 `--seed <file>` names a prior brainstorm, typically the `brainstorm.md` that
@@ -456,6 +457,16 @@ research, interview or roast, and no other step here.
    exact message back once and finish again; then stop, with its undo command.
 4. Show the diff and every copied file in full, then the undo and approve
    commands it printed, and stop. Never approve, land or run the plan here.
+
+## --export
+
+Writes a saved plan to one file for another machine. Nothing is run. Run it in
+the plan's own project, whose sensitive terms are then the ones checked.
+
+`cf plan export <area>/<slug> [--out FILE] [--from TEXT]`, where `--from` is
+only what the user asks for. Show its output, warnings in full. Warnings never
+stop the file: add no confirmation step. On a refusal, show the message, the
+lines and the fix, and stop.
 
 ## Failure modes
 

@@ -12,6 +12,7 @@ require_relative 'cf_ruby_path'
 require_relative 'cf_state'
 require_relative 'ctx_paths'
 require_relative 'path_canon'
+require_relative 'plan_bundle'
 require_relative 'plan_check'
 require_relative 'plan_layout'
 require_relative 'plan_paths'
@@ -22,9 +23,10 @@ require_relative 'skill_compiler'
 # The `cf plan` verbs: a read-only check of a saved plan against its record,
 # the yes a person types in their own terminal, the two marks cf:plan makes
 # (begin and land), the mechanical half of --refresh, the launch of a run from
-# its sealed copy (stage, finish, list), and the question that asks for a yes
-# in the chat (challenge), whose answer plan_yes_record.rb records. Plan files
-# are only ever read as text here; nothing in them is run.
+# its sealed copy (stage, finish, list), the question that asks for a yes in
+# the chat (challenge), whose answer plan_yes_record.rb records, and the export
+# of a plan to one file, which plan_bundle.rb writes. Plan files are only ever
+# read as text here; nothing in them is run.
 class PlanRun
   CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'
   CODE_LENGTH = 6
@@ -104,7 +106,8 @@ class PlanRun
 
   attr_reader :store
 
-  def initialize(store: nil, clock: -> { Time.now.utc }, code: nil, suffix: nil)
+  def initialize(store: nil, clock: -> { Time.now.utc }, code: nil, suffix: nil, bundle_max: PlanLayout::MAX_BYTES)
+    @bundle_max = bundle_max
     @clock = clock
     @store = store || PlanSeal.new(clock: clock)
     @suffix = suffix || -> { SecureRandom.hex(4) }
@@ -360,6 +363,28 @@ class PlanRun
     plans.map do |time, slug|
       { ref: "#{area}/#{slug}", date: time.utc.strftime('%Y-%m-%d'), status: status_of(area, slug, host:, session:) }
     end
+  end
+
+  # Writes the plan to one file for another machine. A link or an absolute home
+  # path stops it; private details are listed and never do. A plan that needs a
+  # refresh or a yes is exported with a notice. It records nothing.
+  def export(area, slug, host:, session:, out:, target: nil, from: '')
+    dir = PlanPaths.plan_dir(area, slug)
+    found!(dir)
+    files, stale = exportable(area, slug, dir)
+    digest = PlanLayout.digest(PlanLayout.shas(files))
+    path = target ? chosen_file(target) : desktop_file(area, slug, digest)
+    texts = PlanBundle.texts(files)
+    notes = export_notices(area, slug, dir, files, digest, stale:, host:, session:)
+    details, unchecked, terms = private_details(texts, names: [ *files.keys, area, slug, home_form(dir), from ])
+    text = PlanBundle.document(area:, slug:, dir: home_form(dir), from:, exported_at: @clock.call.utc.iso8601,
+                               plan_mtime: modified(dir), files:)
+    PlanBundle.fits!(text, max: @bundle_max)
+    PlanBundle.write(path, text)
+    out.puts exported_lines(files, notes + unchecked, details, files.keys - texts.keys, path, text.bytesize, terms)
+    0
+  rescue PlanBundle::Refused => e
+    raise Stop.new(e.reason, self.class.clean(e.message, SHOWN_LINE), fix: e.fix, lines: e.lines)
   end
 
   def approve_command(area, slug, host:, session:)
@@ -944,6 +969,134 @@ class PlanRun
     RbConfig.ruby
   end
 
+  # [ listed files, whether plan_check found a refresh is due ] for a plan that
+  # may be exported: `check`'s refusals, except that such a plan passes. Home
+  # paths come first: plan_check also refuses this machine's, without the line.
+  def exportable(area, slug, dir)
+    PlanBundle.no_links!(dir)
+    files = PlanLayout.read(dir)
+    drive!(files)
+    home_paths!(PlanBundle.texts(files))
+    snapshot = store.snapshot(files)
+    begin
+      complete!(area, slug, dir, snapshot, files)
+    rescue Stop => e
+      raise unquoted_stop(e) unless e.reason == 'needs_refresh'
+
+      stale = true
+    end
+    [ files, stale ]
+  rescue PlanLayout::Refused => e
+    raise refusal(e)
+  rescue SystemCallError => e
+    raise Stop.new('incomplete', self.class.clean(e.message, SHOWN_LINE), fix: "make #{dir} readable")
+  ensure
+    store.discard(snapshot.path) if snapshot
+  end
+
+  # The JSON parser's message quotes the file, which may hold a secret.
+  def unquoted_stop(stop)
+    lines = stop.lines&.map { |line| line.sub(/(does NOT parse) \(.*/, '\\1') }
+    Stop.new(stop.reason, stop.message, fix: stop.fix, lines:)
+  end
+
+  def home_paths!(texts)
+    places = PlanBundle.home_paths(texts, home: CtxPaths.expected_home)
+    return if places.empty?
+
+    raise Stop.new('home_path', 'an absolute home path would not work on another machine, so nothing was written',
+                   fix: 'write each as ~/... and export again; the contents of PNGs cannot be scanned',
+                   lines: places.map { |place| self.class.clean(place, SHOWN_LINE) })
+  end
+
+  # [ details, notices, how many terms were checked ]. A term list that cannot
+  # be read or compared is said, not fatal.
+  def private_details(texts, names:)
+    terms = SensitiveTerms.load
+    named = SensitiveTerms.matched(names, terms).any?
+    [ PlanBundle.private_details(texts, terms:),
+      named ? [ "a file name, the plan's own name or --from holds a sensitive term" ] : [], terms.size ]
+  rescue SystemCallError, EncodingError, ArgumentError
+    [ PlanBundle.private_details(texts, terms: []),
+      [ 'the sensitive terms list could not be read, so no term was checked' ], 0 ]
+  end
+
+  def modified(dir)
+    File.mtime(File.join(dir, 'plan.md')).to_i
+  rescue SystemCallError
+    raise Stop.new('missing', 'plan.md went away while it was being exported', fix: 'export it again')
+  end
+
+  # Not inside a saved plan: a file there would change that plan.
+  def chosen_file(target)
+    path = File.expand_path(target)
+    return path unless PathCanon.within?(path, PlanPaths.root)
+
+    raise Stop.new('bad_out', 'the --out file is inside the saved plans', fix: 'pass --out FILE somewhere else')
+  rescue ArgumentError
+    raise Stop.new('bad_out', 'the --out path cannot be read', fix: 'pass --out FILE')
+  end
+
+  def export_notices(area, slug, dir, files, digest, stale:, host:, session:)
+    workflow = files.fetch('workflow.js')
+    texts = [ workflow, files.fetch('plan.md') ]
+    notes = []
+    problems = PlanLayout.workflow_problems(workflow, refs: own_refs(area, slug), files: files.keys)
+    notes << "workflow.js needs #{refresh_command(area, slug)} before it can run" if stale || !problems.empty?
+    outside = PlanLayout.outside_files(dir, texts, PlanLayout.inputs_map(workflow) || {})
+    outside.each do |file|
+      name = self.class.clean(file.path)
+      unless file.script
+        notes << "#{name} is named by the plan and is not packed"
+        next
+      end
+
+      notes << "the plan uses the script #{name}, which is not packed; " \
+               'the other machine cannot refresh in a file it never received'
+    end
+    notes.concat(other_plans(area, slug, texts))
+    notes << 'these files have no yes on this Mac' unless approved_here?(area, slug, digest, host:, session:)
+    notes
+  end
+
+  def approved_here?(area, slug, digest, host:, session:)
+    approval = read_record(area, slug, host:, session:)&.fetch('approval')
+    !approval.nil? && approval['digest'] == digest && approval['layout'] == PlanLayout::LAYOUT
+  rescue Stop
+    false
+  end
+
+  # The folder as ~/..., or nothing when the plan is not under the home folder.
+  def home_form(dir)
+    short = tilde(dir)
+    short.start_with?('~/') ? short : ''
+  end
+
+  def desktop_file(area, slug, digest)
+    desktop = File.join(CtxPaths.expected_home, 'Desktop')
+    unless File.directory?(desktop)
+      raise Stop.new('no_desktop', 'there is no Desktop folder to write to', fix: 'pass --out FILE')
+    end
+
+    File.join(desktop, "#{area}-#{slug}-#{digest[0, 8]}.cfplan.json")
+  end
+
+  def exported_lines(files, notes, details, unscanned, path, bytes, terms)
+    lines = [ "Packed     #{files.size} files, #{size(files.values.sum(&:bytesize))}" ]
+    lines.concat(files.sort.map { |rel, body| "             #{self.class.clean(rel, SHOWN_LINE)}  #{size(body.bytesize)}" })
+    warnings = notes.map { |note| "  #{note}" }
+    warnings.concat(details.map { |rel, line, kind| "  #{self.class.clean(rel, SHOWN_LINE)}:#{line}  #{kind}" })
+    unless unscanned.empty?
+      names = unscanned.sort.map { |rel| self.class.clean(rel, SHOWN_LINE) }.join(', ')
+      warnings << "  not scanned, since they are not text (the contents of PNGs cannot be scanned): #{names}"
+    end
+    lines.push('Warnings', *warnings) unless warnings.empty?
+    lines << "Scanned    for common secret formats and #{terms} sensitive terms, the shared list and the one for " \
+             "#{self.class.clean(tilde(SensitiveTerms.project_root), SHOWN_LINE)}. A scan misses things: read the files too."
+    lines.push("Written    #{self.class.clean(path, 1024)} (#{size(bytes)})",
+               'Anyone with this file can read the whole plan.')
+  end
+
   # Reads the folder once, then tests the snapshot of those bytes: every test
   # but the record's. The caller discards the snapshot.
   def snapshot_plan(area, slug)
@@ -1385,10 +1538,11 @@ class PlanRun
   # Arguments, exit codes and printing: 0 done, 1 refused, 2 wrong usage,
   # 3 needs a yes.
   module CLI
-    VERBS = %w[check approve challenge begin land refresh-begin refresh-copy refresh-finish stage finish list].freeze
+    VERBS = %w[check approve challenge begin land refresh-begin refresh-copy refresh-finish stage finish export list].freeze
     FLAGS = %w[--host --session].freeze
     VERB_FLAGS = { 'stage' => %w[--out --only --resume --landed], 'finish' => %w[--run --pr --repo],
-                   'list' => %w[--area --json] }.freeze
+                   'list' => %w[--area --json],
+                   'export' => %w[--out --from] }.freeze
     SWITCHES = %w[--json].freeze
     REPEATABLE = %w[only pr repo].freeze
     PR_PAIR = %r{\A([1-9][0-9]*)=(https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/pull/[1-9][0-9]*)\z}
@@ -1406,6 +1560,7 @@ class PlanRun
       err.puts("usage: cf plan #{VERBS[0..-2].join('|')} <area>/<slug> [--host HOST --session ID]; " \
                'refresh-copy also takes the paths to copy; stage takes --out DIR with --only TITLE, ' \
                '--resume RUN or --landed DIGEST; finish takes --run RUN with --pr N=URL and --repo PATH; ' \
+               'export takes --out FILE and --from TEXT; ' \
                'cf plan list [--area A] [--json]')
       2
     end
@@ -1481,6 +1636,9 @@ class PlanRun
 
       return runner.refresh_finish(area, slug, host:, session:, out:) if verb == 'refresh-finish'
       return list(runner, flags, out:, host:, session:) if verb == 'list'
+      if verb == 'export'
+        return runner.export(area, slug, host:, session:, out:, target: flags['out'], from: flags.fetch('from', ''))
+      end
 
       code, body = dispatch(runner, verb, area, slug, paths, flags, host:, session:)
       out.puts(JSON.generate(body))

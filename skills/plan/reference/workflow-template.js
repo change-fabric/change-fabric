@@ -73,9 +73,9 @@ export const meta = {
 // the executing session can see what the plan decided at a glance. REPO_PATH
 // uses '~' for the home directory, never the literal absolute path: the plan
 // may be carried (rsync or similar) to a machine where the same account's home
-// sits under a different literal path (/Users/pxt vs /home/exe vs
-// /Users/PST), and every use below is inside a natural-language agent()
-// prompt, where a tool with shell access (Bash) expands '~' the normal way. A
+// sits under a different literal path (a Mac's and a Linux box's differ), and
+// every use below is inside a natural-language agent() prompt, where a tool
+// with shell access (Bash) expands '~' the normal way. A
 // tool that needs a literal absolute path (Read, Write) cannot use '~'
 // directly; the agent expands it against its own home first.
 // Doctrine abort line, prepended to every orchestrator, worker, and verifier prompt.
