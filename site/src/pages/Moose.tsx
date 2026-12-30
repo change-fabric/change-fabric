@@ -157,6 +157,16 @@ export function Moose() {
           <p className="home-note project-arch-note">Private, on-demand access · No data replication</p>
         </section>
 
+        <section className="home-section" aria-labelledby="mail-title">
+          <h2 id="mail-title">Email and calendar, with your approval.</h2>
+          <p className="home-lede">
+            Connect Google, Microsoft or Proton accounts to a copy of moose you host on AWS. An agent
+            can then search mail, prepare drafts and manage your calendar. Sending mail, or changing
+            an event that has other attendees, waits for your passkey. The{" "}
+            <a href="/privacy">privacy policy</a> says what moose reads and keeps.
+          </p>
+        </section>
+
         <section className="home-section" aria-labelledby="ifaces-title">
           <h2 id="ifaces-title">Three interfaces. One gateway.</h2>
           <ul className="project-cards">
