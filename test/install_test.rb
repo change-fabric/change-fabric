@@ -132,7 +132,7 @@ class InstallerTest < Minitest::Test
     telemetry_emit.rb presence_probe.rb secret_alert_poll.rb secret_ack.rb
     mode_command.rb away_guard.rb away_restate.rb
     key_paste_guard.rb secrets_read_guard.rb prod_approval_guard.rb model_role_guard.rb
-    resource_floor_guard.rb glyph_guard.rb doctrine_review_surface.rb
+    resource_floor_guard.rb glyph_guard.rb doctrine_review_surface.rb plan_yes_record.rb
   ].freeze
   EVENTS = %w[SessionStart PreToolUse PostToolUse PostToolUseFailure UserPromptSubmit Stop SessionEnd SubagentStart SubagentStop PermissionRequest].freeze
 
@@ -158,6 +158,15 @@ class InstallerTest < Minitest::Test
       assert File.exist?(dest), "#{name} was not copied into bin"
       assert File.executable?(dest), "#{name} should be executable"
     end
+  end
+
+  def test_wires_the_plan_yes_hook_before_and_after_the_question_only
+    hooks = JSON.parse(File.read(install.settings))["hooks"]
+    wired = hooks.filter_map do |event, groups|
+      group = groups.find { |entry| entry["hooks"].any? { |hook| hook["command"].end_with?("/plan_yes_record.rb") } }
+      [ event, group["matcher"] ] if group
+    end
+    assert_equal [ %w[PostToolUse AskUserQuestion], %w[PreToolUse AskUserQuestion] ], wired.sort
   end
 
   # The a11y lane reads its pinned axe-core bundle from a path relative to the
@@ -345,7 +354,7 @@ class InstallerTest < Minitest::Test
     install
     hooks = JSON.parse(File.read(paths.settings))["hooks"]
     counts = EVENTS.map { |event| hooks[event].sum { |group| group["hooks"].size } }
-    assert_equal [ 7, 18, 6, 1, 6, 4, 2, 3, 1, 1 ], counts
+    assert_equal [ 7, 19, 7, 1, 6, 4, 2, 3, 1, 1 ], counts
     assert File.exist?("#{paths.settings}.bak"), "second install should back up settings"
   end
 

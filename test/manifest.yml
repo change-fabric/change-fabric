@@ -1890,6 +1890,13 @@ plan_judge_mode_test.rb:
   weight_s: 0.1
   covers: []
   note: 'machine_global: home, hooks'
+plan_layout_test.rb:
+  system: critic
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 1.0
+  covers: [scripts/plan_layout.rb]
+  note: 'machine_global: home'
 plan_lenses_test.rb:
   system: critic
   resources: [subprocess, docker]
@@ -1909,6 +1916,28 @@ plan_phase_trailer_test.rb:
   lane: parallel
   weight_s: 0.1
   covers: [scripts/plan_phase_trailer.rb]
+plan_run_test.rb:
+  system: critic
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 1.0
+  covers: [scripts/plan_run.rb, scripts/cf_cli.rb]
+  env_skip: [node]
+  note: 'machine_global: home'
+plan_seal_test.rb:
+  system: critic
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 1.0
+  covers: [scripts/plan_seal.rb]
+  note: 'machine_global: home'
+plan_yes_record_test.rb:
+  system: critic
+  resources: [subprocess, machine_global]
+  lane: serial
+  weight_s: 1.0
+  covers: [scripts/plan_yes_record.rb]
+  note: 'machine_global: home'
 plan_visuals_test.rb:
   system: capture
   resources: [subprocess, docker, machine_global]
