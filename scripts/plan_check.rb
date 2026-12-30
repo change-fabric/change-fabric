@@ -168,9 +168,12 @@ module PlanCheck
   # tagged phase exceeds the count `plan_visuals.rb check` itself uses.
   def self.check_manifest(plan_dir, section, lines)
     data = JSON.parse(File.read(File.join(plan_dir, 'diagrams', 'manifest.json')))
+    entries = data.is_a?(Hash) ? data.fetch('visuals', {}) : nil
+    raise TypeError, 'no object of visuals' unless entries.is_a?(Hash)
+
     total = PlanVisuals.workflow_phase_count(plan_dir)
     section.lines.select { |line| line.match?(%r{[\w./-]+\.svg}) && !line.match?(PENDING) }
-           .map { |line| check_tagged_line(line, data.fetch('visuals', {}), total, lines) }.all?
+           .map { |line| check_tagged_line(line, entries, total, lines) }.all?
   rescue JSON::ParserError, TypeError => e
     lines << "visuals: diagrams/manifest.json does NOT parse (#{e.message.lines.first&.strip})"
     false

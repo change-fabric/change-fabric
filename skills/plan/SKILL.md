@@ -9,7 +9,7 @@ description: "Turns a described goal into a landed planning set: plan.md, a goal
 Trigger: `/cf:plan <goal description>` (optionally `--area <name>`,
 `--seed <file>`, `--judge`),
 `/cf:plan --run [<area>/<slug>] [--only "<phase title>"]`,
-`/cf:plan --export <area>/<slug>`, or
+`/cf:plan --export <area>/<slug>`, `/cf:plan --import <file>`, or
 `/cf:plan --refresh <area>/<slug>`.
 
 `--seed <file>` names a prior brainstorm, typically the `brainstorm.md` that
@@ -402,10 +402,9 @@ tier 2 reclaim (worktrees, DB dumps) and resumes with `only`.
     plan on each phase's PR at cf:sweep stack step 4b (`all`,
     architecture, and timelines on the first PR).
 
-    Under merge-ready or local-only, say plainly that this skill has not run
-    anything and that pasting the block into a fresh session is what starts
-    execution, then stop here. Under admin-bypass or yolo, say the block is a
-    record only and go on to step 11.
+    Under merge-ready or local-only, say plainly that this skill has not run anything and that
+    pasting the block into a fresh session is what starts execution, then stop here. Under
+    admin-bypass or yolo, say the block is a record only and go on to step 11.
 
     Chat delivery. After the fenced block, never inside it, send the light
     PNGs (`diagrams/<name>-light.png`) in `## Visuals` order with the
@@ -414,10 +413,9 @@ tier 2 reclaim (worktrees, DB dumps) and resumes with `only`.
     rendered (no Docker at 7a), print `visuals not sent: <reason>` instead.
     The paste block itself never changes.
 
-    Stack landing is the default for a multi-PR plan. When the plan has more
-    than one PR phase, the handoff ends with "When the phases are open as PRs,
-    run `/cf:sweep stack <plan_dir>`.", so cf:sweep stack mode lands the PRs
-    strictly one at a time by merge mode. A single-PR plan omits the line.
+    Stack landing is the default for a multi-PR plan. When the plan has more than one PR phase,
+    the handoff ends with "When the phases are open as PRs, run `/cf:sweep stack <plan_dir>`.",
+    so it lands the PRs strictly one at a time by merge mode. A single-PR plan omits the line.
 
 11. **Execute (admin-bypass or yolo only).** Read the session's merge mode
     from the `[cf]` context line. Under merge-ready or local-only this step
@@ -467,6 +465,14 @@ the plan's own project, whose sensitive terms are then the ones checked.
 only what the user asks for. Show its output, warnings in full. Warnings never
 stop the file: add no confirmation step. On a refusal, show the message, the
 lines and the fix, and stop.
+
+## --import
+
+`cf plan import <file> [--as <area>/<slug>]` unpacks an exported plan with no
+approval. On a refusal, show the message, lines and fix, and stop: the user picks
+any `--as` name. Show the notices and `old_folder` in full. End with "Nothing has
+been run. Start it with `/cf:plan --run <area>/<slug>`", which will ask. When
+`needs_refresh` is true, end with the `next` command instead.
 
 ## Failure modes
 

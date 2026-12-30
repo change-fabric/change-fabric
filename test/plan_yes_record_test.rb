@@ -104,6 +104,25 @@ class PlanYesRecordTest < Minitest::Test
     store.with_lock { store.write_record("area", "example", **fields) }
   end
 
+  def imported_from(dir)
+    store = PlanSeal.new
+    store.with_lock { store.import_record("area", "example", { "kind" => "import", "from" => "", "ref" => REF, "dir" => dir }) }
+  end
+
+  # Where a plan came from is on the screen and not in the digest.
+  def test_a_yes_holds_only_for_the_import_the_question_was_about
+    imported_from("~/shown")
+    question = asked
+    fire(pre(question))
+    imported_from("~/never shown")
+    fire(post(question))
+    assert_no_yes
+
+    imported_from("~/shown")
+    answered
+    assert_equal "asked", approval["how"]
+  end
+
   def assert_no_yes
     assert_nil approval
     assert_empty Dir.glob(File.join(PlanSeal.new.root, ".tmp-*"), File::FNM_DOTMATCH)

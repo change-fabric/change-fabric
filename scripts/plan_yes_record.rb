@@ -49,7 +49,8 @@ class PlanYesRecord
     return unless yes?(pending)
 
     area, slug = pending['ref'].split('/', 2)
-    PlanRun.new(clock: @clock).record_asked(area, slug, pending['digest'], dir: pending['dir'], host: 'claude',
+    PlanRun.new(clock: @clock).record_asked(area, slug, pending['digest'], dir: pending['dir'],
+                                                                          origin: pending['origin'], host: 'claude',
                                                                           session: @event['session_id'],
                                                                           tool_use_id: pending['tool_use_id'])
   end

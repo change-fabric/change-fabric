@@ -819,6 +819,15 @@ class PlanRunTest < Minitest::Test
     end
   end
 
+  def test_a_resume_starts_the_sealed_workflow_and_not_the_edited_one
+    approved_plan
+    body = staged
+    put("workflow.js", "#{WORKFLOW}\n// edited after the start\n")
+    again = staged("--resume", body["run"])
+    assert_equal WORKFLOW, File.read(again["scriptPath"])
+    assert_equal body["digest"], again["digest"]
+  end
+
   def test_a_run_of_another_plan_cannot_be_resumed_here
     approved_plan
     run = staged["run"]

@@ -133,6 +133,28 @@ class PlanSeal
     data
   end
 
+  # What restore_record puts back: the record's bytes, or nil when there is
+  # none. A damaged record raises, so it is never replaced.
+  def record_bytes(area, slug)
+    record(area, slug) && File.binread(record_path(area, slug))
+  end
+
+  # Import is the one writer of a whole record. Nothing of an old one is kept.
+  def import_record(area, slug, origin)
+    require_lock!
+    data = blank(area, slug).merge('origin' => JSON.parse(JSON.generate(origin)))
+    replace(record_path(area, slug), "#{JSON.pretty_generate(data)}\n")
+  end
+
+  def restore_record(area, slug, previous)
+    require_lock!
+    path = record_path(area, slug)
+    return replace(path, previous) if previous
+
+    FileUtils.rm_f(path)
+    [ File.dirname(path), File.dirname(path, 2) ].each { |dir| Dir.rmdir(dir) if File.directory?(dir) && Dir.empty?(dir) }
+  end
+
   def now = @clock.call.utc.iso8601
 
   private

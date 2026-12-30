@@ -8,6 +8,7 @@ require 'rbconfig'
 require 'securerandom'
 require 'shellwords'
 require 'time'
+require 'timeout'
 require_relative 'cf_ruby_path'
 require_relative 'cf_state'
 require_relative 'ctx_paths'
@@ -25,8 +26,8 @@ require_relative 'skill_compiler'
 # (begin and land), the mechanical half of --refresh, the launch of a run from
 # its sealed copy (stage, finish, list), the question that asks for a yes in
 # the chat (challenge), whose answer plan_yes_record.rb records, and the export
-# of a plan to one file, which plan_bundle.rb writes. Plan files are only ever
-# read as text here; nothing in them is run.
+# of a plan to one file and its import, with plan_bundle.rb holding the file
+# format. Plan files are only ever read as text here; nothing in them is run.
 class PlanRun
   CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'
   CODE_LENGTH = 6
@@ -39,6 +40,8 @@ class PlanRun
   LAUNCHER_MARKER = '# change-fabric managed launcher'
   SHOWN = 80
   SHOWN_LINE = 200
+  # How many lines of a plan's own text one answer repeats.
+  SHOWN_LINES = 20
   # A file above this is compared by size and time in a refresh, not by bytes.
   HASHED_BYTES = 10 * 1024 * 1024
   # The PlanCheck lines that report nothing wrong.
@@ -106,8 +109,11 @@ class PlanRun
 
   attr_reader :store
 
-  def initialize(store: nil, clock: -> { Time.now.utc }, code: nil, suffix: nil, bundle_max: PlanLayout::MAX_BYTES)
+  def initialize(store: nil, clock: -> { Time.now.utc }, code: nil, suffix: nil, bundle_max: PlanLayout::MAX_BYTES,
+                 contents_max: PlanLayout::MAX_BYTES, check_seconds: 30)
+    @check_seconds = check_seconds
     @bundle_max = bundle_max
+    @contents_max = contents_max
     @clock = clock
     @store = store || PlanSeal.new(clock: clock)
     @suffix = suffix || -> { SecureRandom.hex(4) }
@@ -167,14 +173,15 @@ class PlanRun
   # The yes plan_yes_record.rb saw picked. The folder is read once, and the
   # bytes that match the asked digest are the bytes sealed. `dir` is the folder
   # the question was about: a hook may not see the shell's CF_PLANS_ROOT.
-  def record_asked(area, slug, digest, dir:, host:, session:, tool_use_id:)
+  # `origin` is the one the question showed.
+  def record_asked(area, slug, digest, dir:, origin:, host:, session:, tool_use_id:)
     return false unless active?(host, session)
 
     files = PlanLayout.read(dir)
     return false unless PlanLayout.digest(PlanLayout.shas(files)) == digest
 
     snapshot = store.snapshot(files)
-    plan = Plan.new(area:, slug:, dir:, files:, snapshot:, record: nil, notices: [])
+    plan = Plan.new(area:, slug:, dir:, files:, snapshot:, record: origin && { 'origin' => origin }, notices: [])
     record_yes(plan, how: 'asked', host:, session:, tool_use_id:)
     true
   ensure
@@ -387,15 +394,169 @@ class PlanRun
     raise Stop.new(e.reason, self.class.clean(e.message, SHOWN_LINE), fix: e.fix, lines: e.lines)
   end
 
+  # Unpacks a received file into a new plan folder, with no approval. It starts
+  # no process, and on any refusal nothing is left behind.
+  def import(file, as: nil)
+    made = []
+    temp = nil
+    bundle = PlanBundle.read(file, as:, max: @bundle_max, max_contents: @contents_max)
+    area = bundle.area
+    slug = bundle.slug
+    dir = PlanPaths.plan_dir(area, slug)
+    destination!(file, area, slug)
+    make_folders(PlanPaths.root, made)
+    # The root may be a link, which a plan folder's parent may not be.
+    temp = Dir.mktmpdir('.cf-import-', File.realpath(PlanPaths.root))
+    unpack(bundle, temp)
+    origin = origin_of(bundle)
+    notices, stale = importable(area, slug, dir, temp, origin)
+    move_in(file, bundle, temp, origin, made)
+    [ 0, imported(bundle, dir, origin, notices, stale) ]
+  rescue PlanBundle::Refused => e
+    raise Stop.new(e.reason, self.class.clean(e.message, SHOWN_LINE), fix: e.fix)
+  rescue SystemCallError => e
+    raise Stop.new('write_failed', "the plan could not be written (#{e.class.name})", fix: 'check the plans folder')
+  ensure
+    FileUtils.remove_entry(temp) if temp && File.directory?(temp)
+    made.reverse_each { |folder| Dir.rmdir(folder) if File.directory?(folder) && Dir.empty?(folder) }
+  end
+
   def approve_command(area, slug, host:, session:)
     flags = session ? [ '--host', host, '--session', session ] : []
-    words = [ 'approve', "#{area}/#{slug}", *flags ].map { |word| Shellwords.escape(word) }.join(' ')
-    return "cf plan #{words}" if managed_launcher?
-
-    "#{Shellwords.escape(ruby_path)} ~/.claude/cf/bin/plan_run.rb #{words}"
+    cf_command('approve', "#{area}/#{slug}", *flags)
   end
 
   private
+
+  def cf_command(*words)
+    line = words.map { |word| Shellwords.escape(word) }.join(' ')
+    return "cf plan #{line}" if managed_launcher?
+
+    "#{Shellwords.escape(ruby_path)} ~/.claude/cf/bin/plan_run.rb #{line}"
+  end
+
+  # The name must be free, and reached through no link below the plans root.
+  def destination!(file, area, slug)
+    parent = PlanPaths.plans_dir(area)
+    if File.symlink?(parent) || (File.exist?(parent) && !File.directory?(parent))
+      raise Stop.new('unsafe_destination', "#{tilde(parent)} is not a real folder",
+                     fix: "replace #{tilde(parent)} with a real folder")
+    end
+
+    name_taken!(file, area, slug) if present?(PlanPaths.plan_dir(area, slug))
+    store.record(area, slug)
+  rescue PlanLayout::Refused => e
+    raise Stop.new(e.reason, e.message, fix: "a person moves #{tilde(e.path)} aside, then imports again")
+  end
+
+  def present?(path) = File.exist?(path) || File.symlink?(path)
+
+  # Never picks a name on its own: it prints the command for the next free one.
+  def name_taken!(file, area, slug)
+    stem = slug[0, PlanBundle::MAX_NAME - 4].sub(/-+\z/, '')
+    free = (2..999).lazy.map { |n| "#{stem}-#{n}" }.find { |name| !present?(PlanPaths.plan_dir(area, name)) }
+    # A name with hidden characters is not printed as part of a command.
+    shown = self.class.clean(file, file.size) == file ? file : 'FILE'
+    command = cf_command('import', shown, '--as', "#{area}/#{free || 'NAME'}")
+    raise Stop.new('name_taken', "#{area}/#{slug} already exists here, and is not replaced", fix: command)
+  end
+
+  # Creates the missing folders down to `path`, noting each one it made.
+  def make_folders(path, made)
+    return if File.directory?(path)
+
+    make_folders(File.dirname(path), made)
+    Dir.mkdir(path)
+    made << path
+  end
+
+  # One time for every file, so the list sorts by it and no PNG looks older
+  # than its SVG.
+  def unpack(bundle, temp)
+    time = Time.at([ bundle.plan_mtime, @clock.call.to_i ].min)
+    bundle.files.each do |rel, bytes|
+      path = File.join(temp, rel)
+      FileUtils.mkdir_p(File.dirname(path))
+      File.open(path, File::WRONLY | File::CREAT | File::EXCL, 0o600) { |file| file.binmode.write(bytes) }
+      File.utime(time, time, path)
+    end
+  end
+
+  # What the record keeps of where a plan came from. `from`, `ref` and `dir`
+  # are the sender's claims; a folder that cannot be carried over is left out.
+  def origin_of(bundle)
+    { 'kind' => 'import', 'from' => bundle.from[0, SHOWN_LINE], 'ref' => bundle.ref,
+      'dir' => (bundle.dir if PlanBundle.old_dir?(bundle.dir)),
+      'file_sha256' => bundle.sha256, 'at' => store.now }
+  end
+
+  # `check`'s tests but the record's, on the unpacked folder. Returns the
+  # notices and whether a refresh is due, which alone does not refuse.
+  def importable(area, slug, dir, temp, origin)
+    plan = snapshot_plan(area, slug, source: temp, origin:)
+    [ plan.notices, false ]
+  rescue Stop => e
+    raise unless e.reason == 'needs_refresh'
+
+    texts = %w[workflow.js plan.md].map { |name| File.binread(File.join(temp, name)) }
+    [ other_plans(area, slug, texts, carried: carried_dir(origin, dir)), true ]
+  ensure
+    store.discard(plan.snapshot.path) if plan
+  end
+
+  # The record first, then the folder: an unpacked plan is never without the
+  # record that says it was imported.
+  def move_in(file, bundle, temp, origin, made)
+    area = bundle.area
+    slug = bundle.slug
+    dir = PlanPaths.plan_dir(area, slug)
+    store.with_lock do
+      destination!(file, area, slug)
+      previous = store.record_bytes(area, slug)
+      begin
+        store.import_record(area, slug, origin)
+        make_folders(File.dirname(dir), made)
+        begin
+          Dir.mkdir(dir)
+        rescue Errno::EEXIST
+          name_taken!(file, area, slug)
+        end
+        made << dir
+        File.rename(temp, dir)
+      ensure
+        # Whether the folder moved, even when an interrupt came right after it.
+        store.restore_record(area, slug, previous) if File.directory?(temp)
+      end
+    end
+  end
+
+  def imported(bundle, dir, origin, notices, stale)
+    ref = "#{bundle.area}/#{bundle.slug}"
+    carried = carried_dir(origin, dir)
+    notices = notices.dup
+    unless PlanBundle.old_dir?(bundle.dir)
+      notices << 'the folder it was exported from could not be carried over'
+    end
+    notices << "the plan's text may still mention its old name" if carried || bundle.ref != ref
+    { ok: true, ref:, digest: PlanLayout.digest(PlanLayout.shas(bundle.files)), files: bundle.files.size,
+      old_folder: carried, needs_refresh: stale, notices:,
+      next: stale ? refresh_command(bundle.area, bundle.slug) : "/cf:plan --run #{ref}" }.compact
+  end
+
+  def recorded_origin(area, slug)
+    store.record(area, slug)&.fetch('origin')
+  rescue PlanLayout::Refused
+    nil
+  end
+
+  # The folder an imported plan was exported from, when it is another one than
+  # it has here. Never cut: it goes into every phase prompt.
+  def carried_dir(origin, dir)
+    return unless origin && origin['kind'] == 'import'
+
+    old = origin['dir']
+    old if PlanBundle.old_dir?(old) && old != tilde(dir)
+  end
 
   def askable!(area, slug, host, session)
     unless host == 'claude'
@@ -415,7 +576,7 @@ class PlanRun
     digest = plan.snapshot.digest
     code = @code.call
     question = self.class.yes_question(ref, digest, code)
-    save_pending_yes(session, { ref:, digest:, code:, session:, dir: plan.dir,
+    save_pending_yes(session, { ref:, digest:, code:, session:, dir: plan.dir, origin: plan.record&.fetch('origin'),
                                 expires_at: (@clock.call + CODE_SECONDS).utc.iso8601, question: })
     [ 0, { ok: true, ref:, digest:, question:, summary: screen(plan, with_diff: false) } ]
   end
@@ -472,13 +633,18 @@ class PlanRun
 
   def landed!(area, slug, digest, host:, session:)
     record = read_record(area, slug, host:, session:)
-    if record&.dig('origin', 'kind') == 'import'
-      raise Stop.new('imported', 'This plan was imported.',
-                     fix: "approve it with: #{approve_command(area, slug, host:, session:)}")
-    end
+    not_imported!(area, slug, record, host:, session:)
     return if record&.fetch('landing') == { 'digest' => digest, 'session' => session }
 
     not_landed!(area, slug)
+  end
+
+  # A landing never stands in for a yes to an imported plan.
+  def not_imported!(area, slug, record, host:, session:)
+    return unless record&.dig('origin', 'kind') == 'import'
+
+    raise Stop.new('imported', 'This plan was imported.',
+                   fix: "approve it with: #{approve_command(area, slug, host:, session:)}")
   end
 
   def not_landed!(area, slug)
@@ -503,7 +669,8 @@ class PlanRun
     digest = plan.snapshot.digest
     sealed = seal_approved(plan, host:, session:)
     notices = body[:notices] + moved_notices(plan.dir, sealed) + unfinished_notices(area, slug)
-    launch(area, slug, digest, sealed, staging, only:, session:, started_by: 'run', notices:)
+    launch(area, slug, digest, sealed, staging, only:, session:, started_by: 'run', notices:,
+                                                origin: plan.record['origin'])
   ensure
     store.discard(plan.snapshot.path) if plan
   end
@@ -516,6 +683,7 @@ class PlanRun
       unless approved?(plan.with(record:))
         raise Stop.new('moved', 'the approval changed while the run was being staged', fix: 'stage it again')
       end
+      same_origin!(plan, record)
 
       store.seal(plan.snapshot)
     end
@@ -531,6 +699,7 @@ class PlanRun
     if approved_once?(record, digest)
       not_away!(host, session)
     elsif note['started_by'] == 'landing'
+      not_imported!(area, slug, record, host:, session:)
       not_landed!(area, slug) unless note['session'] == session
       landed_mode!(area, slug, host, session)
     else
@@ -544,7 +713,8 @@ class PlanRun
 
     sealed = verified!(digest)
     only!(File.binread(File.join(sealed, 'workflow.js')), only)
-    launch(area, slug, digest, sealed, staging, only:, session:, run:, notices: resume_notices(area, slug, digest, sealed))
+    launch(area, slug, digest, sealed, staging, only:, session:, run:, origin: record && record['origin'],
+                                                notices: resume_notices(area, slug, digest, sealed))
   end
 
   def approved_once?(record, digest)
@@ -623,12 +793,14 @@ class PlanRun
 
   # Stages the script and, unless `run` is being resumed, starts a run. A
   # resumed run keeps its folder and its first listing.
-  def launch(area, slug, digest, sealed, staging, session:, notices:, only: [], started_by: nil, run: nil)
+  def launch(area, slug, digest, sealed, staging, session:, notices:, only: [], started_by: nil, run: nil,
+             origin: nil)
     script = write_script(staging, digest, File.binread(File.join(sealed, 'workflow.js')))
     dir = PlanPaths.plan_dir(area, slug)
     run ||= start_run(area, slug, digest, session:, started_by:, live: live_listing(dir))
     args = { planPath: tilde(File.join(sealed, 'plan.md')), outDir: tilde(File.join(runs_folder(area, slug), run)),
-             liveDirs: [ tilde(dir) ], pulseSession: session, planRef: "#{area}/#{slug}" }
+             liveDirs: [ tilde(dir), carried_dir(origin, dir) ].compact, pulseSession: session,
+             planRef: "#{area}/#{slug}" }
     unless only.empty?
       args[:only] = only
       args[:verify] = true if only.include?('Verify')
@@ -1098,16 +1270,18 @@ class PlanRun
   end
 
   # Reads the folder once, then tests the snapshot of those bytes: every test
-  # but the record's. The caller discards the snapshot.
-  def snapshot_plan(area, slug)
+  # but the record's. The caller discards the snapshot. An import tests a
+  # folder that is not in place yet (`source`), with the origin it will record.
+  def snapshot_plan(area, slug, source: nil, origin: recorded_origin(area, slug))
     dir = PlanPaths.plan_dir(area, slug)
-    found!(dir)
-    files = PlanLayout.read(dir)
+    source ||= dir
+    found!(source)
+    files = PlanLayout.read(source)
     yield files if block_given?
     drive!(files)
     snapshot = store.snapshot(files)
-    complete!(area, slug, dir, snapshot, files)
-    notices = sealable!(area, slug, dir, files)
+    complete!(area, slug, dir, snapshot, files, refs: own_refs(area, slug, origin))
+    notices = sealable!(area, slug, source, files, origin:)
     done = true
     Plan.new(area:, slug:, dir:, files:, snapshot:, record: nil, notices:)
   rescue PlanLayout::Refused => e
@@ -1127,9 +1301,9 @@ class PlanRun
 
   # The contract a sealed run depends on, then the scripts left outside the
   # seal. Returns the notices that do not block.
-  def sealable!(area, slug, dir, files)
+  def sealable!(area, slug, dir, files, origin:)
     workflow = files.fetch('workflow.js')
-    problems = PlanLayout.workflow_problems(workflow, refs: own_refs(area, slug), files: files.keys)
+    problems = PlanLayout.workflow_problems(workflow, refs: own_refs(area, slug, origin), files: files.keys)
     needs_refresh!(area, slug, problems) unless problems.empty?
 
     texts = [ workflow, files.fetch('plan.md') ]
@@ -1140,39 +1314,41 @@ class PlanRun
     end
 
     others.map { |file| "#{self.class.clean(file.path)} is named by the plan and is not part of it" } +
-      other_plans(area, slug, texts)
+      other_plans(area, slug, texts, carried: carried_dir(origin, PlanPaths.plan_dir(area, slug)))
   end
 
-  # A damaged record is refused later; here it only means no second name.
-  def own_refs(area, slug)
-    exported = store.record(area, slug)&.dig('origin', 'ref')
-    [ "#{area}/#{slug}", exported ].grep(String).reject(&:empty?)
-  rescue PlanLayout::Refused
-    [ "#{area}/#{slug}" ]
+  # The plan's name here and, for an import, the one it was exported under. A
+  # damaged record is refused later; here it only means no second name.
+  def own_refs(area, slug, origin = recorded_origin(area, slug))
+    [ "#{area}/#{slug}", origin && origin['ref'] ].grep(String).reject(&:empty?).uniq
   end
 
-  def other_plans(area, slug, texts)
+  # `carried` is a folder the run already maps to the sealed copy.
+  def other_plans(area, slug, texts, carried: nil)
     roots = [ PlanPaths.root, tilde(PlanPaths.root), '~/.claude/cf/plans' ].uniq
     pattern = %r{(?:#{Regexp.union(roots).source})/([a-z0-9-]+/[a-z0-9-]+)}
     named = texts.flat_map { |text| PlanLayout.utf8(text).scan(pattern).flatten }.uniq
-    (named - [ "#{area}/#{slug}" ]).map { |ref| "the plan names another plan's folder (#{ref}), which is not sealed" }
+    named -= [ "#{area}/#{slug}" ]
+    named.reject! { |ref| roots.any? { |root| "#{root}/#{ref}" == carried } }
+    few(named.map { |ref| "the plan names another plan's folder (#{self.class.clean(ref)}), which is not sealed" })
+  end
+
+  def few(lines)
+    more = lines.size - SHOWN_LINES
+    more.positive? ? [ *lines.first(SHOWN_LINES), "and #{more} more" ] : lines
   end
 
   def refresh_command(area, slug) = "/cf:plan --refresh #{area}/#{slug}"
 
   def needs_refresh!(area, slug, lines)
     raise Stop.new('needs_refresh', 'workflow.js cannot run from a sealed copy',
-                   fix: refresh_command(area, slug), lines:)
+                   fix: refresh_command(area, slug), lines: few(lines))
   end
 
   # Step 2 to 4 of a landing, inside the store lock.
   def record_landing(plan, host:, session:)
     record = read_record(plan.area, plan.slug, host:, session:)
-    if record&.dig('origin', 'kind') == 'import'
-      raise Stop.new('imported', 'This plan was imported.',
-                     fix: "approve it with: #{approve_command(plan.area, plan.slug, host:, session:)}")
-    end
-
+    not_imported!(plan.area, plan.slug, record, host:, session:)
     store.seal(plan.snapshot)
     why = unapproved_reason(plan, record, host:, session:)
     fields = { started: nil, landing: session && { digest: plan.snapshot.digest, session: } }
@@ -1259,18 +1435,25 @@ class PlanRun
 
   # The one place that tells "needs a refresh" from "incomplete": a plan whose
   # only failure is the resource gate is fixed by a refresh.
-  def complete!(area, slug, dir, snapshot, files)
+  def complete!(area, slug, dir, snapshot, files, refs: own_refs(area, slug))
     paths = %w[goal.md plan.md workflow.js].map { |name| File.join(snapshot.path, name) }
-    result = PlanCheck.run(*paths)
+    result, ungated = Timeout.timeout(@check_seconds) do
+      first = PlanCheck.run(*paths)
+      [ first, first.ok? || PlanCheck.run(*paths, gate: false).ok? ]
+    end
     return if result.ok?
 
     lines = result.lines.map { |line| self.class.clean(line.gsub(snapshot.path, tilde(dir)), SHOWN_LINE) }
-    incomplete!(lines) unless PlanCheck.run(*paths, gate: false).ok?
+    incomplete!(lines) unless ungated
 
-    contract = PlanLayout.workflow_problems(files.fetch('workflow.js'), refs: own_refs(area, slug), files: files.keys)
+    contract = PlanLayout.workflow_problems(files.fetch('workflow.js'), refs:, files: files.keys)
     needs_refresh!(area, slug, lines.grep(/resource gate/) + contract)
   rescue ArgumentError, EncodingError
     incomplete!([ 'a plan file is not valid UTF-8 text' ])
+  rescue SystemStackError
+    incomplete!([ 'workflow.js is nested too deep to check' ])
+  rescue Timeout::Error
+    incomplete!([ "the plan took longer than #{@check_seconds} seconds to check" ])
   end
 
   def incomplete!(lines)
@@ -1338,10 +1521,12 @@ class PlanRun
   def screen(plan, with_diff: true)
     total = plan.files.values.sum(&:bytesize)
     titles = PlanLayout.phase_titles(plan.files.fetch('workflow.js'))
+    carried = carried_dir(plan.record&.fetch('origin'), plan.dir)
     lines = [ "Plan       #{plan.area}/#{plan.slug}",
               "Came from  #{came_from(plan.record)}",
               "Folder     #{self.class.clean(tilde(plan.dir), SHOWN_LINE)}",
-              "Files      #{plan.files.size} files, #{size(total)}" ]
+              ("Old folder \"#{carried}\"" if carried),
+              "Files      #{plan.files.size} files, #{size(total)}" ].compact
     lines.concat(file_lines(plan.files))
     lines << 'Phases     read as text; nothing has been run'
     lines.concat((titles.empty? ? [ '(none found)' ] : titles).map { |title| "             #{self.class.clean(title)}" })
@@ -1366,6 +1551,16 @@ class PlanRun
   def came_from(record)
     return 'no record on this Mac' unless record
 
+    origin = record['origin']
+    return local_history(record) unless origin['kind'] == 'import'
+
+    claim = self.class.clean(origin['from']).tr('"', "'")
+    text = "imported on #{self.class.clean(origin['at'].to_s[0, 10])}. " \
+           "The file says it came from \"#{claim}\". That is a claim, not proof."
+    record['approval'] ? "#{text} It #{local_history(record)}." : text
+  end
+
+  def local_history(record)
     approval = record['approval']
     return 'made here, never approved' unless approval
 
@@ -1417,13 +1612,23 @@ class PlanRun
 
   def record_yes(plan, host:, session:, how: 'terminal', **seen)
     store.with_lock do
-      read_record(plan.area, plan.slug, host:, session:)
+      same_origin!(plan, read_record(plan.area, plan.slug, host:, session:))
       store.seal(plan.snapshot)
       store.write_record(plan.area, plan.slug, landing: nil, started: nil,
                                                approval: approval_of(plan, how:, host:, session:).merge(seen))
     end
   rescue PlanLayout::Refused => e
     raise refusal(e)
+  end
+
+  # Where a plan came from is on the screen but not in the digest, and an import
+  # adds a folder from it to every prompt. So a yes, or a start, holds only for
+  # the origin it was shown with.
+  def same_origin!(plan, record)
+    before, now = [ plan.record, record ].map { |one| one ? one['origin'] : { 'kind' => 'local' } }
+    return if before == now
+
+    raise Stop.new('moved', 'the plan was replaced by another import, so nothing was recorded', fix: 'start again')
   end
 
   def approval_of(plan, how:, host:, session:)
@@ -1538,11 +1743,12 @@ class PlanRun
   # Arguments, exit codes and printing: 0 done, 1 refused, 2 wrong usage,
   # 3 needs a yes.
   module CLI
-    VERBS = %w[check approve challenge begin land refresh-begin refresh-copy refresh-finish stage finish export list].freeze
+    VERBS = %w[check approve challenge begin land refresh-begin refresh-copy refresh-finish stage finish export import
+               list].freeze
     FLAGS = %w[--host --session].freeze
     VERB_FLAGS = { 'stage' => %w[--out --only --resume --landed], 'finish' => %w[--run --pr --repo],
                    'list' => %w[--area --json],
-                   'export' => %w[--out --from] }.freeze
+                   'export' => %w[--out --from], 'import' => %w[--as] }.freeze
     SWITCHES = %w[--json].freeze
     REPEATABLE = %w[only pr repo].freeze
     PR_PAIR = %r{\A([1-9][0-9]*)=(https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/pull/[1-9][0-9]*)\z}
@@ -1560,7 +1766,7 @@ class PlanRun
       err.puts("usage: cf plan #{VERBS[0..-2].join('|')} <area>/<slug> [--host HOST --session ID]; " \
                'refresh-copy also takes the paths to copy; stage takes --out DIR with --only TITLE, ' \
                '--resume RUN or --landed DIGEST; finish takes --run RUN with --pr N=URL and --repo PATH; ' \
-               'export takes --out FILE and --from TEXT; ' \
+               'export takes --out FILE and --from TEXT; import takes a file and --as <area>/<slug>; ' \
                'cf plan list [--area A] [--json]')
       2
     end
@@ -1577,6 +1783,11 @@ class PlanRun
         raise Usage, 'unknown_argument' unless names.empty?
 
         return [ verb, nil, nil, [], flags ]
+      end
+      if verb == 'import'
+        raise Usage, 'file_required' unless names.size == 1
+
+        return [ verb, nil, nil, names, flags ]
       end
       paths = verb == 'refresh-copy' ? names.drop(1) : []
       raise Usage, 'path_required' if verb == 'refresh-copy' && !names.empty? && paths.empty?
@@ -1651,6 +1862,7 @@ class PlanRun
     def self.dispatch(runner, verb, area, slug, paths, flags, host:, session:)
       case verb
       when 'begin' then runner.begin_plan(area, slug, host:, session:)
+      when 'import' then runner.import(paths.first, as: flags['as'])
       when 'refresh-copy' then runner.refresh_copy(area, slug, paths, host:, session:)
       when 'finish'
         prs = flags.fetch('pr', []).map { |pair| PR_PAIR.match(pair).captures }

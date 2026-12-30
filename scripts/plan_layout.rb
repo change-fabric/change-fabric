@@ -169,7 +169,7 @@ module PlanLayout
     map.filter_map do |from, to|
       next if safe?(from) && safe?(to) && to.start_with?('inputs/') && files.include?(to)
 
-      "workflow.js INPUTS entry #{from.inspect} must map a safe path to an existing file under inputs/"
+      "workflow.js INPUTS entry #{from[0, 80].inspect} must map a safe path to an existing file under inputs/"
     end
   end
 
