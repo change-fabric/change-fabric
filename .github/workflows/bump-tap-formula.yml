@@ -37,7 +37,9 @@ concurrency:
 
 jobs:
   bump:
-    runs-on: macos-latest
+    # Linux, because GitHub's macOS pool can leave a release job without a runner.
+    # The formula is a script bundle, so the build does not depend on the OS.
+    runs-on: ubuntu-24.04
     steps:
       - name: Check the tap is configured
         id: gate
@@ -74,9 +76,10 @@ jobs:
         env:
           HOMEBREW_GITHUB_API_TOKEN: ${{ github.token }}
           HOMEBREW_NO_AUTO_UPDATE: "1"
-          HOMEBREW_NO_INSTALL_FROM_API: "1"
         run: |
           set -euo pipefail
+          # The Ubuntu image ships Homebrew but leaves it off PATH.
+          eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)"
           version="${GITHUB_REF_NAME#skills/v}"
           url="https://github.com/change-fabric/change-fabric/archive/refs/tags/skills/v${version}.tar.gz"
 
